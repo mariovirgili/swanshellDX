@@ -6110,7 +6110,6 @@ static void emit_vdjnz(int n) {
         B(0x81); B(0xE7); W(0x3FFF);                     // and di, 3FFFh
         B(0x89); B(0x3E); W(VA(addr));                   // mov [addr], di
         B(0xC6); B(0x06); W(VA(latch_full)); B(0);       // mov byte [latch_full], 0
-        B(0xC6); B(0x06); W(SA(pal_dirty)); B(1);        // mov byte [pal_dirty], 1
         // Convert k 12-bit GG colors from ES:[BX] into vdp.cram and drc_st.pal
         B(0x89); B(0xC7);                                // mov di, ax (va)
         B(0x83); B(0xE7); B(0x3E);                       // and di, 3Eh
@@ -6120,11 +6119,32 @@ static void emit_vdjnz(int n) {
         B(0x83); B(0xE6); B(14);                         // and si, 14
         B(0x8E); B(0x84); W(SA(segtab));                 // mov es, [si + segtab]
         B(0x5E);                                         // pop si (k)
+        // Fast path: if all k words fit in 64-byte CRAM and already match, skip conversion
+        B(0x89); B(0xF0);                                // mov ax, si (k)
+        B(0xD1); B(0xE0);                                // shl ax, 1 (2 * k)
+        B(0x01); B(0xF8);                                // add ax, di ((va & 3Eh) + 2*k)
+        B(0x83); B(0xF8); B(64);                         // cmp ax, 64
+        uint8_t *cr_wrap = jcc8(0x77);                   // ja do_clp
+        B(0x51); B(0x56); B(0x57);                       // push cx, si, di
+        B(0x89); B(0xF1);                                // mov cx, si (k words)
+        B(0x89); B(0xDE);                                // mov si, bx
+        B(0x81); B(0xC7); W(VA(cram));                   // add di, cram
+        B(0x06); B(0x1E); B(0x06); B(0x1F); B(0x07);     // push es; push ds; push es; pop ds; pop es
+        B(0xFC);                                         // cld
+        B(0xF3); B(0xA7);                                // repe cmpsw
+        B(0x06); B(0x1F); B(0x07);                       // push es; pop ds; pop es (keeps ZF)
+        B(0x5F); B(0x5E); B(0x59);                       // pop di, si, cx (keeps ZF)
+        uint8_t *cr_diff = jcc8(0x75);                   // jne do_clp
+        B(0x01); B(0xF3); B(0x01); B(0xF3);              // add bx, si; add bx, si (HL += 2*k)
+        uint8_t *cr_same = jcc8(0xEB);                   // jmp cram_done
+        land8(cr_wrap); land8(cr_diff);
         B(0x51);                                         // push cx (save BC)
         B(0x89); B(0xF1);                                // mov cx, si (k)
         uint8_t *clp = o;
         B(0x26); B(0x8B); B(0x07);                       // clp: mov ax, es:[bx]
         B(0x80); B(0xE4); B(0x0F);                       // and ah, 0Fh
+        B(0x3B); B(0x85); W(VA(cram));                   // cmp ax, [di + cram]
+        uint8_t *csame = jcc8(0x74);                     // je csame
         B(0x89); B(0x85); W(VA(cram));                   // mov [di + cram], ax
         B(0x86); B(0xC4);                                // xchg al, ah
         B(0x89); B(0xC6);                                // mov si, ax
@@ -6133,12 +6153,15 @@ static void emit_vdjnz(int n) {
         B(0xC1); B(0xEE); B(8);                          // shr si, 8
         B(0x09); B(0xF0);                                // or ax, si
         B(0x89); B(0x85); W(SA(pal));                    // mov [di + pal], ax
+        B(0xC6); B(0x06); W(SA(pal_dirty)); B(1);        // mov byte [pal_dirty], 1
+        land8(csame);
         B(0x83); B(0xC3); B(2);                          // add bx, 2
         B(0x83); B(0xC7); B(2);                          // add di, 2
         B(0x83); B(0xE7); B(0x3E);                       // and di, 3Eh
         B(0x49);                                         // dec cx
         B(0x75); B((uint8_t) (clp - (o + 1)));           // jnz clp
         B(0x59);                                         // pop cx (restore BC)
+        land8(cr_same);
     }
     if (vram_to_pop) {
         uint16_t rv = (uint16_t) (o - (vram_to_pop + 2));
@@ -7716,13 +7739,15 @@ static uint8_t sonic_tile_match(uint16_t pc, uint16_t *out_tot, uint16_t *out_bm
 static void emit_sonic_tile(uint16_t a_tot, uint16_t a_bmp, uint16_t a_dic, uint8_t lsb) {
     if (o + 768 >= o_limit)
         return;
+    uint16_t t_raw = sonic_nop_pads ? 352 : 391;
+    uint16_t max_step = sonic_nop_pads ? 480 : 519;
 
     // 1. Fast checks before pushing anything (zero stack traffic on early bail)
     uint8_t *e[7];
     uint8_t ne = 0;
     B(0x80); B(0x3E); W(VA(code)); B(3);                 // cmp byte [code], 3
     e[ne++] = jcc8(0x74);                                // je early_done
-    B(0x81); B(0x3E); W(SA(cycles)); W(519);             // cmp word [cycles], 519
+    B(0x81); B(0x3E); W(SA(cycles)); W(max_step);        // cmp word [cycles], max_step
     e[ne++] = jcc8(0x7E);                                // jle early_done
     B(0x89); B(0xCE);                                    // mov si, cx (BC)
     B(0x4E);                                             // dec si (M = (uint16_t)(BC - 1))
@@ -7730,24 +7755,24 @@ static void emit_sonic_tile(uint16_t a_tot, uint16_t a_bmp, uint16_t a_dic, uint
     e[ne++] = jcc8(0x72);                                // jb early_done
     B(0x83); B(0xFE); B(63);                             // cmp si, 63 (4*63 = 252 <= 254)
     B(0x76); B(3); B(0xBE); W(63);                       // jbe +3; mov si, 63
-    // Cap SI so raw_ptr (BC') stays in one 8 KiB ROM slice (< C000h)
+    // Cap SI so raw_ptr (BC') stays in its 16 KiB ROM slot (< C000h)
     B(0x8B); B(0x3E); W(ZA(c_));                         // mov di, [bc']
     B(0x81); B(0xFF); W(0xC000);                         // cmp di, C000h
     e[ne++] = jcc8(0x73);                                // jae early_done
-    B(0x81); B(0xE7); W(0x1FFF);                         // and di, 1FFFh
+    B(0x81); B(0xE7); W(0x3FFF);                         // and di, 3FFFh
     B(0xF7); B(0xDF);                                    // neg di
-    B(0x81); B(0xC7); W(0x2000);                         // add di, 2000h (slice_rem)
-    B(0xC1); B(0xEF); B(2);                              // shr di, 2 (raw rows in slice)
+    B(0x81); B(0xC7); W(0x4000);                         // add di, 4000h (slot_rem)
+    B(0xC1); B(0xEF); B(2);                              // shr di, 2 (raw rows in slot)
     B(0x39); B(0xFE);                                    // cmp si, di
     B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
-    // Cap SI so idx_ptr (DE') stays in one 8 KiB ROM slice (< C000h, <= 2 bytes/row)
+    // Cap SI so idx_ptr (DE') stays in its 16 KiB ROM slot (< C000h, <= 2 bytes/row)
     B(0x8B); B(0x3E); W(ZA(e_));                         // mov di, [de']
     B(0x81); B(0xFF); W(0xC000);                         // cmp di, C000h
     e[ne++] = jcc8(0x73);                                // jae early_done
-    B(0x81); B(0xE7); W(0x1FFF);                         // and di, 1FFFh
+    B(0x81); B(0xE7); W(0x3FFF);                         // and di, 3FFFh
     B(0xF7); B(0xDF);                                    // neg di
-    B(0x81); B(0xC7); W(0x2000);                         // add di, 2000h
-    B(0xD1); B(0xEF);                                    // shr di, 1 (2-byte indices in slice)
+    B(0x81); B(0xC7); W(0x4000);                         // add di, 4000h
+    B(0xD1); B(0xEF);                                    // shr di, 1 (2-byte indices in slot)
     B(0x39); B(0xFE);                                    // cmp si, di
     B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
     B(0x83); B(0xFE); B(2);                              // cmp si, 2
@@ -7759,46 +7784,83 @@ static void emit_sonic_tile(uint16_t a_tot, uint16_t a_bmp, uint16_t a_dic, uint
     B(0xE9); W(0);                                       // jmp done_nopop
     uint8_t *to_done_nopop = o - 2;
 
-    // 2. Save Z80 regs (AX, BX, CX, DX, BP) and check bitmap + VRAM + log room
+    // 2. Save Z80 regs; verify all 4 ROM pointers share one contiguous 16 KiB slot
+    //    (so ES stays constant across the entire inner loop: zero segment reloads!)
     land8(enter_body);
     B(0x50); B(0x53); B(0x51); B(0x52); B(0x55);         // push ax, bx, cx, dx, bp
     uint8_t *d[9];
     uint8_t nd = 0;
-    // row_index0 = [a_tot] - BC; guard no 16-bit wrap and 9 bitmap bytes in one ROM slice
+    // row_index0 = [a_tot] - BC; bmp_start = [a_bmp] + (row_index0 >> 3)
     B(0xA1); W(a_tot);                                   // mov ax, [a_tot]
     B(0x29); B(0xC8);                                    // sub ax, cx (row_index0)
     B(0x3D); W(0xFF80);                                  // cmp ax, FF80h
     d[nd++] = jcc8(0x77);                                // ja done_pop
     B(0x89); B(0xC3);                                    // mov bx, ax
-    B(0xC1); B(0xEB); B(3);                              // shr bx, 3 (row_index0 >> 3)
+    B(0xC1); B(0xEB); B(3);                              // shr bx, 3
     B(0x03); B(0x1E); W(a_bmp);                          // add bx, [a_bmp] (bmp_start)
-    B(0x81); B(0xFB); W(0xC000);                         // cmp bx, C000h
-    d[nd++] = jcc8(0x73);                                // jae done_pop
+    d[nd++] = jcc8(0x72);                                // jc done_pop (wrap)
+    // Shared 16 KiB ROM slot check: raw_ptr, idx_ptr, bmp_start, dict_base all same top 2 bits
+    B(0x8B); B(0x16); W(ZA(c_));                         // mov dx, [bc'] (raw_ptr)
+    B(0x89); B(0xD7);                                    // mov di, dx
+    B(0x33); B(0x3E); W(ZA(e_));                         // xor di, [de']
+    B(0xF7); B(0xC7); W(0xC000);                         // test di, C000h
+    d[nd++] = jcc8(0x75);                                // jnz done_pop
+    B(0x89); B(0xD7);                                    // mov di, dx
+    B(0x31); B(0xDF);                                    // xor di, bx (bmp_start)
+    B(0xF7); B(0xC7); W(0xC000);                         // test di, C000h
+    d[nd++] = jcc8(0x75);                                // jnz done_pop
+    B(0x89); B(0xD7);                                    // mov di, dx
+    B(0x33); B(0x3E); W(a_dic);                          // xor di, [a_dic]
+    B(0xF7); B(0xC7); W(0xC000);                         // test di, C000h
+    d[nd++] = jcc8(0x75);                                // jnz done_pop
+    // Verify both 8 KiB halves of this 16 KiB slot map to the same segment in segtab
+    B(0x89); B(0xD7);                                    // mov di, dx
+    B(0xC1); B(0xC7); B(4);                              // rol di, 4
+    B(0x83); B(0xE7); B(12);                             // and di, 12 (slot * 4)
+    B(0x8E); B(0x85); W(SA(segtab));                     // mov es, [di + segtab]
+    B(0x8C); B(0xC2);                                    // mov dx, es (slot seg)
+    B(0x3B); B(0x95); W(SA(segtab) + 2);                 // cmp dx, [di + segtab + 2]
+    d[nd++] = jcc8(0x75);                                // jnz done_pop
+    // Guard bmp_start + 8 and dict_base + 3 inside 16 KiB slot
     B(0x89); B(0xDF);                                    // mov di, bx
-    B(0x81); B(0xE7); W(0x1FFF);                         // and di, 1FFFh
-    B(0x81); B(0xFF); W(0x1FF7);                         // cmp di, 1FF7h (up to +8 bytes in slice)
+    B(0x81); B(0xE7); W(0x3FFF);                         // and di, 3FFFh
+    B(0x81); B(0xFF); W(0x3FF7);                         // cmp di, 3FF7h
     d[nd++] = jcc8(0x77);                                // ja done_pop
-    // Initial bit mask in DH
+    B(0x8B); B(0x3E); W(a_dic);                          // mov di, [a_dic]
+    B(0x81); B(0xE7); W(0x3FFF);                         // and di, 3FFFh
+    B(0x81); B(0xFF); W(0x3FFC);                         // cmp di, 3FFCh
+    d[nd++] = jcc8(0x77);                                // ja done_pop
+    // Initial bit mask in DH, initial bmp byte in DL
     B(0x88); B(0xC1);                                    // mov cl, al
     B(0x80); B(0xE1); B(0x07);                           // and cl, 7
     B(0xB6); B(lsb ? 0x01 : 0x80);                       // mov dh, 01h / 80h
     B(0xD2); B(lsb ? 0xE6 : 0xEE);                       // shl/shr dh, cl
+    B(0x26); B(0x8A); B(0x17);                           // mov dl, es:[bx]
+    uint8_t *vram_chk = jcc8(0xEB);                      // jmp vram_chk
+
+    // Mid-point trampoline to done_pop (reachable forward from d[] and backward from vram_chk)
+    for (uint8_t m = 0; m < nd; m++) land8(d[m]);
+    uint8_t *pop_tramp = o;
+    B(0xE9); W(0);                                       // jmp done_pop
+    uint8_t *to_done_pop = o - 2;
+
+    land8(vram_chk);
     // VRAM address & class of current 256-byte page (AX = va0)
     B(0xA1); W(VA(addr));                                // mov ax, [addr]
     B(0x25); W(0x3FFF);                                  // and ax, 3FFFh
     B(0x89); B(0xC7);                                    // mov di, ax
     B(0xC1); B(0xEF); B(8);                              // shr di, 8
-    B(0xF6); B(0x85); W(SA(vram_class)); B(0x11);        // test byte [di + class], 11h (NT/wrap)
-    d[nd++] = jcc8(0x75);                                // jnz done_pop
-    B(0xF6); B(0x85); W(SA(vram_class)); B(0x08);        // test byte [di + class], 8 (deferred)
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x11);        // test byte [di + class], 11h
+    B(0x75); B((uint8_t) (pop_tramp - (o + 1)));         // jnz pop_tramp
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x08);        // test byte [di + class], 8
     uint8_t *live_ok = jcc8(0x74);                       // jz live_ok
-    B(0xF6); B(0x85); W(SA(vram_class)); B(0x02);        // test byte [di + class], 2 (SAT+defer?)
-    d[nd++] = jcc8(0x75);                                // jnz done_pop
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x02);        // test byte [di + class], 2
+    B(0x75); B((uint8_t) (pop_tramp - (o + 1)));         // jnz pop_tramp
     B(0x8B); B(0x3E); W(SA(log_end));                    // mov di, [log_end]
     B(0x2B); B(0x3E); W(SA(log_top));                    // sub di, [log_top]
-    d[nd++] = jcc8(0x72);                                // jb done_pop
+    B(0x72); B((uint8_t) (pop_tramp - (o + 1)));         // jb pop_tramp
     B(0x83); B(0xFF); B(11);                             // cmp di, 11 (3 + 4*2)
-    d[nd++] = jcc8(0x72);                                // jb done_pop
+    B(0x72); B((uint8_t) (pop_tramp - (o + 1)));         // jb pop_tramp
     B(0x83); B(0xEF); B(3);                              // sub di, 3
     B(0xC1); B(0xEF); B(2);                              // shr di, 2
     B(0x39); B(0xFE);                                    // cmp si, di
@@ -7812,161 +7874,173 @@ static void emit_sonic_tile(uint16_t a_tot, uint16_t a_bmp, uint16_t a_dic, uint
     B(0x39); B(0xFE);                                    // cmp si, di
     B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
     B(0x83); B(0xFE); B(2);                              // cmp si, 2
-    d[nd++] = jcc8(0x72);                                // jb done_pop
-    uint8_t *setup = jcc8(0xEB);                         // jmp setup
-
-    // Mid-point trampoline to done_pop (regs pushed, no local frame yet)
-    for (uint8_t m = 0; m < nd; m++) land8(d[m]);
-    B(0xE9); W(0);                                       // jmp done_pop
-    uint8_t *to_done_pop = o - 2;
+    B(0x72); B((uint8_t) (pop_tramp - (o + 1)));         // jb pop_tramp
 
     // 3. Local frame (18 bytes at [bp+0..17]; saved BP/DX/CX/BX/AX at [bp+18..26]):
-    //    [bp+0]=va0 [bp+2]=raw_ptr [bp+4]=idx_ptr [bp+6]=raw_seg [bp+8]=idx_seg
-    //    [bp+10]=bmp_seg [bp+12]=dict_base [bp+14]=max_rows [bp+16]=cycles_left
-    land8(setup);
+    //    [bp+0]=raw_ptr [bp+2]=dict_base [bp+4]=max_dict_off [bp+6]=bmp_ptr
+    //    [bp+8]=dict2_cnt(B) [bp+9]=pass_k(B) [bp+10]=rem_rows [bp+12]=cycles_left
+    //    [bp+14]=va0 [bp+16]=total_done
     B(0x83); B(0xEC); B(18);                             // sub sp, 18
     B(0x89); B(0xE5);                                    // mov bp, sp
-    B(0x89); B(0x46); B(0);                              // mov [bp+0], ax (va0)
-    B(0x89); B(0x76); B(14);                             // mov [bp+14], si (max_rows)
-    B(0x89); B(0xF1);                                    // mov cx, si (rows_left)
+    B(0x89); B(0x46); B(14);                             // mov [bp+14], ax (va0)
+    B(0x89); B(0x76); B(10);                             // mov [bp+10], si (rem_rows)
+    B(0x89); B(0x5E); B(6);                              // mov [bp+6], bx (bmp_ptr)
+    B(0xC7); B(0x46); B(16); W(0);                       // mov word [bp+16], 0 (total_done)
     B(0x8B); B(0x36); W(SA(cycles));                     // mov si, [cycles]
-    B(0x89); B(0x76); B(16);                             // mov [bp+16], si
-    B(0x8B); B(0x36); W(a_dic);                          // mov si, [a_dic]
-    B(0x89); B(0x76); B(12);                             // mov [bp+12], si
+    B(0x89); B(0x76); B(12);                             // mov [bp+12], si (cycles_left)
     B(0x8B); B(0x36); W(ZA(c_));                         // mov si, [bc']
-    B(0x89); B(0x76); B(2);                              // mov [bp+2], si (raw_ptr)
-    B(0xC1); B(0xC6); B(4);                              // rol si, 4
-    B(0x83); B(0xE6); B(14);                             // and si, 14
-    B(0x8B); B(0xB4); W(SA(segtab));                     // mov si, [si + segtab]
-    B(0x89); B(0x76); B(6);                              // mov [bp+6], si (raw_seg)
-    B(0x8B); B(0x36); W(ZA(e_));                         // mov si, [de']
-    B(0x89); B(0x76); B(4);                              // mov [bp+4], si (idx_ptr)
-    B(0xC1); B(0xC6); B(4);                              // rol si, 4
-    B(0x83); B(0xE6); B(14);                             // and si, 14
-    B(0x8B); B(0xB4); W(SA(segtab));                     // mov si, [si + segtab]
-    B(0x89); B(0x76); B(8);                              // mov [bp+8], si (idx_seg)
-    B(0x89); B(0xDE);                                    // mov si, bx (bmp_start)
-    B(0xC1); B(0xC6); B(4);                              // rol si, 4
-    B(0x83); B(0xE6); B(14);                             // and si, 14
-    B(0x8E); B(0x84); W(SA(segtab));                     // mov es, [si + segtab]
-    B(0x8C); B(0x46); B(10);                             // mov [bp+10], es (bmp_seg)
-    B(0x26); B(0x8A); B(0x17);                           // mov dl, es:[bx] (first bmp byte)
-    // Destination DI in IRAM (log_top + 3 vs va0 + vram_addr)
+    B(0x89); B(0x76); B(0);                              // mov [bp+0], si (raw_ptr)
+    B(0x8B); B(0x36); W(a_dic);                          // mov si, [a_dic]
+    B(0x89); B(0x76); B(2);                              // mov [bp+2], si (dict_base)
+    B(0x81); B(0xE6); W(0x3FFF);                         // and si, 3FFFh (<= 3FFCh)
+    B(0xF7); B(0xDE);                                    // neg si
+    B(0x81); B(0xC6); W(0x3FFC);                         // add si, 3FFCh (max_dict_off)
+    B(0x89); B(0x76); B(4);                              // mov [bp+4], si
+    // Destination DI in IRAM (log_top + 3 vs va0 + vram_addr); BX = idx_ptr (DE')
     B(0x89); B(0xC7);                                    // mov di, ax (va0)
     B(0xC1); B(0xEF); B(8);                              // shr di, 8
     B(0xF6); B(0x85); W(SA(vram_class)); B(0x08);        // test byte [di + class], 8
     uint8_t *dst_live = jcc8(0x74);                      // jz dst_live
     B(0x8B); B(0x3E); W(SA(log_top));                    // mov di, [log_top]
     B(0x83); B(0xC7); B(3);                              // add di, 3
-    uint8_t *to_loop = jcc8(0xEB);                       // jmp row_loop
+    uint8_t *dst_set = jcc8(0xEB);                       // jmp dst_set
     land8(dst_live);
     B(0x89); B(0xC7);                                    // mov di, ax (va0)
     B(0x81); B(0xC7); W(env->vram_addr);                 // add di, vram_addr
+    land8(dst_set);
+    B(0x8B); B(0x1E); W(ZA(e_));                         // mov bx, [de'] (idx_ptr)
 
-    // 4. Inner row loop (DI=dst, CX=rows_left, BX=bmp_ptr, DL=bmp_byte, DH=mask)
-    land8(to_loop);
+    // 4. Outer pass loop: pre-cap pass_k = min(rem_rows, floor((cycles_left - 1) / max_step))
+    //    so the inner row loop needs ZERO cycle checks and ZERO segment reloads!
+    uint16_t pass_loop_off = here();
+    B(0x8B); B(0x76); B(10);                             // mov si, [bp+10] (rem_rows)
+    B(0x69); B(0xC6); W(max_step);                       // imul ax, si, max_step (<= 63*519 = 32697)
+    B(0x39); B(0x46); B(12);                             // cmp [bp+12], ax (cycles_left > rem * max_step?)
+    uint8_t *pk_ok = jcc8(0x7F);                         // jg pk_ok
+    B(0x52);                                             // push dx (save bmp_byte/mask)
+    B(0x8B); B(0x46); B(12);                             // mov ax, [bp+12] (cycles_left > max_step)
+    B(0x48);                                             // dec ax
+    B(0x31); B(0xD2);                                    // xor dx, dx
+    B(0xBE); W(max_step);                                // mov si, max_step
+    B(0xF7); B(0xF6);                                    // div si (AX = k_max >= 1)
+    B(0x89); B(0xC6);                                    // mov si, ax
+    B(0x5A);                                             // pop dx
+    land8(pk_ok);
+    B(0x89); B(0xF1);                                    // mov cx, si (CL = pass_k, CH = 0 dict_rows)
+    B(0x88); B(0x4E); B(9);                              // mov [bp+9], cl (pass_k)
+    B(0xC6); B(0x46); B(8); B(0);                        // mov byte [bp+8], 0 (dict2_cnt)
+
+    // 5. Ultra-tight inner row loop (ES=ROM constant, BX=idx_ptr, DI=dst, DX=bmp, CL=left, CH=dicts)
     uint16_t row_loop_off = here();
-    B(0x81); B(0x7E); B(16); W(519);                     // cmp word [bp+16], 519
-    B(0x7F); B(3); B(0xE9); W(0);                        // jg +3; jmp burst_end
-    uint8_t *to_bend1 = o - 2;
     B(0x84); B(0xF2);                                    // test dl, dh
-    uint8_t *dict_j = jcc8(0x75);                        // jnz dict_row
+    uint8_t *raw_j = jcc8(0x74);                         // jz raw_row (not taken 63%!)
+    // Dict row (1-byte falls straight through with zero taken jumps)
+    B(0x26); B(0x8A); B(0x07);                           // mov al, es:[bx]
+    B(0x30); B(0xE4);                                    // xor ah, ah
+    B(0x3C); B(0xF0);                                    // cmp al, F0h
+    uint8_t *d2_j = jcc8(0x73);                          // jae dict_2byte (not taken 80%!)
+    B(0xC1); B(0xE0); B(2);                              // shl ax, 2
+    B(0x3B); B(0x46); B(4);                              // cmp ax, [bp+4] (max_dict_off)
+    uint8_t *bail1 = jcc8(0x77);                         // ja bail_pass
+    B(0x43);                                             // inc bx (commit idx_ptr += 1)
+    uint16_t dict_copy_off = here();
+    B(0x89); B(0xC6);                                    // dict_copy: mov si, ax
+    B(0x03); B(0x76); B(2);                              // add si, [bp+2] (dict_base)
+    B(0x26); B(0x8B); B(0x04);                           // mov ax, es:[si]
+    B(0x89); B(0x05);                                    // mov [di], ax
+    B(0x26); B(0x8B); B(0x44); B(2);                     // mov ax, es:[si+2]
+    B(0x89); B(0x45); B(2);                              // mov [di+2], ax
+    B(0xFE); B(0xC5);                                    // inc ch (dict_rows++)
+    uint16_t row_next_off = here();
+    B(0x83); B(0xC7); B(4);                              // row_next: add di, 4
+    B(0xFE); B(0xC9);                                    // dec cl
+    uint8_t *pd_j = jcc8(0x74);                          // jz pass_done
+    B(0xD0); B(lsb ? 0xE6 : 0xEE);                       // shl/shr dh, 1
+    B(0x75); B((uint8_t) (row_loop_off - (here() + 1))); // jnz row_loop (short!)
+    B(0xB6); B(lsb ? 0x01 : 0x80);                       // mov dh, 01h / 80h
+    B(0x8B); B(0x76); B(6);                              // mov si, [bp+6] (bmp_ptr)
+    B(0x46);                                             // inc si
+    B(0x89); B(0x76); B(6);                              // mov [bp+6], si
+    B(0x26); B(0x8A); B(0x14);                           // mov dl, es:[si]
+    B(0xEB); B((uint8_t) (row_loop_off - (here() + 1))); // jmp row_loop (short!)
 
-    // Path A: raw 4 bytes from raw_seg:[raw_ptr] (391 Z80 cycles)
-    B(0x8E); B(0x46); B(6);                              // mov es, [bp+6] (raw_seg)
-    B(0x8B); B(0x76); B(2);                              // mov si, [bp+2] (raw_ptr)
+    // Raw row (37% of rows)
+    land8(raw_j);
+    B(0x8B); B(0x76); B(0);                              // mov si, [bp+0] (raw_ptr)
     B(0x26); B(0x8B); B(0x04);                           // mov ax, es:[si]
     B(0x89); B(0x05);                                    // mov [di], ax
     B(0x26); B(0x8B); B(0x44); B(2);                     // mov ax, es:[si+2]
     B(0x89); B(0x45); B(2);                              // mov [di+2], ax
     B(0x83); B(0xC6); B(4);                              // add si, 4
-    B(0x89); B(0x76); B(2);                              // mov [bp+2], si
-    B(0x81); B(0x6E); B(16); W(sonic_nop_pads ? 352 : 391);   // sub word [bp+16], 391 (352 with NOP pads)
-    uint8_t *raw_done = jcc8(0xEB);                      // jmp row_next
+    B(0x89); B(0x76); B(0);                              // mov [bp+0], si
+    B(0xEB); B((uint8_t) (row_next_off - (here() + 1))); // jmp row_next (short!)
 
-    // Path B/C: 1-byte or 2-byte dictionary index from idx_seg:[idx_ptr] (492 / 519 cycles)
-    land8(dict_j);
-    B(0x8E); B(0x46); B(8);                              // mov es, [bp+8] (idx_seg)
-    B(0x8B); B(0x76); B(4);                              // mov si, [bp+4] (idx_ptr)
-    B(0x26); B(0x8A); B(0x04);                           // mov al, es:[si]
-    B(0x46);                                             // inc si
-    B(0x30); B(0xE4);                                    // xor ah, ah
-    B(0x3C); B(0xF0);                                    // cmp al, F0h
-    uint8_t *d_chk = jcc8(0x72);                         // jb dict_chk (1-byte)
+    // 2-byte dictionary index (12% of rows)
+    land8(d2_j);
     B(0x2C); B(0xF0);                                    // sub al, F0h
     B(0x88); B(0xC4);                                    // mov ah, al
-    B(0x26); B(0x8A); B(0x04);                           // mov al, es:[si]
-    B(0x46);                                             // inc si
-    land8(d_chk);
-    B(0xC1); B(0xE0); B(2);                              // shl ax, 2 (index * 4)
-    B(0x03); B(0x46); B(12);                             // add ax, [bp+12] (dict_ptr)
-    B(0x3D); W(0xC000);                                  // cmp ax, C000h
-    uint8_t *b_end2 = jcc8(0x73);                        // jae burst_end
-    B(0x56);                                             // push si (new_idx_ptr)
-    B(0x89); B(0xC6);                                    // mov si, ax
-    B(0x81); B(0xE6); W(0x1FFF);                         // and si, 1FFFh
-    B(0x81); B(0xFE); W(0x1FFC);                         // cmp si, 1FFCh
-    uint8_t *b_pop = jcc8(0x77);                         // ja dict_bail_pop
-    B(0x5E);                                             // pop si (new_idx_ptr)
-    B(0x2B); B(0x76); B(4);                              // sub si, [bp+4] (1 or 2)
-    B(0x01); B(0x76); B(4);                              // add [bp+4], si (commit idx_ptr)
-    B(0x83); B(0xFE); B(1);                              // cmp si, 1
-    uint8_t *d_c1 = jcc8(0x74);                          // je dict_c1
-    B(0x83); B(0x6E); B(16); B(27);                      // sub word [bp+16], 27 (519 - 492)
-    land8(d_c1);
-    B(0x81); B(0x6E); B(16); W(sonic_nop_pads ? 453 : 492);   // sub word [bp+16], 492 (453 with NOP pads)
-    B(0x89); B(0xC6);                                    // mov si, ax
-    B(0xC1); B(0xC6); B(4);                              // rol si, 4
-    B(0x83); B(0xE6); B(14);                             // and si, 14
-    B(0x8E); B(0x84); W(SA(segtab));                     // mov es, [si + segtab]
-    B(0x89); B(0xC6);                                    // mov si, ax (dict_ptr)
-    B(0x26); B(0x8B); B(0x04);                           // mov ax, es:[si]
-    B(0x89); B(0x05);                                    // mov [di], ax
-    B(0x26); B(0x8B); B(0x44); B(2);                     // mov ax, es:[si+2]
-    B(0x89); B(0x45); B(2);                              // mov [di+2], ax
+    B(0x26); B(0x8A); B(0x47); B(1);                     // mov al, es:[bx+1] (peek before commit)
+    B(0xC1); B(0xE0); B(2);                              // shl ax, 2
+    B(0x3B); B(0x46); B(4);                              // cmp ax, [bp+4]
+    uint8_t *bail2 = jcc8(0x77);                         // ja bail_pass
+    B(0x83); B(0xC3); B(2);                              // add bx, 2 (commit idx_ptr += 2)
+    B(0xFE); B(0x46); B(8);                              // inc byte [bp+8] (dict2_cnt++)
+    B(0xEB); B((uint8_t) (dict_copy_off - (here() + 1)));// jmp dict_copy (short!)
 
-    // Next row
-    land8(raw_done);
-    B(0x83); B(0xC7); B(4);                              // add di, 4
-    B(0x49);                                             // dec cx
-    uint8_t *b_end3 = jcc8(0x74);                        // jz burst_end
+    // 6. Pass accounting: done = pass_k - CL; subtract exact cycles for this pass
+    land8(bail1); land8(bail2);
+    B(0xC7); B(0x46); B(10); W(0);                       // bail_pass: rem_rows = 0 (stop after commit)
+    land8(pd_j);
+    B(0x8A); B(0x46); B(9);                              // mov al, [bp+9] (pass_k)
+    B(0x28); B(0xC8);                                    // sub al, cl (done)
+    uint8_t *p_zero = jcc8(0x74);                        // jz commit_all
+    B(0x30); B(0xE4);                                    // xor ah, ah (AX = done)
+    B(0x01); B(0x46); B(16);                             // add [bp+16], ax (total_done += done)
+    B(0x29); B(0x46); B(10);                             // sub [bp+10], ax (rem_rows -= done)
+    // cyc_pass = done * t_raw + dict_rows * 101 + dict2_cnt * 27
+    B(0x69); B(0xC0); W(t_raw);                          // imul ax, ax, t_raw
+    B(0x89); B(0xC6);                                    // mov si, ax
+    B(0x88); B(0xE8);                                    // mov al, ch (dict_rows)
+    B(0x30); B(0xE4);                                    // xor ah, ah
+    B(0x6B); B(0xC0); B(101);                            // imul ax, ax, 101
+    B(0x01); B(0xC6);                                    // add si, ax
+    B(0x8A); B(0x46); B(8);                              // mov al, [bp+8] (dict2_cnt)
+    B(0x30); B(0xE4);                                    // xor ah, ah
+    B(0x6B); B(0xC0); B(27);                             // imul ax, ax, 27
+    B(0x01); B(0xC6);                                    // add si, ax
+    B(0x29); B(0x76); B(12);                             // sub [bp+12], si (cycles_left -= cyc_pass)
+    // Start another pass if rem_rows > 0 and cycles_left > max_step
+    B(0x83); B(0x7E); B(10); B(0);                       // cmp word [bp+10], 0 (signed > 0)
+    uint8_t *c_all1 = jcc8(0x7E);                        // jle commit_all
+    B(0x81); B(0x7E); B(12); W(max_step);                // cmp word [bp+12], max_step
+    uint8_t *c_all2 = jcc8(0x7E);                        // jle commit_all
+    // Advance bmp bit from last row of finished pass before entering next pass
     B(0xD0); B(lsb ? 0xE6 : 0xEE);                       // shl/shr dh, 1
-    uint8_t *reload = jcc8(0x74);                        // jz reload_bmp
-    jmp_near(row_loop_off);                              // jmp row_loop
-    land8(reload);
+    uint8_t *adv_ok = jcc8(0x75);                        // jnz next_pass
     B(0xB6); B(lsb ? 0x01 : 0x80);                       // mov dh, 01h / 80h
-    B(0x43);                                             // inc bx
-    B(0x8E); B(0x46); B(10);                             // mov es, [bp+10] (bmp_seg)
-    B(0x26); B(0x8A); B(0x17);                           // mov dl, es:[bx]
-    jmp_near(row_loop_off);                              // jmp row_loop
+    B(0x8B); B(0x76); B(6);                              // mov si, [bp+6]
+    B(0x46);                                             // inc si
+    B(0x89); B(0x76); B(6);                              // mov [bp+6], si
+    B(0x26); B(0x8A); B(0x14);                           // mov dl, es:[si]
+    land8(adv_ok);
+    jmp_near(pass_loop_off);                             // jmp pass_loop
 
-    // Bail from dict slice check (pop si first)
-    land8(b_pop);
-    B(0x5E);                                             // pop si
-
-    // 5. Commit if done > 0
-    {
-        uint16_t r_ = (uint16_t) (o - (to_bend1 + 2));
-        to_bend1[0] = (uint8_t) r_;
-        to_bend1[1] = (uint8_t) (r_ >> 8);
-    }
-    land8(b_end2); land8(b_end3);
-    B(0x8B); B(0x76); B(14);                             // mov si, [bp+14] (max_rows)
-    B(0x29); B(0xCE);                                    // sub si, cx (done = max_rows - rows_left)
+    // 7. Commit all total_done rows once
+    land8(p_zero); land8(c_all1); land8(c_all2);
+    B(0x8B); B(0x76); B(16);                             // mov si, [bp+16] (total_done)
     B(0x85); B(0xF6);                                    // test si, si
     uint8_t *no_commit = jcc8(0x74);                     // jz no_commit
-    B(0x8B); B(0x46); B(16);                             // mov ax, [bp+16]
+    B(0x89); B(0x1E); W(ZA(e_));                         // mov [de'], bx (idx_ptr)
+    B(0x8B); B(0x46); B(12);                             // mov ax, [bp+12]
     B(0xA3); W(SA(cycles));                              // mov [cycles], ax
-    B(0x8B); B(0x46); B(2);                              // mov ax, [bp+2]
-    B(0xA3); W(ZA(c_));                                  // mov [bc'], ax
-    B(0x8B); B(0x46); B(4);                              // mov ax, [bp+4]
-    B(0xA3); W(ZA(e_));                                  // mov [de'], ax
+    B(0x8B); B(0x46); B(0);                              // mov ax, [bp+0]
+    B(0xA3); W(ZA(c_));                                  // mov [bc'], ax (raw_ptr)
     B(0x8A); B(0x45); B(0xFF);                           // mov al, [di - 1]
     B(0xA2); W(VA(read_buffer));                         // mov [read_buffer], al
     B(0xC6); B(0x06); W(VA(latch_full)); B(0);           // mov byte [latch_full], 0
-    B(0x8B); B(0x46); B(0);                              // mov ax, [bp+0] (va0)
-    B(0x89); B(0xF3);                                    // mov bx, si (done)
-    B(0xC1); B(0xE3); B(2);                              // shl bx, 2 (bytes = 4 * done)
+    B(0x8B); B(0x46); B(14);                             // mov ax, [bp+14] (va0)
+    B(0x89); B(0xF3);                                    // mov bx, si (total_done)
+    B(0xC1); B(0xE3); B(2);                              // shl bx, 2 (bytes = 4 * total_done)
     B(0x89); B(0xC7);                                    // mov di, ax
     B(0x01); B(0xDF);                                    // add di, bx
     B(0x81); B(0xE7); W(0x3FFF);                         // and di, 3FFFh
@@ -7990,7 +8064,7 @@ static void emit_sonic_tile(uint16_t a_tot, uint16_t a_bmp, uint16_t a_dic, uint
     uint8_t *c_nosat = jcc8(0x74);                       // jz commit_bc
     B(0xC6); B(0x06); W(SA(sprites_dirty)); B(1);        // sprites_dirty = 1
     land8(c_bc); land8(c_nosat);
-    B(0x29); B(0x76); B(22);                             // sub [bp+22], si (Z80 BC -= done)
+    B(0x29); B(0x76); B(22);                             // sub [bp+22], si (saved Z80 BC -= total_done)
 
     land8(no_commit);
     B(0x83); B(0xC4); B(18);                             // add sp, 18
