@@ -22,6 +22,7 @@
 #include "cart/mcu.h"
 #include "cart/rtc.h"
 #include "cart/status.h"
+#include "settings.h"
 #include "strings.h"
 #include "ui/ui_file_selector.h"
 #include "ui_favorites.h"
@@ -231,27 +232,17 @@ bool pinned_contains(const char *path) {
     return list_contains(FAVORITES_LIST_PINNED, path);
 }
 
-// Mark the pinned files of the current folder among the count entries just
-// read (FILE_SELECTOR_PINNED in fattrib, which FatFs never sets).
-void pinned_mark_entries(uint16_t count) {
+// Mark with FILE_SELECTOR_PINNED the entries of the current folder (cwd,
+// cwd_len) named in a list file.
+static void mark_from_list(uint8_t list, const char *cwd, uint16_t cwd_len, uint16_t count) {
     FIL in;
     line_reader_t r;
     char line[FF_LFN_BUF + 1];
-    char cwd[FF_LFN_BUF + 1];
     char name[32];
 
-    for (uint16_t i = 0; i < count; i++)
-        ui_file_selector_open_fno_direct(i)->fno.fattrib &= ~FILE_SELECTOR_PINNED;
-    list_file_name(name, FAVORITES_LIST_PINNED);
+    list_file_name(name, list);
     if (f_open(&in, name, FA_READ | FA_OPEN_EXISTING) != FR_OK)
         return;
-    if (f_getcwd(cwd, sizeof(cwd)) != FR_OK) {
-        f_close(&in);
-        return;
-    }
-    uint16_t cwd_len = strlen(cwd);
-    if (cwd_len && cwd[cwd_len - 1] == '/')
-        cwd_len--;   // (the root: "/", its files "/NAME")
     memset(&r, 0, sizeof(r));
     r.fp = &in;
     while (read_line(&r, line, sizeof(line))) {
@@ -269,6 +260,24 @@ void pinned_mark_entries(uint16_t count) {
         }
     }
     f_close(&in);
+}
+
+// Mark the pinned files of the current folder among the count entries just
+// read (FILE_SELECTOR_PINNED in fattrib, which FatFs never sets); with
+// Settings > Interface > Theme > "Favorites on top", the favorites too.
+void pinned_mark_entries(uint16_t count) {
+    char cwd[FF_LFN_BUF + 1];
+
+    for (uint16_t i = 0; i < count; i++)
+        ui_file_selector_open_fno_direct(i)->fno.fattrib &= ~FILE_SELECTOR_PINNED;
+    if (f_getcwd(cwd, sizeof(cwd)) != FR_OK)
+        return;
+    uint16_t cwd_len = strlen(cwd);
+    if (cwd_len && cwd[cwd_len - 1] == '/')
+        cwd_len--;   // (the root: "/", its files "/NAME")
+    mark_from_list(FAVORITES_LIST_PINNED, cwd, cwd_len, count);
+    if (settings.extra_flags & SETTING_EXTRA_FAVORITES_ON_TOP)
+        mark_from_list(FAVORITES_LIST_FAVORITES, cwd, cwd_len, count);
 }
 
 /* === Game statistics (STATS.TXT) === */

@@ -363,6 +363,12 @@ msgstr "Start menu"
 msgid "SETTINGS_FAVORITES_OFF"
 msgstr "Off"
 
+msgid "SETTINGS_FAVORITES_ON_TOP_KEY"
+msgstr "Favorites on top"
+
+msgid "SETTINGS_FAVORITES_ON_TOP_HELP"
+msgstr "Show favorite games first in their folder, like pinned files."
+
 msgid "SETTINGS_SCROLL_SPEED_KEY"
 msgstr "Scroll speed"
 

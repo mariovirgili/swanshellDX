@@ -45,6 +45,7 @@ DEFINE_STRING_LOCAL(s_file_initial_path_key, "FileInitialPath");
 DEFINE_STRING_LOCAL(s_file_view_key, "FileView");
 DEFINE_STRING_LOCAL(s_file_show_ext_key, "FileShowExt");
 DEFINE_STRING_LOCAL(s_theme_favorites_key, "ThemeFavorites");
+DEFINE_STRING_LOCAL(s_theme_favorites_top_key, "ThemeFavoritesOnTop");
 DEFINE_STRING_LOCAL(s_file_scroll_speed_key, "FileScrollSpeed");
 DEFINE_STRING_LOCAL(s_file_vgm_play_mode_key, "FileVgmPlayMode");
 DEFINE_STRING_LOCAL(s_file_images_preview_key, "FileImagesPreview");
@@ -878,14 +879,27 @@ static const setting_t __far setting_theme_favorites = {
     }
 };
 
+static const setting_t __far setting_theme_favorites_top = {
+    s_theme_favorites_top_key,
+    LK_SETTINGS_FAVORITES_ON_TOP_KEY,
+    LK_SETTINGS_FAVORITES_ON_TOP_HELP,
+    SETTING_TYPE_FLAG,
+    0,
+    .flag = {
+        &settings.extra_flags,
+        SETTING_EXTRA_FAVORITES_ON_TOP_SHIFT,
+        LK_NO, LK_YES
+    }
+};
+
 static const setting_category_t __far settings_theme = {
     LK_SETTINGS_THEME_KEY,
     0,
     &settings_interface,
 #ifdef CONFIG_ENABLE_WALLPAPER
-    8,
+    9,
 #else
-    7,
+    8,
 #endif
     {
         &setting_theme_dark_mode,
@@ -896,6 +910,7 @@ static const setting_category_t __far settings_theme = {
         &setting_theme_icons,
         &setting_txtview_font_size,
         &setting_theme_favorites,
+        &setting_theme_favorites_top,
         &setting_theme_menu_music,
         &setting_theme_menu_music_volume
     }

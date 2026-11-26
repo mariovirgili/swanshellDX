@@ -103,7 +103,7 @@ own.
   PCM, auto-advance, shuffle, position and time.
 - **Finding games:**
   - favorites and recent games;
-  - pinned files, kept at the top of their folder with a star (*File... > Pin to top*);
+  - pinned files, kept at the top of their folder with a star (*File... > Pin to top*); optionally the favorites too (*Settings > Interface > Theme > Favorites on top*);
   - a most played list (launch count and last date);
   - letter jump;
   - extensions shown;
