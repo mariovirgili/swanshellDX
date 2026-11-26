@@ -31,6 +31,7 @@
 #include "ui/ui.h"
 #include "ui/ui_about.h"
 #include "ui/ui_accel.h"
+#include "ui/ui_keytest.h"
 #include "ui/ui_dialog.h"
 #include "ui/ui_popup_dialog.h"
 #include "ui/ui_rtc_clock.h"
@@ -552,6 +553,21 @@ static const setting_t __far setting_accel = {
     setting_accel_action
 };
 
+// SwanShellDX: the keys test
+static void setting_keytest_action(const struct setting __far *set) {
+    ui_keytest();
+    ui_layout_bars();
+}
+
+static const setting_t __far setting_keytest = {
+    NULL,
+    LK_SETTINGS_DIAG_KEYS,
+    0,
+    SETTING_TYPE_ACTION,
+    SETTING_FLAG_ACTION_NO_ARROW,
+    setting_keytest_action
+};
+
 // SwanShellDX: Advanced > Hardware diagnostics (the tests of the console
 // and the cartridge)
 static const setting_category_t __far settings_sys_advanced;
@@ -560,8 +576,9 @@ static const setting_category_t __far settings_diag = {
     LK_SETTINGS_DIAG,
     0,
     &settings_sys_advanced,
-    1,
+    2,
     {
+        &setting_keytest,
         &setting_accel
     }
 };

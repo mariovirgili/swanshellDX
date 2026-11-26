@@ -650,6 +650,9 @@ msgstr "Accelerometer"
 msgid "SETTINGS_DIAG"
 msgstr "Hardware diagnostics"
 
+msgid "SETTINGS_DIAG_KEYS"
+msgstr "Keys"
+
 msgid "SETTINGS_FACTORY_RESET"
 msgstr "Factory reset"
 
