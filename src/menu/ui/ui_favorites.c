@@ -23,6 +23,7 @@
 #include "cart/rtc.h"
 #include "cart/status.h"
 #include "strings.h"
+#include "ui/ui_file_selector.h"
 #include "ui_favorites.h"
 #include "ui_file_selector.h"
 #include "util/util.h"
@@ -82,6 +83,8 @@ static int16_t write_line(FIL *fp, const char *line) {
 static void list_file_name(char *buf, uint8_t list) {
     if (list == FAVORITES_LIST_PLAYED)
         strcpy(buf, s_path_stats_txt);
+    else if (list == FAVORITES_LIST_PINNED)
+        strcpy(buf, s_path_pinned_txt);
     else
         strcpy(buf, list == FAVORITES_LIST_RECENT ? s_path_recent_txt : s_path_favorites_txt);
 }
@@ -189,14 +192,14 @@ int16_t favorites_add_recent(const char *path) {
     return list_rewrite(FAVORITES_LIST_RECENT, path, REWRITE_PUSH_FRONT, &found);
 }
 
-bool favorites_contains(const char *path) {
+static bool list_contains(uint8_t list, const char *path) {
     FIL in;
     line_reader_t r;
     char line[FF_LFN_BUF + 1];
     char name[32];
     bool found = false;
 
-    list_file_name(name, FAVORITES_LIST_FAVORITES);
+    list_file_name(name, list);
     if (f_open(&in, name, FA_READ | FA_OPEN_EXISTING) != FR_OK)
         return false;
     memset(&r, 0, sizeof(r));
@@ -209,6 +212,63 @@ bool favorites_contains(const char *path) {
     }
     f_close(&in);
     return found;
+}
+
+bool favorites_contains(const char *path) {
+    return list_contains(FAVORITES_LIST_FAVORITES, path);
+}
+
+/* === Pinned files (SwanShellDX) === */
+
+int16_t pinned_toggle(const char *path, bool *added) {
+    bool found;
+    int16_t result = list_rewrite(FAVORITES_LIST_PINNED, path, REWRITE_TOGGLE, &found);
+    *added = !found;
+    return result;
+}
+
+bool pinned_contains(const char *path) {
+    return list_contains(FAVORITES_LIST_PINNED, path);
+}
+
+// Mark the pinned files of the current folder among the count entries just
+// read (FILE_SELECTOR_PINNED in fattrib, which FatFs never sets).
+void pinned_mark_entries(uint16_t count) {
+    FIL in;
+    line_reader_t r;
+    char line[FF_LFN_BUF + 1];
+    char cwd[FF_LFN_BUF + 1];
+    char name[32];
+
+    for (uint16_t i = 0; i < count; i++)
+        ui_file_selector_open_fno_direct(i)->fno.fattrib &= ~FILE_SELECTOR_PINNED;
+    list_file_name(name, FAVORITES_LIST_PINNED);
+    if (f_open(&in, name, FA_READ | FA_OPEN_EXISTING) != FR_OK)
+        return;
+    if (f_getcwd(cwd, sizeof(cwd)) != FR_OK) {
+        f_close(&in);
+        return;
+    }
+    uint16_t cwd_len = strlen(cwd);
+    if (cwd_len && cwd[cwd_len - 1] == '/')
+        cwd_len--;   // (the root: "/", its files "/NAME")
+    memset(&r, 0, sizeof(r));
+    r.fp = &in;
+    while (read_line(&r, line, sizeof(line))) {
+        char *slash = NULL;
+        for (char *c = line; *c; c++)
+            if (*c == '/') slash = c;
+        if (!slash || (uint16_t) (slash - line) != cwd_len || strncasecmp(line, cwd, cwd_len))
+            continue;
+        for (uint16_t i = 0; i < count; i++) {
+            file_selector_entry_t __far *fno = ui_file_selector_open_fno_direct(i);
+            if (!strcasecmp(fno->fno.fname, slash + 1)) {
+                fno->fno.fattrib |= FILE_SELECTOR_PINNED;
+                break;
+            }
+        }
+    }
+    f_close(&in);
 }
 
 /* === Game statistics (STATS.TXT) === */

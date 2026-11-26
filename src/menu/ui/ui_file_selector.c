@@ -53,6 +53,11 @@
 
 static int compare_filenames(const file_selector_entry_t __far* a, const file_selector_entry_t __far* b, void *userdata) {
     uint16_t mode = (uint16_t) userdata;
+    // (SwanShellDX: pinned files first, folders included)
+    bool a_pin = a->fno.fattrib & FILE_SELECTOR_PINNED;
+    bool b_pin = b->fno.fattrib & FILE_SELECTOR_PINNED;
+    if (a_pin != b_pin)
+        return a_pin ? -1 : 1;
     bool a_dir = a->fno.fattrib & AM_DIR;
     bool b_dir = b->fno.fattrib & AM_DIR;
     if (a_dir && !b_dir) {
@@ -110,6 +115,7 @@ bool ui_file_selector_default_predicate(const FILINFO __far *fno, const char __f
 }
 
 static void ui_file_selector_sort_entries(uint16_t file_count) {
+    pinned_mark_entries(file_count);
     outportw(WS_CART_EXTBANK_RAM_PORT, FILE_SELECTOR_INDEX_BANK);
     FILE_SELECTOR_MEMORY_BARRIER();
     for (int i = 0; i < file_count; i++)
@@ -333,6 +339,8 @@ static void ui_file_selector_draw_scrolled_vertical(file_selector_entry_t __far 
     uint16_t x = x_start + bitmapfont_draw_string(&tmp, x_start, ty, s, screen_width - x_start);
     if ((fno->fno.fattrib & AM_DIR) && x < (screen_width - 6))
         bitmapfont_draw_char(&tmp, x + CONFIG_FONT_CHAR_GAP, ty, '/');
+    else if ((fno->fno.fattrib & FILE_SELECTOR_PINNED) && x < (screen_width - 6))
+        bitmapfont_draw_char(&tmp, x + CONFIG_FONT_CHAR_GAP, ty, '*');
     if (x_start < x_offset && (x_offset & 7))
         bitmap_rect_fill(&tmp, x_offset & ~7, 0, x_offset & 7, (row_tiles + 1) << 3, color);
 
@@ -375,6 +383,8 @@ static void ui_file_selector_draw_scrolled(file_selector_entry_t __far *fno, uin
     uint16_t x = x_start + bitmapfont_draw_string(&tmp, x_start, ty, s, screen_width - x_start);
     if ((fno->fno.fattrib & AM_DIR) && x < (screen_width - 6))
         bitmapfont_draw_char(&tmp, x + CONFIG_FONT_CHAR_GAP, ty, '/');
+    else if ((fno->fno.fattrib & FILE_SELECTOR_PINNED) && x < (screen_width - 6))
+        bitmapfont_draw_char(&tmp, x + CONFIG_FONT_CHAR_GAP, ty, '*');
     // a character partially scrolled out reaches left of the text area:
     // clear the gap between icon and text (the icon columns are not copied)
     if (x_start < x_offset && (x_offset & 7))
@@ -500,6 +510,11 @@ static void ui_file_selector_draw(struct ui_selector_config *config, uint16_t of
         if (x < (screen_width - 6)) {
             bitmapfont_draw_char(&ui_bitmap, x + CONFIG_FONT_CHAR_GAP, y, '/');
         }
+    }
+    // (SwanShellDX: a star after a pinned file's name)
+    if ((fno->fno.fattrib & (FILE_SELECTOR_PINNED | AM_DIR)) == FILE_SELECTOR_PINNED && x < (screen_width - 6))
+        bitmapfont_draw_char(&ui_bitmap, x + CONFIG_FONT_CHAR_GAP, y, '*');
+    if (fno->fno.fattrib & AM_DIR) {
     } else if (FILE_SELECTOR_ENTRY_HAS_EXTENSION(fno)) {
         icon_idx = ui_file_selector_get_file_icon_idx(FILE_SELECTOR_ENTRY_GET_EXTENSION(fno));
     }

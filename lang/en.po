@@ -671,6 +671,12 @@ msgstr "Extract BIOS/OS"
 msgid "SUBMENU_OPTION_FILE"
 msgstr "File..."
 
+msgid "SUBMENU_OPTION_FILE_PIN"
+msgstr "Pin to top"
+
+msgid "SUBMENU_OPTION_FILE_UNPIN"
+msgstr "Unpin"
+
 msgid "SUBMENU_OPTION_FILE_ADD_FAVORITE"
 msgstr "Add to favorites"
 

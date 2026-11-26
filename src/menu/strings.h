@@ -93,6 +93,7 @@ DEFINE_STRING(s_title_right_reserve, "MMMMM");
 DEFINE_STRING(s_file_index_name, "SWANSHELL.IDX");
 DEFINE_STRING(s_path_favorites_txt, "/NILESWAN/FAVORITE.TXT");
 DEFINE_STRING(s_path_recent_txt, "/NILESWAN/RECENT.TXT");
+DEFINE_STRING(s_path_pinned_txt, "/NILESWAN/PINNED.TXT");
 DEFINE_STRING(s_path_stats_txt, "/NILESWAN/STATS.TXT");
 DEFINE_STRING(s_path_saves_dir, "/NILESWAN/SAVES");
 DEFINE_STRING(s_path_list_tmp, "/NILESWAN/LIST.TMP");

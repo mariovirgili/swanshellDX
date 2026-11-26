@@ -39,6 +39,7 @@
 #define FAVORITES_LIST_FAVORITES 1
 #define FAVORITES_LIST_RECENT    2
 #define FAVORITES_LIST_PLAYED    3
+#define FAVORITES_LIST_PINNED    4   // (SwanShellDX: /NILESWAN/PINNED.TXT, the files kept at the top of their folder)
 
 #define FAVORITES_RECENT_MAX 10
 #define FAVORITES_PLAYED_MAX 20
@@ -62,6 +63,15 @@ int16_t favorites_toggle(const char *path, bool *added);
  * Is the path in the favorites?
  */
 bool favorites_contains(const char *path);
+
+/**
+ * Pinned files (SwanShellDX): /NILESWAN/PINNED.TXT, one absolute path per
+ * line; in their folder they are listed first.
+ */
+int16_t pinned_toggle(const char *path, bool *added);
+bool pinned_contains(const char *path);
+/// Mark the pinned files among the count entries of the folder just read.
+void pinned_mark_entries(uint16_t count);
 
 /**
  * Put the path at the top of the recent list.

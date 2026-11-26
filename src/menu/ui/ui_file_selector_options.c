@@ -157,16 +157,22 @@ static enum tristate ui_file_selector_file(ui_popup_list_config_t *lst, const ch
         || fileops_has_extension(filename, s_file_ext_bps))
         && save_backup_find(path, sizeof(path), filename);
     // filename is in the current directory: make it a whole path
-    if (settings.favorites_mode != SETTING_FAVORITES_OFF)
-        has_path = favorites_full_path(path, sizeof(path), filename);
+    // (always: pinning works whatever the favorites setting)
+    has_path = favorites_full_path(path, sizeof(path), filename);
+    bool show_fav = has_path && settings.favorites_mode != SETTING_FAVORITES_OFF;
 
     while (true) {
-        uint8_t options[6];
+        uint8_t options[7];
         int i = 0;
         memset(lst, 0, sizeof(ui_popup_list_config_t));
-        if (has_path) {
+        if (show_fav) {
             options[i] = 2;
             lst->option[i++] = lang_keys[favorites_contains(path) ? LK_SUBMENU_OPTION_FILE_REMOVE_FAVORITE : LK_SUBMENU_OPTION_FILE_ADD_FAVORITE];
+        }
+        if (has_path) {
+            // SwanShellDX: kept at the top of its folder
+            options[i] = 6;
+            lst->option[i++] = lang_keys[pinned_contains(path) ? LK_SUBMENU_OPTION_FILE_UNPIN : LK_SUBMENU_OPTION_FILE_PIN];
         }
         if (fileops_is_rom(filename)) {
             options[i] = 1;
@@ -209,6 +215,12 @@ static enum tristate ui_file_selector_file(ui_popup_list_config_t *lst, const ch
         case 2: {
             bool added;
             ui_dialog_error_check(favorites_toggle(path, &added), NULL, 0);
+            return TRISTATE_TRUE;
+        }
+        case 6: {
+            bool added;
+            // (the list is sorted again with the pins when it is read)
+            ui_dialog_error_check(pinned_toggle(path, &added), NULL, 0);
             return TRISTATE_TRUE;
         }
         case 5:

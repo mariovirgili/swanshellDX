@@ -45,6 +45,9 @@ typedef struct {
     uint8_t extension_loc;
 } file_selector_entry_t;
 
+// (SwanShellDX: a pinned file, listed first; a bit of fattrib FatFs never sets)
+#define FILE_SELECTOR_PINNED 0x80
+
 #define FILE_SELECTOR_ENTRY_HAS_EXTENSION(entry) ((entry)->extension_loc != 255)
 #define FILE_SELECTOR_ENTRY_GET_EXTENSION(entry) ((entry)->fno.fname + (entry)->extension_loc)
 
