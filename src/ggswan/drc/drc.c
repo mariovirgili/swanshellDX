@@ -6977,6 +6977,424 @@ static void emit_sg_outi_loop(int n) {
 }
 #endif
 
+/*
+ * Sonic 1 (GG 0467 / SMS 0466) compressed tile loader burst:
+ *   Reads a 1-bit-per-row bitmap at (nn_bmp) using row_index = (nn_tot) - BC
+ *   and an 8-byte bitmask table at nn_tab (MSB-first or LSB-first):
+ *     bit == 0: 4 raw bytes from (BC') -> OUT (BEh),A x 4          (391 Z80 cycles)
+ *     bit == 1: 1-byte (< F0h) or 2-byte (>= F0h) index from (DE')
+ *               into 4-byte dictionary at (nn_dic) -> OUT x 4      (492 / 519 Z80 cycles)
+ *   Loops via DEC BC / LD A,B / OR C / JP NZ,start.
+ * Runs up to 63 full taken turns (stopping before the final turn and while
+ * cycles > 519 so no intermediate block exit or interrupt can occur mid-burst),
+ * writing all 4*done bytes into one deferred log entry or live VRAM page, then
+ * falls through to normal code for exact final-turn state and interrupt timing.
+ * Preserves AX (AL and Z80 F in AH), BX, DX, BP on every path.
+ */
+// (the pads between the OUTs: NOP / NOP, 39 cycles a row less than PUSH / POP)
+static uint8_t sonic_nop_pads;
+static uint8_t sonic_tile_match(uint16_t pc, uint16_t *out_tot, uint16_t *out_bmp,
+                                uint16_t *out_dic, uint8_t *out_lsb) {
+    if (FLAT || env->no_fast || !env->vdp_addr || !env->cls_off || pc > 0x3F80)
+        return 0;
+    uint8_t pads = 0;
+    // Common header (+00..+26): LD HL,(tot) / XOR A / SBC HL,BC / PUSH HL / LD D,A /
+    // LD A,L / AND 7 / LD E,A / LD HL,tab / ADD HL,DE / LD A,(HL) / POP DE /
+    // (SRL D / RR E) x 3 / LD HL,(bmp) / ADD HL,DE / LD E,A / LD A,(HL) / AND E / JR NZ,+21h
+    static const uint8_t h1[9] = { 0xAF, 0xED, 0x42, 0xE5, 0x57, 0x7D, 0xE6, 0x07, 0x5F };
+    static const uint8_t h2[15] = { 0x19, 0x7E, 0xD1, 0xCB, 0x3A, 0xCB, 0x1B, 0xCB, 0x3A,
+                                    0xCB, 0x1B, 0xCB, 0x3A, 0xCB, 0x1B };
+    static const uint8_t h3[6] = { 0x19, 0x5F, 0x7E, 0xA3, 0x20, 0x21 };
+    if (rd(pc) != 0x2A || rd(pc + 12) != 0x21 || rd(pc + 30) != 0x2A)
+        return 0;
+    for (int k = 0; k < 9; k++)
+        if (rd((uint16_t) (pc + 3 + k)) != h1[k]) return 0;
+    for (int k = 0; k < 15; k++)
+        if (rd((uint16_t) (pc + 15 + k)) != h2[k]) return 0;
+    for (int k = 0; k < 6; k++)
+        if (rd((uint16_t) (pc + 33 + k)) != h3[k]) return 0;
+    uint16_t nn_tot = (uint16_t) (rd((uint16_t) (pc + 1)) | (rd((uint16_t) (pc + 2)) << 8));
+    uint16_t nn_tab = (uint16_t) (rd((uint16_t) (pc + 13)) | (rd((uint16_t) (pc + 14)) << 8));
+    uint16_t nn_bmp = (uint16_t) (rd((uint16_t) (pc + 31)) | (rd((uint16_t) (pc + 32)) << 8));
+    if (nn_tot < 0xC000 || (nn_tot & 0x1FFF) >= 0x1FFF) return 0;
+    if (nn_bmp < 0xC000 || (nn_bmp & 0x1FFF) >= 0x1FFF) return 0;
+    if (nn_tab > 0x3FF8) return 0;
+
+    // Raw branch (+27..+44): EXX / 4x(LD A,(BC); OUT (BE),A; INC BC; [PUSH/POP]) / EXX / DEC BC / LD A,B; OR C / JP NZ,pc
+    if (rd((uint16_t) (pc + 0x27)) != 0xD9 || rd((uint16_t) (pc + 0x3E)) != 0xD9
+        || rd((uint16_t) (pc + 0x3F)) != 0x0B || rd((uint16_t) (pc + 0x42)) != 0xC2)
+        return 0;
+    for (int s = 0; s < 4; s++) {
+        uint16_t q = (uint16_t) (pc + 0x28 + s * 6);
+        if (rd(q) != 0x0A || rd((uint16_t) (q + 1)) != 0xD3
+            || (rd((uint16_t) (q + 2)) & 0xC1) != 0x80 || rd((uint16_t) (q + 3)) != 0x03)
+            return 0;
+        if (s < 3) {
+            uint8_t p0 = rd((uint16_t) (q + 4)), p1 = rd((uint16_t) (q + 5));
+            uint8_t pad = (p0 == 0x00 && p1 == 0x00) ? 1
+                : ((p0 == 0xC5 && p1 == 0xC1) || (p0 == 0xD5 && p1 == 0xD1) || (p0 == 0xE5 && p1 == 0xE1)) ? 2 : 0;
+            if (!pad || (pads && pad != pads))
+                return 0;   // (all six pads alike: NOP / NOP, Sonic SMS; PUSH / POP, Sonic GG)
+            pads = pad;
+        }
+    }
+    {
+        uint8_t a0 = rd((uint16_t) (pc + 0x40)), a1 = rd((uint16_t) (pc + 0x41));
+        if (!((a0 == 0x78 && a1 == 0xB1) || (a0 == 0x79 && a1 == 0xB0)))
+            return 0;
+        if ((uint16_t) (rd((uint16_t) (pc + 0x43)) | (rd((uint16_t) (pc + 0x44)) << 8)) != pc)
+            return 0;
+    }
+
+    // Dict branch (+48..+7C): index decode + 4x(LD A,(HL); OUT (BE),A; INC HL; [PUSH/POP]) / DEC BC / ... / JP NZ,pc
+    static const uint8_t d1[22] = {
+        0xD9, 0x1A, 0x13, 0xD9, 0x26, 0x00, 0xFE, 0xF0, 0x38, 0x07,
+        0xD6, 0xF0, 0x67, 0xD9, 0x1A, 0x13, 0xD9,
+        0x6F, 0x29, 0x29, 0xED, 0x5B
+    };
+    for (int k = 0; k < 22; k++)
+        if (rd((uint16_t) (pc + 0x48 + k)) != d1[k]) return 0;
+    if (rd((uint16_t) (pc + 0x60)) != 0x19)
+        return 0;
+    uint16_t nn_dic = (uint16_t) (rd((uint16_t) (pc + 0x5E)) | (rd((uint16_t) (pc + 0x5F)) << 8));
+    if (nn_dic < 0xC000 || (nn_dic & 0x1FFF) >= 0x1FFF)
+        return 0;
+    for (int s = 0; s < 4; s++) {
+        uint16_t q = (uint16_t) (pc + 0x61 + s * 6);
+        if (rd(q) != 0x7E || rd((uint16_t) (q + 1)) != 0xD3
+            || (rd((uint16_t) (q + 2)) & 0xC1) != 0x80 || rd((uint16_t) (q + 3)) != 0x23)
+            return 0;
+        if (s < 3) {
+            uint8_t p0 = rd((uint16_t) (q + 4)), p1 = rd((uint16_t) (q + 5));
+            uint8_t pad = (p0 == 0x00 && p1 == 0x00) ? 1
+                : ((p0 == 0xC5 && p1 == 0xC1) || (p0 == 0xD5 && p1 == 0xD1) || (p0 == 0xE5 && p1 == 0xE1)) ? 2 : 0;
+            if (!pad || (pads && pad != pads))
+                return 0;   // (all six pads alike: NOP / NOP, Sonic SMS; PUSH / POP, Sonic GG)
+            pads = pad;
+        }
+    }
+    if (rd((uint16_t) (pc + 0x77)) != 0x0B || rd((uint16_t) (pc + 0x7A)) != 0xC2)
+        return 0;
+    {
+        uint8_t a0 = rd((uint16_t) (pc + 0x78)), a1 = rd((uint16_t) (pc + 0x79));
+        if (!((a0 == 0x78 && a1 == 0xB1) || (a0 == 0x79 && a1 == 0xB0)))
+            return 0;
+        if ((uint16_t) (rd((uint16_t) (pc + 0x7B)) | (rd((uint16_t) (pc + 0x7C)) << 8)) != pc)
+            return 0;
+    }
+
+    // Verify the 8-byte bitmask table in fixed slot 0 ROM (MSB-first or LSB-first)
+    uint8_t msb = 1, lsb = 1;
+    for (int b = 0; b < 8; b++) {
+        uint8_t v = rd((uint16_t) (nn_tab + b));
+        if (v != (uint8_t) (0x80u >> b)) msb = 0;
+        if (v != (uint8_t) (1u << b)) lsb = 0;
+    }
+    if (!msb && !lsb)
+        return 0;
+
+    *out_tot = (uint16_t) ((nn_tot & 0x1FFF) + 0xC000 + env->ram_delta);
+    *out_bmp = (uint16_t) ((nn_bmp & 0x1FFF) + 0xC000 + env->ram_delta);
+    *out_dic = (uint16_t) ((nn_dic & 0x1FFF) + 0xC000 + env->ram_delta);
+    *out_lsb = lsb;
+    sonic_nop_pads = pads == 1;
+    return 1;
+}
+
+static void emit_sonic_tile(uint16_t a_tot, uint16_t a_bmp, uint16_t a_dic, uint8_t lsb) {
+    if (o + 768 >= o_limit)
+        return;
+
+    // 1. Fast checks before pushing anything (zero stack traffic on early bail)
+    uint8_t *e[7];
+    uint8_t ne = 0;
+    B(0x80); B(0x3E); W(VA(code)); B(3);                 // cmp byte [code], 3
+    e[ne++] = jcc8(0x74);                                // je early_done
+    B(0x81); B(0x3E); W(SA(cycles)); W(519);             // cmp word [cycles], 519
+    e[ne++] = jcc8(0x7E);                                // jle early_done
+    B(0x89); B(0xCE);                                    // mov si, cx (BC)
+    B(0x4E);                                             // dec si (M = (uint16_t)(BC - 1))
+    B(0x83); B(0xFE); B(2);                              // cmp si, 2
+    e[ne++] = jcc8(0x72);                                // jb early_done
+    B(0x83); B(0xFE); B(63);                             // cmp si, 63 (4*63 = 252 <= 254)
+    B(0x76); B(3); B(0xBE); W(63);                       // jbe +3; mov si, 63
+    // Cap SI so raw_ptr (BC') stays in one 8 KiB ROM slice (< C000h)
+    B(0x8B); B(0x3E); W(ZA(c_));                         // mov di, [bc']
+    B(0x81); B(0xFF); W(0xC000);                         // cmp di, C000h
+    e[ne++] = jcc8(0x73);                                // jae early_done
+    B(0x81); B(0xE7); W(0x1FFF);                         // and di, 1FFFh
+    B(0xF7); B(0xDF);                                    // neg di
+    B(0x81); B(0xC7); W(0x2000);                         // add di, 2000h (slice_rem)
+    B(0xC1); B(0xEF); B(2);                              // shr di, 2 (raw rows in slice)
+    B(0x39); B(0xFE);                                    // cmp si, di
+    B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
+    // Cap SI so idx_ptr (DE') stays in one 8 KiB ROM slice (< C000h, <= 2 bytes/row)
+    B(0x8B); B(0x3E); W(ZA(e_));                         // mov di, [de']
+    B(0x81); B(0xFF); W(0xC000);                         // cmp di, C000h
+    e[ne++] = jcc8(0x73);                                // jae early_done
+    B(0x81); B(0xE7); W(0x1FFF);                         // and di, 1FFFh
+    B(0xF7); B(0xDF);                                    // neg di
+    B(0x81); B(0xC7); W(0x2000);                         // add di, 2000h
+    B(0xD1); B(0xEF);                                    // shr di, 1 (2-byte indices in slice)
+    B(0x39); B(0xFE);                                    // cmp si, di
+    B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
+    B(0x83); B(0xFE); B(2);                              // cmp si, 2
+    e[ne++] = jcc8(0x72);                                // jb early_done
+    uint8_t *enter_body = jcc8(0xEB);                    // jmp enter_body
+
+    // Early trampoline (nothing pushed)
+    for (uint8_t m = 0; m < ne; m++) land8(e[m]);
+    B(0xE9); W(0);                                       // jmp done_nopop
+    uint8_t *to_done_nopop = o - 2;
+
+    // 2. Save Z80 regs (AX, BX, CX, DX, BP) and check bitmap + VRAM + log room
+    land8(enter_body);
+    B(0x50); B(0x53); B(0x51); B(0x52); B(0x55);         // push ax, bx, cx, dx, bp
+    uint8_t *d[9];
+    uint8_t nd = 0;
+    // row_index0 = [a_tot] - BC; guard no 16-bit wrap and 9 bitmap bytes in one ROM slice
+    B(0xA1); W(a_tot);                                   // mov ax, [a_tot]
+    B(0x29); B(0xC8);                                    // sub ax, cx (row_index0)
+    B(0x3D); W(0xFF80);                                  // cmp ax, FF80h
+    d[nd++] = jcc8(0x77);                                // ja done_pop
+    B(0x89); B(0xC3);                                    // mov bx, ax
+    B(0xC1); B(0xEB); B(3);                              // shr bx, 3 (row_index0 >> 3)
+    B(0x03); B(0x1E); W(a_bmp);                          // add bx, [a_bmp] (bmp_start)
+    B(0x81); B(0xFB); W(0xC000);                         // cmp bx, C000h
+    d[nd++] = jcc8(0x73);                                // jae done_pop
+    B(0x89); B(0xDF);                                    // mov di, bx
+    B(0x81); B(0xE7); W(0x1FFF);                         // and di, 1FFFh
+    B(0x81); B(0xFF); W(0x1FF7);                         // cmp di, 1FF7h (up to +8 bytes in slice)
+    d[nd++] = jcc8(0x77);                                // ja done_pop
+    // Initial bit mask in DH
+    B(0x88); B(0xC1);                                    // mov cl, al
+    B(0x80); B(0xE1); B(0x07);                           // and cl, 7
+    B(0xB6); B(lsb ? 0x01 : 0x80);                       // mov dh, 01h / 80h
+    B(0xD2); B(lsb ? 0xE6 : 0xEE);                       // shl/shr dh, cl
+    // VRAM address & class of current 256-byte page (AX = va0)
+    B(0xA1); W(VA(addr));                                // mov ax, [addr]
+    B(0x25); W(0x3FFF);                                  // and ax, 3FFFh
+    B(0x89); B(0xC7);                                    // mov di, ax
+    B(0xC1); B(0xEF); B(8);                              // shr di, 8
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x11);        // test byte [di + class], 11h (NT/wrap)
+    d[nd++] = jcc8(0x75);                                // jnz done_pop
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x08);        // test byte [di + class], 8 (deferred)
+    uint8_t *live_ok = jcc8(0x74);                       // jz live_ok
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x02);        // test byte [di + class], 2 (SAT+defer?)
+    d[nd++] = jcc8(0x75);                                // jnz done_pop
+    B(0x8B); B(0x3E); W(SA(log_end));                    // mov di, [log_end]
+    B(0x2B); B(0x3E); W(SA(log_top));                    // sub di, [log_top]
+    d[nd++] = jcc8(0x72);                                // jb done_pop
+    B(0x83); B(0xFF); B(11);                             // cmp di, 11 (3 + 4*2)
+    d[nd++] = jcc8(0x72);                                // jb done_pop
+    B(0x83); B(0xEF); B(3);                              // sub di, 3
+    B(0xC1); B(0xEF); B(2);                              // shr di, 2
+    B(0x39); B(0xFE);                                    // cmp si, di
+    B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
+    land8(live_ok);
+    B(0x89); B(0xC7);                                    // mov di, ax
+    B(0xF7); B(0xD7);                                    // not di
+    B(0x81); B(0xE7); W(0x00FF);                         // and di, 00FFh
+    B(0x47);                                             // inc di (256 - lo)
+    B(0xC1); B(0xEF); B(2);                              // shr di, 2
+    B(0x39); B(0xFE);                                    // cmp si, di
+    B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
+    B(0x83); B(0xFE); B(2);                              // cmp si, 2
+    d[nd++] = jcc8(0x72);                                // jb done_pop
+    uint8_t *setup = jcc8(0xEB);                         // jmp setup
+
+    // Mid-point trampoline to done_pop (regs pushed, no local frame yet)
+    for (uint8_t m = 0; m < nd; m++) land8(d[m]);
+    B(0xE9); W(0);                                       // jmp done_pop
+    uint8_t *to_done_pop = o - 2;
+
+    // 3. Local frame (18 bytes at [bp+0..17]; saved BP/DX/CX/BX/AX at [bp+18..26]):
+    //    [bp+0]=va0 [bp+2]=raw_ptr [bp+4]=idx_ptr [bp+6]=raw_seg [bp+8]=idx_seg
+    //    [bp+10]=bmp_seg [bp+12]=dict_base [bp+14]=max_rows [bp+16]=cycles_left
+    land8(setup);
+    B(0x83); B(0xEC); B(18);                             // sub sp, 18
+    B(0x89); B(0xE5);                                    // mov bp, sp
+    B(0x89); B(0x46); B(0);                              // mov [bp+0], ax (va0)
+    B(0x89); B(0x76); B(14);                             // mov [bp+14], si (max_rows)
+    B(0x89); B(0xF1);                                    // mov cx, si (rows_left)
+    B(0x8B); B(0x36); W(SA(cycles));                     // mov si, [cycles]
+    B(0x89); B(0x76); B(16);                             // mov [bp+16], si
+    B(0x8B); B(0x36); W(a_dic);                          // mov si, [a_dic]
+    B(0x89); B(0x76); B(12);                             // mov [bp+12], si
+    B(0x8B); B(0x36); W(ZA(c_));                         // mov si, [bc']
+    B(0x89); B(0x76); B(2);                              // mov [bp+2], si (raw_ptr)
+    B(0xC1); B(0xC6); B(4);                              // rol si, 4
+    B(0x83); B(0xE6); B(14);                             // and si, 14
+    B(0x8B); B(0xB4); W(SA(segtab));                     // mov si, [si + segtab]
+    B(0x89); B(0x76); B(6);                              // mov [bp+6], si (raw_seg)
+    B(0x8B); B(0x36); W(ZA(e_));                         // mov si, [de']
+    B(0x89); B(0x76); B(4);                              // mov [bp+4], si (idx_ptr)
+    B(0xC1); B(0xC6); B(4);                              // rol si, 4
+    B(0x83); B(0xE6); B(14);                             // and si, 14
+    B(0x8B); B(0xB4); W(SA(segtab));                     // mov si, [si + segtab]
+    B(0x89); B(0x76); B(8);                              // mov [bp+8], si (idx_seg)
+    B(0x89); B(0xDE);                                    // mov si, bx (bmp_start)
+    B(0xC1); B(0xC6); B(4);                              // rol si, 4
+    B(0x83); B(0xE6); B(14);                             // and si, 14
+    B(0x8E); B(0x84); W(SA(segtab));                     // mov es, [si + segtab]
+    B(0x8C); B(0x46); B(10);                             // mov [bp+10], es (bmp_seg)
+    B(0x26); B(0x8A); B(0x17);                           // mov dl, es:[bx] (first bmp byte)
+    // Destination DI in IRAM (log_top + 3 vs va0 + vram_addr)
+    B(0x89); B(0xC7);                                    // mov di, ax (va0)
+    B(0xC1); B(0xEF); B(8);                              // shr di, 8
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x08);        // test byte [di + class], 8
+    uint8_t *dst_live = jcc8(0x74);                      // jz dst_live
+    B(0x8B); B(0x3E); W(SA(log_top));                    // mov di, [log_top]
+    B(0x83); B(0xC7); B(3);                              // add di, 3
+    uint8_t *to_loop = jcc8(0xEB);                       // jmp row_loop
+    land8(dst_live);
+    B(0x89); B(0xC7);                                    // mov di, ax (va0)
+    B(0x81); B(0xC7); W(env->vram_addr);                 // add di, vram_addr
+
+    // 4. Inner row loop (DI=dst, CX=rows_left, BX=bmp_ptr, DL=bmp_byte, DH=mask)
+    land8(to_loop);
+    uint16_t row_loop_off = here();
+    B(0x81); B(0x7E); B(16); W(519);                     // cmp word [bp+16], 519
+    B(0x7F); B(3); B(0xE9); W(0);                        // jg +3; jmp burst_end
+    uint8_t *to_bend1 = o - 2;
+    B(0x84); B(0xF2);                                    // test dl, dh
+    uint8_t *dict_j = jcc8(0x75);                        // jnz dict_row
+
+    // Path A: raw 4 bytes from raw_seg:[raw_ptr] (391 Z80 cycles)
+    B(0x8E); B(0x46); B(6);                              // mov es, [bp+6] (raw_seg)
+    B(0x8B); B(0x76); B(2);                              // mov si, [bp+2] (raw_ptr)
+    B(0x26); B(0x8B); B(0x04);                           // mov ax, es:[si]
+    B(0x89); B(0x05);                                    // mov [di], ax
+    B(0x26); B(0x8B); B(0x44); B(2);                     // mov ax, es:[si+2]
+    B(0x89); B(0x45); B(2);                              // mov [di+2], ax
+    B(0x83); B(0xC6); B(4);                              // add si, 4
+    B(0x89); B(0x76); B(2);                              // mov [bp+2], si
+    B(0x81); B(0x6E); B(16); W(sonic_nop_pads ? 352 : 391);   // sub word [bp+16], 391 (352 with NOP pads)
+    uint8_t *raw_done = jcc8(0xEB);                      // jmp row_next
+
+    // Path B/C: 1-byte or 2-byte dictionary index from idx_seg:[idx_ptr] (492 / 519 cycles)
+    land8(dict_j);
+    B(0x8E); B(0x46); B(8);                              // mov es, [bp+8] (idx_seg)
+    B(0x8B); B(0x76); B(4);                              // mov si, [bp+4] (idx_ptr)
+    B(0x26); B(0x8A); B(0x04);                           // mov al, es:[si]
+    B(0x46);                                             // inc si
+    B(0x30); B(0xE4);                                    // xor ah, ah
+    B(0x3C); B(0xF0);                                    // cmp al, F0h
+    uint8_t *d_chk = jcc8(0x72);                         // jb dict_chk (1-byte)
+    B(0x2C); B(0xF0);                                    // sub al, F0h
+    B(0x88); B(0xC4);                                    // mov ah, al
+    B(0x26); B(0x8A); B(0x04);                           // mov al, es:[si]
+    B(0x46);                                             // inc si
+    land8(d_chk);
+    B(0xC1); B(0xE0); B(2);                              // shl ax, 2 (index * 4)
+    B(0x03); B(0x46); B(12);                             // add ax, [bp+12] (dict_ptr)
+    B(0x3D); W(0xC000);                                  // cmp ax, C000h
+    uint8_t *b_end2 = jcc8(0x73);                        // jae burst_end
+    B(0x56);                                             // push si (new_idx_ptr)
+    B(0x89); B(0xC6);                                    // mov si, ax
+    B(0x81); B(0xE6); W(0x1FFF);                         // and si, 1FFFh
+    B(0x81); B(0xFE); W(0x1FFC);                         // cmp si, 1FFCh
+    uint8_t *b_pop = jcc8(0x77);                         // ja dict_bail_pop
+    B(0x5E);                                             // pop si (new_idx_ptr)
+    B(0x2B); B(0x76); B(4);                              // sub si, [bp+4] (1 or 2)
+    B(0x01); B(0x76); B(4);                              // add [bp+4], si (commit idx_ptr)
+    B(0x83); B(0xFE); B(1);                              // cmp si, 1
+    uint8_t *d_c1 = jcc8(0x74);                          // je dict_c1
+    B(0x83); B(0x6E); B(16); B(27);                      // sub word [bp+16], 27 (519 - 492)
+    land8(d_c1);
+    B(0x81); B(0x6E); B(16); W(sonic_nop_pads ? 453 : 492);   // sub word [bp+16], 492 (453 with NOP pads)
+    B(0x89); B(0xC6);                                    // mov si, ax
+    B(0xC1); B(0xC6); B(4);                              // rol si, 4
+    B(0x83); B(0xE6); B(14);                             // and si, 14
+    B(0x8E); B(0x84); W(SA(segtab));                     // mov es, [si + segtab]
+    B(0x89); B(0xC6);                                    // mov si, ax (dict_ptr)
+    B(0x26); B(0x8B); B(0x04);                           // mov ax, es:[si]
+    B(0x89); B(0x05);                                    // mov [di], ax
+    B(0x26); B(0x8B); B(0x44); B(2);                     // mov ax, es:[si+2]
+    B(0x89); B(0x45); B(2);                              // mov [di+2], ax
+
+    // Next row
+    land8(raw_done);
+    B(0x83); B(0xC7); B(4);                              // add di, 4
+    B(0x49);                                             // dec cx
+    uint8_t *b_end3 = jcc8(0x74);                        // jz burst_end
+    B(0xD0); B(lsb ? 0xE6 : 0xEE);                       // shl/shr dh, 1
+    uint8_t *reload = jcc8(0x74);                        // jz reload_bmp
+    jmp_near(row_loop_off);                              // jmp row_loop
+    land8(reload);
+    B(0xB6); B(lsb ? 0x01 : 0x80);                       // mov dh, 01h / 80h
+    B(0x43);                                             // inc bx
+    B(0x8E); B(0x46); B(10);                             // mov es, [bp+10] (bmp_seg)
+    B(0x26); B(0x8A); B(0x17);                           // mov dl, es:[bx]
+    jmp_near(row_loop_off);                              // jmp row_loop
+
+    // Bail from dict slice check (pop si first)
+    land8(b_pop);
+    B(0x5E);                                             // pop si
+
+    // 5. Commit if done > 0
+    {
+        uint16_t r_ = (uint16_t) (o - (to_bend1 + 2));
+        to_bend1[0] = (uint8_t) r_;
+        to_bend1[1] = (uint8_t) (r_ >> 8);
+    }
+    land8(b_end2); land8(b_end3);
+    B(0x8B); B(0x76); B(14);                             // mov si, [bp+14] (max_rows)
+    B(0x29); B(0xCE);                                    // sub si, cx (done = max_rows - rows_left)
+    B(0x85); B(0xF6);                                    // test si, si
+    uint8_t *no_commit = jcc8(0x74);                     // jz no_commit
+    B(0x8B); B(0x46); B(16);                             // mov ax, [bp+16]
+    B(0xA3); W(SA(cycles));                              // mov [cycles], ax
+    B(0x8B); B(0x46); B(2);                              // mov ax, [bp+2]
+    B(0xA3); W(ZA(c_));                                  // mov [bc'], ax
+    B(0x8B); B(0x46); B(4);                              // mov ax, [bp+4]
+    B(0xA3); W(ZA(e_));                                  // mov [de'], ax
+    B(0x8A); B(0x45); B(0xFF);                           // mov al, [di - 1]
+    B(0xA2); W(VA(read_buffer));                         // mov [read_buffer], al
+    B(0xC6); B(0x06); W(VA(latch_full)); B(0);           // mov byte [latch_full], 0
+    B(0x8B); B(0x46); B(0);                              // mov ax, [bp+0] (va0)
+    B(0x89); B(0xF3);                                    // mov bx, si (done)
+    B(0xC1); B(0xE3); B(2);                              // shl bx, 2 (bytes = 4 * done)
+    B(0x89); B(0xC7);                                    // mov di, ax
+    B(0x01); B(0xDF);                                    // add di, bx
+    B(0x81); B(0xE7); W(0x3FFF);                         // and di, 3FFFh
+    B(0x89); B(0x3E); W(VA(addr));                       // mov [addr], di
+    B(0x89); B(0xC7);                                    // mov di, ax
+    B(0xC1); B(0xEF); B(8);                              // shr di, 8
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x08);        // test byte [di + class], 8
+    uint8_t *c_live = jcc8(0x74);                        // jz commit_live
+    B(0x8B); B(0x3E); W(SA(log_top));                    // mov di, [log_top]
+    B(0x89); B(0x3E); W(SA(log_last));                   // mov [log_last], di
+    B(0x89); B(0x05);                                    // mov [di], ax (va0)
+    B(0x88); B(0x5D); B(2);                              // mov [di+2], bl (bytes)
+    B(0x01); B(0xD8);                                    // add ax, bx (va0 + bytes)
+    B(0xA3); W(SA(log_next));                            // mov [log_next], ax
+    B(0x83); B(0xC7); B(3);                              // add di, 3
+    B(0x01); B(0xDF);                                    // add di, bx
+    B(0x89); B(0x3E); W(SA(log_top));                    // mov [log_top], di
+    uint8_t *c_bc = jcc8(0xEB);                          // jmp commit_bc
+    land8(c_live);
+    B(0xF6); B(0x85); W(SA(vram_class)); B(0x02);        // test byte [di + class], 2 (SAT)
+    uint8_t *c_nosat = jcc8(0x74);                       // jz commit_bc
+    B(0xC6); B(0x06); W(SA(sprites_dirty)); B(1);        // sprites_dirty = 1
+    land8(c_bc); land8(c_nosat);
+    B(0x29); B(0x76); B(22);                             // sub [bp+22], si (Z80 BC -= done)
+
+    land8(no_commit);
+    B(0x83); B(0xC4); B(18);                             // add sp, 18
+    {
+        uint16_t r_ = (uint16_t) (o - (to_done_pop + 2));
+        to_done_pop[0] = (uint8_t) r_;
+        to_done_pop[1] = (uint8_t) (r_ >> 8);
+    }
+    B(0x5D); B(0x5A); B(0x59); B(0x5B); B(0x58);         // done_pop: pop bp, dx, cx, bx, ax
+    {
+        uint16_t r_ = (uint16_t) (o - (to_done_nopop + 2));
+        to_done_nopop[0] = (uint8_t) r_;
+        to_done_nopop[1] = (uint8_t) (r_ >> 8);
+    }
+}
+
 int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
                   uint16_t out_off, uint16_t out_max, drc_result_t *res) {
     env_cache(e);
@@ -7182,6 +7600,11 @@ int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
     uint16_t check_end = end;
     if ((n == 2 || n == 3) && ins[n - 1].pre == 0xED && ins[n - 1].op == 0xB3 && ins[n - 1].len == 2)
         otir_trow = otir_trow_match(n, pc, end, ram, &otir_fill, &otir_step, &check_end);
+    uint8_t sonic_tile = 0, st_lsb = 0;
+    uint16_t st_tot = 0, st_bmp = 0, st_dic = 0;
+    if (!ram && pc <= 0x3F80 && n >= 10 && !ins[0].pre && ins[0].op == 0x2A
+        && !ins[1].pre && ins[1].op == 0xAF && ins[2].pre == 0xED && ins[2].op == 0x42)
+        sonic_tile = sonic_tile_match(pc, &st_tot, &st_bmp, &st_dic, &st_lsb);
 
     // generate
     idle_block = is_idle(n, pc, ram);
@@ -7309,6 +7732,8 @@ retry_gen:
         && !ins[n - 1].pre && (ins[n - 1].op == 0x20 || ins[n - 1].op == 0xC2))
         emit_sg_outi_loop(n);
 #endif
+    if (sonic_tile)
+        emit_sonic_tile(st_tot, st_bmp, st_dic, st_lsb);
     {
         const ins_t *I = ins;
         for (i = 0; i < n; i++, I++) {
