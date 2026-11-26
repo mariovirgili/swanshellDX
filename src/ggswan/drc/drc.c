@@ -6819,6 +6819,164 @@ static void emit_otir_trow(uint8_t fill, uint8_t step) {
     }
 }
 
+#ifdef GGSWAN_COLECO
+/*
+ * ColecoVision OS7 VRAM upload loops (1D14: OUTI / NOP / NOP / JP NZ,1D14;
+ * 1CA8/1CAC: OUTI / NOP / NOP / JR NZ,-6; and 0..4 NOP variants):
+ * burst-copies k = min((uint8_t)(B - 1), slice_rem, vram_rem, floor((cycles - 1) / T))
+ * bytes directly from src_seg:HL to TMS9918A VRAM (1000h:C000h + va) using
+ * REPE CMPSB + REP MOVSW/MOVSB, marking dirty tiles only when bytes differ.
+ * Preserves AX (AL = A, AH = Z80 F) on every path; the final turn runs through
+ * the normal block body for exact flags, read_buffer, and interrupt timing.
+ */
+static void emit_sg_outi_loop(int n) {
+    if (FLAT || env->no_fast || !env->sg_out_off || o_limit - o < 384)
+        return;
+    if (ins[0].count != 1 || ins[0].step || ins[0].dyn || ins[0].trace || ins[0].term)
+        return;
+    for (int k = 1; k < n - 1; k++)
+        if (ins[k].pre || ins[k].op != 0x00 || ins[k].step || ins[k].dyn || ins[k].trace || ins[k].term)
+            return;
+    const ins_t *L = &ins[n - 1];
+    if (L->pre || L->step || L->dyn || L->trace)
+        return;
+    uint8_t is_jr;
+    if (L->op == 0x20 && (uint16_t) (L->pc + 2 + (int8_t) L->nn) == ins[0].pc)
+        is_jr = 1;
+    else if (L->op == 0xC2 && L->nn == ins[0].pc)
+        is_jr = 0;
+    else
+        return;
+    uint8_t step = (uint8_t) (16 + 4 * (n - 2) + (is_jr ? 12 : 10));
+    uint16_t smask = ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu;
+
+    // Fast checks before push ax (zero stack traffic on early bail; AX untouched)
+    B(0x89); B(0xCE);                                    // mov si, cx
+    B(0x81); B(0xE6); W((uint16_t) (ENV_VDP_PMASK | 1)); // and si, E1h
+    B(0x81); B(0xFE); W(ENV_VDP_PVAL);                   // cmp si, A0h (VDP data port)
+    uint8_t *e0 = jcc8(0x75);                            // jne early_done
+    B(0x8B); B(0x3E); W(SA(cycles));                     // mov di, [cycles]
+    B(0x83); B(0xFF); B(step);                           // cmp di, step
+    uint8_t *e1 = jcc8(0x7E);                            // jle early_done
+    B(0x89); B(0xCE);                                    // mov si, cx
+    B(0xC1); B(0xEE); B(8);                              // shr si, 8 (B)
+    B(0x4E);                                             // dec si
+    B(0x81); B(0xE6); W(0x00FF);                         // and si, FFh (M = (uint8_t)(B - 1))
+    uint8_t *e2 = jcc8(0x74);                            // jz early_done (B == 1)
+    // Cap k to remaining bytes in current 1 KiB source page (1..1024)
+    B(0x89); B(0xDF);                                    // mov di, bx
+    B(0x81); B(0xE7); W(smask);                          // and di, 03FFh
+    B(0xF7); B(0xDF);                                    // neg di
+    B(0x81); B(0xC7); W((uint16_t) (smask + 1u));        // add di, 0400h
+    B(0x39); B(0xFE);                                    // cmp si, di
+    B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
+    uint8_t *enter_body = jcc8(0xEB);                    // jmp enter_body
+
+    land8(e0); land8(e1); land8(e2);
+    B(0xE9); W(0);                                       // jmp done_nopop
+    uint8_t *to_done_nopop = o - 2;
+
+    land8(enter_body);
+    B(0x50);                                             // push ax (preserve AL and Z80 F in AH)
+    // Cap k to remaining bytes before VRAM wrap (1..16384)
+    B(0xA1); W(VS(addr));                                // mov ax, [addr]
+    B(0x25); W(0x3FFF);                                  // and ax, 3FFFh (va)
+    B(0xBF); W(0x4000);                                  // mov di, 4000h
+    B(0x29); B(0xC7);                                    // sub di, ax (vram_rem)
+    B(0x39); B(0xFE);                                    // cmp si, di
+    B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
+
+    // Cycle budget cap: fast path without DIV when k * step < cycles
+    B(0x50);                                             // push ax (va)
+    B(0x6B); B(0xFE); B(step);                           // imul di, si, step (<= 255 * 44)
+    B(0xA1); W(SA(cycles));                              // mov ax, [cycles]
+    B(0x39); B(0xF8);                                    // cmp ax, di
+    uint8_t *cyc_ok = jcc8(0x7F);                        // jg cyc_ok
+    B(0x48);                                             // dec ax (cycles - 1 >= step)
+    B(0x52);                                             // push dx
+    B(0x31); B(0xD2);                                    // xor dx, dx
+    B(0xBE); W(step);                                    // mov si, step
+    B(0xF7); B(0xF6);                                    // div si (AX = k_max >= 1)
+    B(0x89); B(0xC6);                                    // mov si, ax (k = k_max)
+    B(0x6B); B(0xFE); B(step);                           // imul di, si, step
+    B(0x5A);                                             // pop dx
+    land8(cyc_ok);
+    B(0x58);                                             // pop ax (va)
+
+    // Commit cycles, B (CH -= k), VDP addr, latch_full
+    B(0x29); B(0x3E); W(SA(cycles));                     // sub [cycles], di
+    B(0x50);                                             // push ax (va)
+    B(0x89); B(0xF0);                                    // mov ax, si
+    B(0x28); B(0xC5);                                    // sub ch, al (B -= k)
+    B(0x58);                                             // pop ax (va)
+    B(0x89); B(0xC7);                                    // mov di, ax (va)
+    B(0x01); B(0xF7);                                    // add di, si (va + k)
+    B(0x81); B(0xE7); W(0x3FFF);                         // and di, 3FFFh
+    B(0x89); B(0x3E); W(VS(addr));                       // mov [addr], di
+    B(0xC6); B(0x06); W(VS(latch_full)); B(0);           // mov byte [latch_full], 0
+
+    // Compare k bytes against VRAM (1000h:C000h + va); copy from first diff
+    // and mark dirty/page/any only for the changed span
+    B(0x51);                                             // push cx (save BC)
+    B(0x89); B(0xF1);                                    // mov cx, si (k)
+    B(0x89); B(0xDE);                                    // mov si, bx
+    B(0xC1); B(0xC6); B(ENV_SEGTAB_1K ? 0x07 : 0x04);    // rol si, 7 / 4
+    B(0x83); B(0xE6); B(ENV_SEGTAB_1K ? 0x7E : 0x0E);    // and si, 7Eh / 0Eh
+    B(0x8B); B(0xB4); W(ENV_SEGTAB);                     // mov si, [si + segtab]
+    B(0x89); B(0xC7);                                    // mov di, ax (va)
+    B(0x81); B(0xC7); W(SG_VRAM_OFF);                    // add di, C000h
+    B(0xB8); W(SG_VRAM_SEG);                             // mov ax, 1000h
+    B(0x8E); B(0xC0);                                    // mov es, ax
+    B(0x1E);                                             // push ds
+    B(0x8E); B(0xDE);                                    // mov ds, si (src_seg)
+    B(0x89); B(0xDE);                                    // mov si, bx (HL)
+    B(0xFC);                                             // cld
+    B(0xF3); B(0xA6);                                    // repe cmpsb
+    uint8_t *all_same = jcc8(0x74);                      // je all_same
+    B(0x4E);                                             // dec si
+    B(0x4F);                                             // dec di
+    B(0x41);                                             // inc cx
+    B(0x89); B(0xF8);                                    // mov ax, di (first_diff_di)
+    B(0xD1); B(0xE9);                                    // shr cx, 1
+    B(0xF3); B(0xA5);                                    // rep movsw
+    B(0x73); B(0x01); B(0xA4);                           // jnc +1; movsb
+    B(0x1F);                                             // pop ds (DS = 0)
+    B(0x89); B(0xF3);                                    // mov bx, si (HL + k)
+    B(0x4F);                                             // dec di (last_di)
+    B(0x25); W(0x3FFF);                                  // and ax, 3FFFh (first_diff_va)
+    B(0x81); B(0xE7); W(0x3FFF);                         // and di, 3FFFh (last_va)
+    B(0xC1); B(0xE8); B(4);                              // shr ax, 4 (d0)
+    B(0xC1); B(0xEF); B(4);                              // shr di, 4 (d1)
+    B(0x89); B(0xF9);                                    // mov cx, di
+    B(0x29); B(0xC1);                                    // sub cx, ax
+    B(0x41);                                             // inc cx (d1 - d0 + 1)
+    B(0x89); B(0xC6);                                    // mov si, ax (d0)
+    B(0xC1); B(0xEE); B(5);                              // shr si, 5 (p0)
+    B(0xC6); B(0x84); W(SG_PAGE_ADDR); B(1);             // mov byte [si + page], 1
+    B(0x89); B(0xFE);                                    // mov si, di (d1)
+    B(0xC1); B(0xEE); B(5);                              // shr si, 5 (p1)
+    B(0xC6); B(0x84); W(SG_PAGE_ADDR); B(1);             // mov byte [si + page], 1
+    B(0xC6); B(0x06); W(SG_ANY_ADDR); B(1);              // mov byte [any], 1
+    B(0x89); B(0xC7);                                    // mov di, ax (d0)
+    B(0x81); B(0xC7); W(SG_DIRTY_ADDR);                  // add di, dirty
+    B(0x1E); B(0x07);                                    // push ds; pop es (ES = 0)
+    B(0xB0); B(1);                                       // mov al, 1
+    B(0xF3); B(0xAA);                                    // rep stosb
+    uint8_t *copy_done = jcc8(0xEB);                     // jmp copy_done
+    land8(all_same);
+    B(0x1F);                                             // pop ds (DS = 0)
+    B(0x89); B(0xF3);                                    // mov bx, si (HL + k)
+    land8(copy_done);
+    B(0x59);                                             // pop cx (restore BC)
+    B(0x58);                                             // pop ax (restore AL & Z80 F)
+    {
+        uint16_t r_ = (uint16_t) (o - (to_done_nopop + 2));
+        to_done_nopop[0] = (uint8_t) r_;
+        to_done_nopop[1] = (uint8_t) (r_ >> 8);
+    }
+}
+#endif
+
 int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
                   uint16_t out_off, uint16_t out_max, drc_result_t *res) {
     env_cache(e);
@@ -7146,6 +7304,11 @@ retry_gen:
         emit_vdjnz(n);
     if (otir_trow)
         emit_otir_trow(otir_fill, otir_step);
+#ifdef GGSWAN_COLECO
+    if (n >= 2 && n <= 6 && ins[0].pre == 0xED && ins[0].op == 0xA3
+        && !ins[n - 1].pre && (ins[n - 1].op == 0x20 || ins[n - 1].op == 0xC2))
+        emit_sg_outi_loop(n);
+#endif
     {
         const ins_t *I = ins;
         for (i = 0; i < n; i++, I++) {
