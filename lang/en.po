@@ -644,6 +644,12 @@ msgstr "System information"
 msgid "SETTINGS_SYS_INFO_MY_CARTRIDGE"
 msgstr "My cartridge"
 
+msgid "SETTINGS_SYS_INFO_ACCELEROMETER"
+msgstr "Accelerometer"
+
+msgid "SETTINGS_DIAG"
+msgstr "Hardware diagnostics"
+
 msgid "SETTINGS_FACTORY_RESET"
 msgstr "Factory reset"
 

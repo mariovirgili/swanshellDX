@@ -30,6 +30,7 @@
 #include "ui/bitmap.h"
 #include "ui/ui.h"
 #include "ui/ui_about.h"
+#include "ui/ui_accel.h"
 #include "ui/ui_dialog.h"
 #include "ui/ui_popup_dialog.h"
 #include "ui/ui_rtc_clock.h"
@@ -536,16 +537,56 @@ static const setting_t __far setting_factory_reset = {
     setting_factory_reset_action
 };
 
+// SwanShellDX: the accelerometer's live values
+static void setting_accel_action(const struct setting __far *set) {
+    ui_accel();
+    ui_layout_bars();
+}
+
+static const setting_t __far setting_accel = {
+    NULL,
+    LK_SETTINGS_SYS_INFO_ACCELEROMETER,
+    0,
+    SETTING_TYPE_ACTION,
+    SETTING_FLAG_ACTION_NO_ARROW,
+    setting_accel_action
+};
+
+// SwanShellDX: Advanced > Hardware diagnostics (the tests of the console
+// and the cartridge)
+static const setting_category_t __far settings_sys_advanced;
+
+static const setting_category_t __far settings_diag = {
+    LK_SETTINGS_DIAG,
+    0,
+    &settings_sys_advanced,
+    1,
+    {
+        &setting_accel
+    }
+};
+
+static const setting_t __far setting_diag = {
+    NULL,
+    LK_SETTINGS_DIAG,
+    0,
+    SETTING_TYPE_CATEGORY,
+    0,
+    NULL,
+    .category = { &settings_diag }
+};
+
 static const setting_category_t __far settings_sys_advanced = {
     LK_SETTINGS_ADVANCED_KEY,
     0,
     &settings_system,
-    5,
+    6,
     {
         &setting_program_fast_sram,
         &setting_cart_mcu_spi_speed,
         &setting_program_fx_bios,
         &setting_program_keypad_reset,
+        &setting_diag,
         &setting_factory_reset
     }
 };
