@@ -81,6 +81,7 @@ static uint32_t row_bits(uint16_t v, uint8_t mag) {
 // (sprites on each line: a count up where each starts, down where it
 // ends, then summed; both routines below use it, one at a time)
 static int8_t cnt[GG_ACTIVE_LINES + 2];
+static uint8_t sp_y_valid;
 
 /*
  * What the chip does not draw: on a line with more than four sprites, the
@@ -103,6 +104,7 @@ uint8_t sg_sprite_hidden(const uint8_t *sat, uint32_t *hid) {
     }
     if (n <= 4)
         return 0;
+    sp_y_valid = 0;
     memset(cnt, 0, sizeof(cnt));
     uint8_t top = GG_ACTIVE_LINES, bottom = 0;
     for (uint8_t i = 0; i < n; i++) {
@@ -169,6 +171,8 @@ static uint8_t sp_n, sp_status, sp_crowded, sp_scans, sp_hid_done;
 static uint8_t sp_mag, sp_big, sp_top, sp_bottom, sp_shift, sp_nband;
 static int16_t sp_side;
 static uint16_t sp_side2;
+static uint8_t prev_y[32];
+static int16_t prev_side;
 #ifdef __ia16__
 static uint8_t cand[32], sp_cur_i, sp_cur_b, sp_b1;
 static int16_t sp_xlo;
@@ -363,12 +367,60 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "pushw %%ds\n\t"
         "popw %%es\n\t"
         "cld\n\t"
+        "cmpb $0, %c[yval]\n\t"
+        "je 30f\n\t"
+        "movw %c[side], %%ax\n\t"
+        "cmpw %c[pside], %%ax\n\t"
+        "jne 30f\n\t"
+        "movw $%c[sat], %%si\n\t"
+        "xorw %%di, %%di\n\t"
+        "movw $32, %%cx\n\t"
+    "31:\n\t"
+        "movb (%%si), %%al\n\t"
+        "cmpb %c[py](%%di), %%al\n\t"
+        "jne 30f\n\t"
+        "cmpb $0xD0, %%al\n\t"
+        "je 32f\n\t"
+        "addw $4, %%si\n\t"
+        "incw %%di\n\t"
+        "loop 31b\n\t"
+    "32:\n\t"
+        "movb %c[sp_n], %%bl\n\t"
+        "xorb %%bh, %%bh\n\t"
+        "cmpw $2, %%bx\n\t"
+        "jb 99f\n\t"
+        "movw %%bx, %%cx\n\t"
+        "movw $%c[have], %%di\n\t"
+        "xorb %%al, %%al\n\t"
+        "rep stosb\n\t"
+        "movw %%bx, %%cx\n\t"
+        "xorw %%di, %%di\n\t"
+        "xorw %%bx, %%bx\n\t"
+    "20:\n\t"
+        "movb %c[idx](%%di), %%al\n\t"
+        "xorb %%ah, %%ah\n\t"
+        "shlw $2, %%ax\n\t"
+        "movw %%ax, %%si\n\t"
+        "movb %c[sat]+1(%%si), %%al\n\t"
+        "xorb %%ah, %%ah\n\t"
+        "testb $0x80, %c[sat]+3(%%si)\n\t"
+        "jz 21f\n\t"
+        "subw $32, %%ax\n\t"
+    "21:\n\t"
+        "movw %%ax, %c[sx](%%bx)\n\t"
+        "incw %%di\n\t"
+        "addw $2, %%bx\n\t"
+        "loop 20b\n\t"
+        "jmp 99f\n\t"
+    "30:\n\t"
         "movw $%c[sat], %%si\n\t"
         "movw %c[side], %%bp\n\t"
         "xorw %%bx, %%bx\n\t"
         "xorw %%cx, %%cx\n\t"
     "1:\n\t"
+        "movw %%cx, %%di\n\t"
         "movb (%%si), %%al\n\t"
+        "movb %%al, %c[py](%%di)\n\t"
         "cmpb $0xD0, %%al\n\t"
         "je 3f\n\t"
         "xorb %%ah, %%ah\n\t"
@@ -401,6 +453,8 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "cmpb $32, %%cl\n\t"
         "jb 1b\n\t"
     "3:\n\t"
+        "movw %%bp, %c[pside]\n\t"
+        "movb $1, %c[yval]\n\t"
         "shrw $1, %%bx\n\t"
         "movb %%bl, %c[sp_n]\n\t"
         "movb $0, %c[sp_st]\n\t"
@@ -463,9 +517,15 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "addb %c[cnt](%%si), %%dl\n\t"
         "movb %%dl, %c[cnt](%%si)\n\t"
         "cmpb $4, %%dl\n\t"
-        "jle 16f\n\t"
+        "jg 17f\n\t"
+    "16:\n\t"
+        "incw %%si\n\t"
+        "cmpw %%di, %%si\n\t"
+        "jb 12b\n\t"
+        "jmp 99f\n\t"
+    "17:\n\t"
         "testb %%dh, %%dh\n\t"
-        "jnz 16f\n\t"
+        "jnz 16b\n\t"
         "movb $1, %%dh\n\t"
         "movb $1, %c[sp_cr]\n\t"
         "pushw %%dx\n\t"
@@ -493,10 +553,7 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "loop 13b\n\t"
     "15:\n\t"
         "popw %%dx\n\t"
-    "16:\n\t"
-        "incw %%si\n\t"
-        "cmpw %%di, %%si\n\t"
-        "jb 12b\n\t"
+        "jmp 16b\n\t"
     "99:\n\t"
         "popw %%es\n\t"
         "popw %%bp\n\t"
@@ -512,7 +569,10 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
           [have] "i" (have),
           [cnt] "i" (cnt),
           [sp_top] "i" (&sp_top),
-          [sp_bot] "i" (&sp_bottom)
+          [sp_bot] "i" (&sp_bottom),
+          [yval] "i" (&sp_y_valid),
+          [pside] "i" (&prev_side),
+          [py] "i" (prev_y)
         : "ax", "bx", "cx", "dx", "si", "di", "cc", "memory"
     );
 }
@@ -682,51 +742,78 @@ static uint8_t sg_sprite_status_now(void) {
     return sp_status;
 #else
     memcpy(sat, gg_vram + (gg_sat_base() & 0x3FFF), 128);
-    uint8_t n = 0;
-    sp_status = 0;
-    sp_crowded = 0;
-    for (uint8_t i = 0; i < 32; i++) {
-        const uint8_t *e = sat + i * 4;
-        if (e[0] == 0xD0)
-            break;
-        int16_t y = (e[0] > 0xE0 ? (int16_t) e[0] - 256 : e[0]) + 1;
-        if (y >= GG_ACTIVE_LINES || y + sp_side <= 0)
-            continue;
-        sy[n] = y;
-        sx[n] = (int16_t) e[1] - ((e[3] & 0x80) ? 32 : 0);
-        sp_idx[n++] = i;
-    }
-    sp_n = n;
-    if (n < 2)
-        return 0;
-    memset(have, 0, n);
-    sp_top = GG_ACTIVE_LINES;
-    sp_bottom = 0;
-    if (n > 4) {
-        memset(cnt, 0, sizeof(cnt));
-        for (uint8_t i = 0; i < n; i++) {
-            int16_t y0 = sy[i], y1 = y0 + sp_side;
-            if (y0 < 0) y0 = 0;
-            if (y1 > GG_ACTIVE_LINES) y1 = GG_ACTIVE_LINES;
-            if (y0 < y1) {
-                cnt[y0]++;
-                cnt[y1]--;
-                if (y0 < sp_top) sp_top = (uint8_t) y0;
-                if (y1 > sp_bottom) sp_bottom = (uint8_t) y1;
+    uint8_t y_same = sp_y_valid && prev_side == sp_side;
+    if (y_same) {
+        for (uint8_t i = 0; i < 32; i++) {
+            uint8_t y = sat[i * 4];
+            if (y != prev_y[i]) {
+                y_same = 0;
+                break;
             }
+            if (y == 0xD0)
+                break;
         }
-        int8_t c = 0;
-        for (uint8_t y = sp_top; y < sp_bottom; y++) {
-            c += cnt[y];
-            cnt[y] = c;
-            if (c > 4 && !sp_crowded) {
-                uint8_t k = 0;
-                sp_crowded = 1;
-                for (uint8_t i = 0; i < n; i++)
-                    if (y >= sy[i] && y < sy[i] + sp_side && ++k == 5) {
-                        sp_status = 0x40 | sp_idx[i];
-                        break;
-                    }
+    }
+    uint8_t n;
+    if (y_same) {
+        n = sp_n;
+        if (n < 2)
+            return 0;
+        memset(have, 0, n);
+        for (uint8_t i = 0; i < n; i++) {
+            const uint8_t *e = sat + sp_idx[i] * 4;
+            sx[i] = (int16_t) e[1] - ((e[3] & 0x80) ? 32 : 0);
+        }
+    } else {
+        n = 0;
+        sp_status = 0;
+        sp_crowded = 0;
+        for (uint8_t i = 0; i < 32; i++) {
+            const uint8_t *e = sat + i * 4;
+            prev_y[i] = e[0];
+            if (e[0] == 0xD0)
+                break;
+            int16_t y = (e[0] > 0xE0 ? (int16_t) e[0] - 256 : e[0]) + 1;
+            if (y >= GG_ACTIVE_LINES || y + sp_side <= 0)
+                continue;
+            sy[n] = y;
+            sx[n] = (int16_t) e[1] - ((e[3] & 0x80) ? 32 : 0);
+            sp_idx[n++] = i;
+        }
+        sp_n = n;
+        prev_side = sp_side;
+        sp_y_valid = 1;
+        if (n < 2)
+            return 0;
+        memset(have, 0, n);
+        sp_top = GG_ACTIVE_LINES;
+        sp_bottom = 0;
+        if (n > 4) {
+            memset(cnt, 0, sizeof(cnt));
+            for (uint8_t i = 0; i < n; i++) {
+                int16_t y0 = sy[i], y1 = y0 + sp_side;
+                if (y0 < 0) y0 = 0;
+                if (y1 > GG_ACTIVE_LINES) y1 = GG_ACTIVE_LINES;
+                if (y0 < y1) {
+                    cnt[y0]++;
+                    cnt[y1]--;
+                    if (y0 < sp_top) sp_top = (uint8_t) y0;
+                    if (y1 > sp_bottom) sp_bottom = (uint8_t) y1;
+                }
+            }
+            int8_t c = 0;
+            for (uint8_t y = sp_top; y < sp_bottom; y++) {
+                c += cnt[y];
+                cnt[y] = c;
+                if (c > 4 && !sp_crowded) {
+                    uint8_t k = 0;
+                    sp_crowded = 1;
+                    for (uint8_t i = 0; i < n; i++)
+                        if (y >= sy[i] && y < sy[i] + sp_side && ++k == 5) {
+                            sp_status = 0x40 | sp_idx[i];
+                            break;
+                        }
+                }
             }
         }
     }

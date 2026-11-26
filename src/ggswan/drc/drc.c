@@ -6975,6 +6975,150 @@ static void emit_sg_outi_loop(int n) {
         to_done_nopop[1] = (uint8_t) (r_ >> 8);
     }
 }
+
+/*
+ * ColecoVision BIOS / game table-search loops (e.g. OS7 10D6 + 10DA):
+ *   BIT b,(HL) / (JR|JP) (NZ|Z),exit   [block 1, n = 2]
+ *   ADD HL,DE / (DEC C|DEC B) / (JR|JP) NZ,start  (or ADD HL,DE / DJNZ start)
+ * Scans ahead in a tight V30MZ loop for up to k = min(M, k_cyc, k_page) full
+ * non-matching iterations, updating HL, counter (C or B), cycles, and Z80 C
+ * (from the last ADD HL,DE via cmp bx, dx). Preserves AX (AL = A, AH = F) when
+ * 0 turns are skipped; the final turn (match, counter == 1, or cycle/page
+ * boundary) falls through into the normal block for exact flags and timing.
+ */
+static void emit_cv_bit_search(uint16_t pc, uint16_t q) {
+    if (FLAT || env->no_fast || idle_block || o_limit - o < 256)
+        return;
+    if (ins[0].step || ins[0].dyn || ins[0].trace
+        || ins[1].step || ins[1].dyn || ins[1].trace)
+        return;
+    if (((q ^ pc) & 0xC000) || !ROM_CODE_ADDR(q) || q > 0xFFFB)
+        return;
+    if (rd(q) != 0x19)                                   // ADD HL,DE (11T)
+        return;
+    uint8_t op_cnt = rd(q + 1);
+    uint8_t is_b = 0, t_tail;
+    uint16_t q_end;
+    if (op_cnt == 0x10) {                                // DJNZ pc (13T taken)
+        if ((uint16_t) (q + 3 + (int8_t) rd(q + 2)) != pc)
+            return;
+        is_b = 1;
+        t_tail = 13;
+        q_end = (uint16_t) (q + 3);
+    } else if (op_cnt == 0x05 || op_cnt == 0x0D) {       // DEC B / DEC C (4T)
+        uint8_t br = rd(q + 2);
+        if (br == 0x20) {                                // JR NZ,pc (12T taken)
+            if ((uint16_t) (q + 4 + (int8_t) rd(q + 3)) != pc)
+                return;
+            t_tail = 4 + 12;
+            q_end = (uint16_t) (q + 4);
+        } else if (br == 0xC2) {                         // JP NZ,pc (10T taken)
+            if ((uint16_t) (rd(q + 3) | (rd(q + 4) << 8)) != pc)
+                return;
+            t_tail = 4 + 10;
+            q_end = (uint16_t) (q + 5);
+        } else {
+            return;
+        }
+        is_b = (op_cnt == 0x05);
+    } else {
+        return;
+    }
+    if ((((q_end - 1) ^ pc) & 0xC000) || !ROM_CODE_ADDR(q_end - 1))
+        return;
+
+    uint8_t mask = (uint8_t) (1u << ((ins[0].op >> 3) & 7));
+    uint8_t exit_on_nz = (ins[1].op == 0x20 || ins[1].op == 0xC2);
+    uint8_t t_br1 = (ins[1].op == 0x20 || ins[1].op == 0x28) ? 7 : 10;
+    uint8_t step = (uint8_t) (12 + t_br1 + 11 + t_tail);
+    uint16_t smask = ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu;
+
+    // Fast guards before push ax (zero stack traffic on early bail; AX untouched)
+    B(0x8B); B(0x3E); W(SA(cycles));                     // mov di, [cycles]
+    B(0x83); B(0xFF); B(step);                           // cmp di, step
+    uint8_t *e0 = jcc8(0x7E);                            // jle early_done
+    B(0x89); B(0xCE);                                    // mov si, cx
+    if (is_b) { B(0xC1); B(0xEE); B(8); }                // shr si, 8 (B)
+    B(0x4E);                                             // dec si
+    B(0x81); B(0xE6); W(0x00FF);                         // and si, FFh (M = (uint8_t)(r - 1))
+    uint8_t *e1 = jcc8(0x74);                            // jz early_done (r == 1)
+    B(0x83); B(0xFA); B(127);                            // cmp dx, 127 (small non-negative stride)
+    uint8_t *e2 = jcc8(0x77);                            // ja early_done
+    B(0x89); B(0xDF);                                    // mov di, bx
+    emit_segtab_di();                                    // ES = segment for BX's 1 KiB page
+    B(0x26); B(0xF6); B(0x07); B(mask);                  // test byte es:[bx], mask
+    uint8_t *e3 = jcc8(exit_on_nz ? 0x75 : 0x74);        // jnz/jz early_done (already matches)
+    uint8_t *enter_body = jcc8(0xEB);                    // jmp enter_body
+
+    land8(e0); land8(e1); land8(e2); land8(e3);
+    B(0xE9); W(0);                                       // jmp done_nopop
+    uint8_t *to_done_nopop = o - 2;
+
+    land8(enter_body);
+    B(0x50);                                             // push ax (preserve AL = A, AH = F)
+
+    // Cycle budget cap: fast path without DIV when M * step < cycles
+    B(0x6B); B(0xFE); B(step);                           // imul di, si, step (<= 255 * 49)
+    B(0xA1); W(SA(cycles));                              // mov ax, [cycles]
+    B(0x39); B(0xF8);                                    // cmp ax, di
+    uint8_t *cyc_ok = jcc8(0x7F);                        // jg cyc_ok
+    B(0x48);                                             // dec ax (cycles - 1 >= step)
+    B(0x52);                                             // push dx
+    B(0x31); B(0xD2);                                    // xor dx, dx
+    B(0xBE); W(step);                                    // mov si, step
+    B(0xF7); B(0xF6);                                    // div si (AX = k_max >= 1)
+    B(0x89); B(0xC6);                                    // mov si, ax (SI = k_max)
+    B(0x5A);                                             // pop dx
+    land8(cyc_ok);
+
+    // 1 KiB page cap: all reads BX + t*DX (0 <= t < SI) stay in current page
+    B(0x52);                                             // push dx
+    B(0x89); B(0xF0);                                    // mov ax, si
+    B(0x48);                                             // dec ax (SI - 1)
+    B(0xF7); B(0xE2);                                    // mul dx (AX = (SI - 1) * DX <= 32258)
+    B(0x89); B(0xDF);                                    // mov di, bx
+    B(0xF7); B(0xD7);                                    // not di
+    B(0x81); B(0xE7); W(smask);                          // and di, 03FFh (max_off in page)
+    B(0x39); B(0xF8);                                    // cmp ax, di
+    uint8_t *page_ok = jcc8(0x76);                       // jbe page_ok
+    B(0x5A);                                             // pop dx (orig DX > 0)
+    B(0x52);                                             // push dx
+    B(0x89); B(0xF8);                                    // mov ax, di (max_off)
+    B(0x89); B(0xD7);                                    // mov di, dx (orig DX)
+    B(0x31); B(0xD2);                                    // xor dx, dx
+    B(0xF7); B(0xF7);                                    // div di (AX = max_off / orig_DX)
+    B(0x40);                                             // inc ax (>= 1)
+    B(0x89); B(0xC6);                                    // mov si, ax
+    land8(page_ok);
+    B(0x5A);                                             // pop dx
+
+    // Inner search loop (ES already loaded for BX; guaranteed k >= 1)
+    B(0x89); B(0xF7);                                    // mov di, si (countdown)
+    uint8_t *lp = o;
+    B(0x01); B(0xD3);                                    // lp: add bx, dx
+    B(0x4F);                                             // dec di
+    uint8_t *lp_done = jcc8(0x74);                       // jz lp_done
+    B(0x26); B(0xF6); B(0x07); B(mask);                  // test byte es:[bx], mask
+    B(exit_on_nz ? 0x74 : 0x75); B((uint8_t) (lp - (o + 1)));   // jz/jnz lp
+    land8(lp_done);
+
+    // Commit k = SI - DI turns: counter -= k, cycles -= k * step, Z80 C = carry(bx_prev + dx)
+    B(0x29); B(0xFE);                                    // sub si, di (k >= 1)
+    B(0x89); B(0xF0);                                    // mov ax, si
+    B(0x28); B(is_b ? 0xC5 : 0xC1);                      // sub ch/cl, al
+    B(0x6B); B(0xFE); B(step);                           // imul di, si, step
+    B(0x29); B(0x3E); W(SA(cycles));                     // sub [cycles], di
+    B(0x58);                                             // pop ax (restore AL = A, AH = F)
+    B(0x80); B(0xE4); B(0xFE);                           // and ah, FEh
+    B(0x39); B(0xD3);                                    // cmp bx, dx (CF = carry of last add bx, dx)
+    B(0x80); B(0xD4); B(0x00);                           // adc ah, 0
+
+    {
+        uint16_t r_ = (uint16_t) (o - (to_done_nopop + 2));
+        to_done_nopop[0] = (uint8_t) r_;
+        to_done_nopop[1] = (uint8_t) (r_ >> 8);
+    }
+}
 #endif
 
 /*
@@ -7731,6 +7875,10 @@ retry_gen:
     if (n >= 2 && n <= 6 && ins[0].pre == 0xED && ins[0].op == 0xA3
         && !ins[n - 1].pre && (ins[n - 1].op == 0x20 || ins[n - 1].op == 0xC2))
         emit_sg_outi_loop(n);
+    if (n == 2 && ins[0].pre == 0xCB && (ins[0].op & 0xC7) == 0x46
+        && !ins[1].pre && (ins[1].op == 0x20 || ins[1].op == 0x28
+                           || ins[1].op == 0xC2 || ins[1].op == 0xCA))
+        emit_cv_bit_search(pc, end);
 #endif
     if (sonic_tile)
         emit_sonic_tile(st_tot, st_bmp, st_dic, st_lsb);
