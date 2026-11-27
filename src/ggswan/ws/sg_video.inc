@@ -207,6 +207,31 @@ uint8_t sg_conv_lk, sg_conv_cnt;
 void sg_conv_g2_asm(uint16_t dst, uint16_t pg_off);
 void sg_conv_g1_asm(uint16_t dst, uint16_t pg_off);
 uint16_t sg_kind_conv_asm(uint16_t dst, uint16_t src_off);
+typedef struct {
+    const uint8_t *sat;     // +0:  128-byte SAT copy in IRAM
+    uint8_t *vis_k;         // +2:  [32] hit kind, 0xFF miss, 0xFE skipped
+    int16_t *vis_xy;        // +4:  [64] interleaved { x, y } per sprite
+    uint32_t *hid;          // +6:  [32] hidden-line bitmasks (when lim != 0)
+    uint8_t *s;             // +8:  current sprite table write pointer
+    uint8_t *end;           // +10: end of sprite table (table + 512)
+    uint16_t spg_base;      // +12: sg_spg >> 3
+    int16_t side;           // +14: (sg_big ? 16 : 8) * (sg_mag ? 2 : 1)
+    int16_t max_y;          // +16: sg_sq ? 192 : 144
+    uint8_t vx;             // +18: sg_vx
+    uint8_t vy;             // +19: sg_vy
+    uint8_t pat_mask;       // +20: sg_big ? 0xFC : 0xFF
+    uint8_t lim;            // +21: 0 or 1
+    uint8_t flags;          // +22: bit 0 big, bit 1 mag, bit 2 sq
+    uint8_t n_sat;          // +23: valid SAT entries before 0xD0 (0..32)
+    uint8_t idx;            // +24: current sprite index in pass 2
+    uint8_t kind_max;       // +25: sg_kind_max
+    uint16_t last_key;      // +26: scratch for pass 1 consecutive-key cache
+    uint8_t last_k;         // +28: scratch for pass 1 consecutive-key result
+    uint8_t pad;            // +29
+} sg_spr_ctx_t;
+_Static_assert(sizeof(sg_spr_ctx_t) == 30 && __builtin_offsetof(sg_spr_ctx_t, last_k) == 28, "sg_spr_ctx_t");
+void sg_spr_pass1_asm(sg_spr_ctx_t *ctx);
+void sg_spr_pass2_asm(sg_spr_ctx_t *ctx);
 #endif
 // 4 pixels twice as wide
 static const uint8_t sg_wide[16] = {
@@ -1018,19 +1043,24 @@ static uint8_t spr_port04, spr_count, spr_ready;
 // the kinds: the tiles of a pattern in a color (pattern address / 8, the
 // color in bits 12-15)
 #define SG_KINDS 40
-static uint16_t sg_kind_key[SG_KINDS];
+#ifdef GGSWAN_HOST
+#define SG_KIND_STORAGE static
+#else
+#define SG_KIND_STORAGE
+#endif
+SG_KIND_STORAGE uint16_t sg_kind_key[SG_KINDS];
 // (with the four sprites to a line: the lines of it not drawn, bit r its
 // line r; 0: all of it, the kind every sprite has without the limit)
-static uint32_t sg_kind_mask[SG_KINDS];
+SG_KIND_STORAGE uint32_t sg_kind_mask[SG_KINDS];
 // START + Y3 (Y down): the chip's four sprites to a line, the fifth and
 // the ones after it not drawn there (the games' flicker), or all of them
 // (the WonderSwan draws 32 to a line). The status register says the same
 // either way (sg_vdp.c).
 static uint8_t sg_limit;
-static uint8_t sg_kind_live[SG_KINDS];   // on the screen in this frame
+SG_KIND_STORAGE uint8_t sg_kind_live[SG_KINDS];   // on the screen in this frame
 // its tiles with nothing in them, bit n the nth (not given to the
 // WonderSwan: it has 128 sprites, and a magnified 16x16 one takes 16)
-static uint16_t sg_kind_empty[SG_KINDS];
+SG_KIND_STORAGE uint16_t sg_kind_empty[SG_KINDS];
 static uint8_t sg_kind_max;              // how many fit (the tiles each takes)
 static uint8_t sg_kind_rover;            // rotating eviction cursor (avoids thrashing)
 
@@ -1138,11 +1168,105 @@ static void build_sprites(void) {
     _fmemcpy(sat, sg_vr + sg_sat, 128);
     uint8_t *table = spr_back ? sprite_table_b : sprite_table;
     uint8_t *s = table, *end = table + 128 * 4;
-    uint8_t pieces = sg_big ? 4 : 1, sub = sg_mag ? 4 : 1, step = sg_mag ? 16 : 8;
     int16_t side = (sg_big ? 16 : 8) * (sg_mag ? 2 : 1);
-    memset(sg_kind_live, 0, sg_kind_max);
     uint32_t hid[32];
     uint8_t lim = sg_limit && sg_m != 4 && sg_sprite_hidden(sat, hid);
+#ifndef GGSWAN_HOST
+    uint8_t vis_k[32];
+    int16_t vis_xy[64];
+    if (sg_m != 4) {
+        sg_spr_ctx_t ctx;
+        ctx.sat = sat;
+        ctx.vis_k = vis_k;
+        ctx.vis_xy = vis_xy;
+        ctx.hid = hid;
+        ctx.s = s;
+        ctx.end = end;
+        ctx.spg_base = sg_spg >> 3;
+        ctx.side = side;
+        ctx.max_y = sg_sq ? GG_ACTIVE_LINES : GG_VIEW_H;
+        ctx.vx = sg_vx;
+        ctx.vy = sg_vy;
+        ctx.pat_mask = sg_big ? 0xFC : 0xFF;
+        ctx.lim = lim;
+        ctx.flags = (uint8_t) ((sg_big ? 1 : 0) | (sg_mag ? 2 : 0) | (sg_sq ? 4 : 0));
+        ctx.n_sat = 0;
+        ctx.idx = 0;
+        ctx.kind_max = sg_kind_max;
+        sg_spr_pass1_asm(&ctx);
+        while (ctx.idx < ctx.n_sat && ctx.s < ctx.end) {
+            sg_spr_pass2_asm(&ctx);
+            if (ctx.idx >= ctx.n_sat || ctx.s >= ctx.end)
+                break;
+            // Slow path: hidden-line mask check and/or cache miss allocation
+            uint8_t i = ctx.idx;
+            const uint8_t *e = sat + i * 4;
+            int16_t y = vis_xy[i * 2 + 1];
+            uint32_t mask = lim ? hid[i] : 0;
+            if (mask) {
+                int16_t py = y + sg_vy;
+                int16_t lo = py < 0 ? -py : 0;
+                int16_t hi = py + side > GG_ACTIVE_LINES ? GG_ACTIVE_LINES - py : side;
+                uint32_t all = (hi >= 32 ? 0xFFFFFFFFul : ((uint32_t) 1 << hi) - 1)
+                    & ~(((uint32_t) 1 << lo) - 1);
+                if (mask == all) {
+                    ctx.idx++;
+                    continue;
+                }
+            }
+            uint8_t k = vis_k[i];
+            if (k == 0xFF) {
+                uint8_t color = e[3] & 0x0F;
+                uint16_t key = ((sg_spg >> 3) + (sg_big ? e[2] & 0xFC : e[2])) | ((uint16_t) color << 12);
+                uint8_t spare, dead;
+            find:
+                k = 0; spare = 0xFF; dead = 0xFF;
+                for (; k < sg_kind_max; k++) {
+                    if (sg_kind_key[k] == key && (!lim || sg_kind_mask[k] == mask))
+                        break;
+                    if (sg_kind_key[k] == SG_NONE && spare == 0xFF)
+                        spare = k;
+                }
+                if (k == sg_kind_max) {
+                    if (spare == 0xFF) {
+                        // evict a kind not used in this frame, advancing rover
+                        uint8_t r = sg_kind_rover;
+                        for (uint8_t n = 0; n < sg_kind_max; n++) {
+                            if (!sg_kind_live[r]) { dead = r; break; }
+                            if (++r >= sg_kind_max) r = 0;
+                        }
+                        spare = dead;
+                        if (spare != 0xFF) {
+                            sg_kind_rover = spare + 1;
+                            if (sg_kind_rover >= sg_kind_max) sg_kind_rover = 0;
+                        }
+                    }
+                    if (spare == 0xFF) {
+                        if (mask) {
+                            mask = 0;
+                            goto find;
+                        }
+                        ctx.idx++;
+                        continue;
+                    }
+                    k = spare;
+                    sg_kind_key[k] = key;
+                    sg_kind_mask[k] = mask;
+                    sg_kind_convert(k, key, mask);
+                    sg_kind_live[k] = 1;
+                }
+                vis_k[i] = k;
+            }
+            if (lim)
+                hid[i] = 0;
+        }
+        s = ctx.s;
+    } else {
+        memset(sg_kind_live, 0, sg_kind_max);
+    }
+#else
+    uint8_t pieces = sg_big ? 4 : 1, sub = sg_mag ? 4 : 1, step = sg_mag ? 16 : 8;
+    memset(sg_kind_live, 0, sg_kind_max);
     // Pass 1: mark every kind already in cache that is visible in this frame,
     // so pass 2 never evicts a kind still needed by a later sprite in the SAT
     // (prevents domino cache thrashing when sg_kind_max slots are full).
@@ -1260,6 +1384,7 @@ static void build_sprites(void) {
             }
         }
     }
+#endif
     spr_port04 = (IRAM_OFF(table) >> 9) & 0x3F;
     spr_count = (uint8_t) ((s - table) >> 2);
     spr_ready = 1;

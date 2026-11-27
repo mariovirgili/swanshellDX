@@ -428,6 +428,379 @@ sg_kind_conv_asm:
     pop cx
     pop bx
     IA16_RET
+
+    // void sg_spr_pass1_asm(sg_spr_ctx_t *ctx)
+    // Clears sg_kind_live[], scans up to 32 SAT entries, clips and stores
+    // (x, y) into vis_xy[], looks up each key in sg_kind_key[] via
+    // REPNE SCASW (checking sg_kind_mask[] if lim != 0), marks sg_kind_live[],
+    // and fills vis_k[] and ctx->n_sat.
+    .global sg_spr_pass1_asm
+sg_spr_pass1_asm:
+    push bx
+    push cx
+    push si
+    push di
+    push bp
+    push es
+    cld
+    mov bp, ax                              // BP = ctx (SS = DS = 0)
+    xor ax, ax
+    mov es, ax                              // ES = 0 (IRAM)
+    // memset(sg_kind_live, 0, ctx->kind_max)
+    mov di, offset sg_kind_live
+    mov cl, byte ptr [bp + 25]              // kind_max
+    xor ch, ch
+    shr cx, 1
+    rep stosw
+    jnc .Lp1_live_even
+    stosb
+.Lp1_live_even:
+    mov byte ptr [bp + 23], 0               // n_sat = 0
+    mov word ptr [bp + 26], 0xFFFF          // last_key = impossible sentinel
+    mov si, word ptr [bp + 0]               // SI = sat
+    mov bx, word ptr [bp + 4]               // BX = vis_xy
+.Lp1_loop:
+    mov al, byte ptr [si]                   // e[0] (Y)
+    cmp al, 0xD0
+    je .Lp1_done
+    test byte ptr [si + 3], 0x0F            // color == 0?
+    jz .Lp1_skip
+    cmp al, 0xE0
+    jbe .Lp1_ypos
+    cbw                                     // 0xE1..0xFF -> -31..-1
+    jmp .Lp1_ygot
+.Lp1_ypos:
+    xor ah, ah                              // 0x00..0xE0 -> 0..224
+.Lp1_ygot:
+    xor dx, dx
+    mov dl, byte ptr [bp + 19]              // sg_vy
+    inc ax
+    sub ax, dx                              // AX = y = py + 1 - sg_vy
+    // Clip y: skip if y <= -side || y >= max_y
+    mov dx, word ptr [bp + 14]              // side
+    dec dx                                  // side - 1
+    mov cx, ax
+    add cx, dx                              // y + side - 1
+    add dx, word ptr [bp + 16]              // max_y + side - 1
+    cmp cx, dx
+    jae .Lp1_skip
+    mov word ptr [bx + 2], ax               // vis_xy[n_sat].y
+    mov al, byte ptr [si + 1]               // e[1] (X)
+    xor ah, ah
+    test byte ptr [si + 3], 0x80            // early clock (-32)?
+    jz .Lp1_noec
+    sub ax, 32
+.Lp1_noec:
+    xor dx, dx
+    mov dl, byte ptr [bp + 18]              // sg_vx
+    sub ax, dx                              // AX = x
+    // Clip x: skip if x <= -side || x >= GG_VIEW_W (224)
+    mov dx, word ptr [bp + 14]              // side
+    dec dx                                  // side - 1
+    mov cx, ax
+    add cx, dx                              // x + side - 1
+    add dx, 224                             // GG_VIEW_W + side - 1
+    cmp cx, dx
+    jae .Lp1_skip
+    mov word ptr [bx], ax                   // vis_xy[n_sat].x
+    // key = ((sg_spg >> 3) + (e[2] & pat_mask)) | ((uint16_t) color << 12)
+    mov al, byte ptr [si + 2]
+    and al, byte ptr [bp + 20]              // pat_mask (0xFC or 0xFF)
+    xor ah, ah
+    add ax, word ptr [bp + 12]              // spg_base
+    mov dl, byte ptr [si + 3]
+    shl dl, 4                               // color << 4 into high nibble of AH
+    or ah, dl                               // AX = key
+    cmp byte ptr [bp + 21], 0               // lim?
+    jnz .Lp1_scan_lim
+    cmp ax, word ptr [bp + 26]              // same key as previous sprite?
+    je .Lp1_cached
+    mov word ptr [bp + 26], ax
+    mov di, offset sg_kind_key
+    mov cl, byte ptr [bp + 25]              // kind_max
+    xor ch, ch
+    repne scasw
+    jne .Lp1_miss_cache
+    sub di, offset sg_kind_key
+    shr di, 1
+    dec di                                  // DI = hit index
+    mov byte ptr [sg_kind_live + di], 1
+    mov ax, di
+    mov byte ptr [bp + 28], al              // last_k = hit
+    jmp .Lp1_store_k
+.Lp1_cached:
+    mov al, byte ptr [bp + 28]
+    jmp .Lp1_store_k
+.Lp1_miss_cache:
+    mov al, 0xFF
+    mov byte ptr [bp + 28], al
+    jmp .Lp1_store_k
+.Lp1_scan_lim:
+    mov di, offset sg_kind_key
+    mov cl, byte ptr [bp + 25]              // kind_max
+    xor ch, ch
+    push si
+    sub si, word ptr [bp + 0]               // n_sat * 4
+    add si, word ptr [bp + 6]               // &hid[n_sat]
+    mov dx, word ptr [si]                   // mask low word
+    mov si, word ptr [si + 2]               // mask high word
+.Lp1_lim_loop:
+    repne scasw
+    jne .Lp1_lim_miss
+    push bx
+    mov bx, di
+    sub bx, offset sg_kind_key
+    sub bx, 2                               // BX = 2 * k
+    shl bx, 1                               // BX = 4 * k
+    cmp word ptr [sg_kind_mask + bx], dx
+    jne .Lp1_lim_next
+    cmp word ptr [sg_kind_mask + bx + 2], si
+    je .Lp1_lim_hit
+.Lp1_lim_next:
+    pop bx
+    jcxz .Lp1_lim_miss
+    jmp .Lp1_lim_loop
+.Lp1_lim_hit:
+    shr bx, 2                               // BX = k
+    mov byte ptr [sg_kind_live + bx], 1
+    mov al, bl
+    pop bx
+    pop si
+    jmp .Lp1_store_k
+.Lp1_lim_miss:
+    pop si
+    mov al, 0xFF
+    jmp .Lp1_store_k
+.Lp1_skip:
+    mov al, 0xFE
+.Lp1_store_k:
+    mov dl, byte ptr [bp + 23]              // n_sat
+    xor dh, dh
+    mov di, word ptr [bp + 2]               // vis_k
+    add di, dx
+    mov byte ptr [di], al
+    add si, 4
+    add bx, 4
+    inc dl
+    mov byte ptr [bp + 23], dl
+    cmp dl, 32
+    jb .Lp1_loop
+.Lp1_done:
+    pop es
+    pop bp
+    pop di
+    pop si
+    pop cx
+    pop bx
+    IA16_RET
+
+    // Tile (dx, dy) offsets in CS for general pass 2 emission
+.Lspr_off_16:
+    .byte  0,  0,   0,  8,   8,  0,   8,  8
+.Lspr_off_mag:
+    .byte  0,  0,   8,  0,   0,  8,   8,  8
+    .byte  0, 16,   8, 16,   0, 24,   8, 24
+    .byte 16,  0,  24,  0,  16,  8,  24,  8
+    .byte 16, 16,  24, 16,  16, 24,  24, 24
+
+    // void sg_spr_pass2_asm(sg_spr_ctx_t *ctx)
+    // Emits WS sprite table entries from ctx->idx while cache-hit sprites
+    // continue; stops and writes back ctx->idx and ctx->s at n_sat, end,
+    // a cache miss (0xFF), or a nonzero hidden-line mask (lim && hid[i]).
+    .global sg_spr_pass2_asm
+sg_spr_pass2_asm:
+    push bx
+    push cx
+    push si
+    push di
+    push bp
+    push es
+    cld
+    mov bp, ax                              // BP = ctx
+    xor ax, ax
+    mov es, ax                              // ES = 0 (IRAM)
+    mov di, word ptr [bp + 8]               // DI = s
+    mov bl, byte ptr [bp + 24]              // BL = idx
+.Lp2_loop:
+    cmp bl, byte ptr [bp + 23]              // idx >= n_sat?
+    jae .Lp2_done
+    cmp di, word ptr [bp + 10]              // s >= end?
+    jae .Lp2_done
+    xor bh, bh
+    mov si, word ptr [bp + 2]               // vis_k
+    mov al, byte ptr [si + bx]              // AL = vis_k[idx]
+    cmp al, 0xFE
+    je .Lp2_next
+    cmp byte ptr [bp + 21], 0               // lim?
+    jz .Lp2_no_lim
+    mov si, bx
+    shl si, 2
+    add si, word ptr [bp + 6]               // &hid[idx]
+    mov cx, word ptr [si]
+    or cx, word ptr [si + 2]
+    jnz .Lp2_done                           // let C handle hidden mask
+.Lp2_no_lim:
+    cmp al, 0xFF
+    je .Lp2_done                            // let C handle cache miss
+    push bx                                 // save idx
+    mov si, bx
+    shl si, 2
+    add si, word ptr [bp + 4]               // &vis_xy[idx]
+    mov bx, word ptr [si]                   // BX = x
+    mov dx, word ptr [si + 2]               // DX = y
+    xor ah, ah                              // AX = k
+    mov si, ax
+    shl si, 1
+    mov cx, word ptr [sg_kind_empty + si]   // CX = empty bitmask
+    cmp byte ptr [bp + 22], 1               // big=1, mag=0, sq=0?
+    jne .Lp2_not_fast16
+    cmp bx, 215                             // (uint16_t)x <= 215?
+    ja .Lp2_general
+    cmp dx, 135                             // (uint16_t)y <= 135?
+    ja .Lp2_general
+    mov si, word ptr [bp + 10]              // end
+    sub si, 16
+    cmp di, si                              // di <= end - 16?
+    ja .Lp2_general
+    // Interior 16x16 fast path: all 4 tiles inside screen and table
+    shl ax, 2                               // AX = tile = k * 4
+    mov dh, bl                              // DL = y, DH = x
+    shr cx, 1
+    jc .Lp2_f0
+    stosw
+    xchg ax, dx
+    stosw
+    xchg ax, dx
+.Lp2_f0:
+    inc ax
+    add dl, 8
+    shr cx, 1
+    jc .Lp2_f1
+    stosw
+    xchg ax, dx
+    stosw
+    xchg ax, dx
+.Lp2_f1:
+    inc ax
+    sub dl, 8
+    add dh, 8
+    shr cx, 1
+    jc .Lp2_f2
+    stosw
+    xchg ax, dx
+    stosw
+    xchg ax, dx
+.Lp2_f2:
+    inc ax
+    add dl, 8
+    shr cx, 1
+    jc .Lp2_f3
+    stosw
+    xchg ax, dx
+    stosw
+.Lp2_f3:
+    pop bx
+.Lp2_next:
+    inc bl
+    jmp .Lp2_loop
+.Lp2_not_fast16:
+    cmp byte ptr [bp + 22], 0               // big=0, mag=0, sq=0?
+    jne .Lp2_general
+    test cl, 1
+    jnz .Lp2_f3
+    mov si, dx
+    add si, 7
+    cmp si, 151                             // wy <= -8 || wy >= 144?
+    jae .Lp2_f3
+    mov si, bx
+    add si, 7
+    cmp si, 231                             // wx <= -8 || wx >= 224?
+    jae .Lp2_f3
+    stosw                                   // tile = k
+    mov al, dl                              // (uint8_t)wy
+    mov ah, bl                              // (uint8_t)wx
+    stosw
+    jmp .Lp2_f3
+.Lp2_general:
+    push bp                                 // [bp+12] = ctx
+    push word ptr [bp + 10]                 // [bp+10] = end
+    mov si, word ptr [bp + 22]              // low byte = flags
+    push si                                 // [bp+8]  = flags
+    push bx                                 // [bp+6]  = base_x
+    push dx                                 // [bp+4]  = base_y
+    mov bx, si                              // BL = flags
+    mov si, offset .Lspr_off_16
+    mov dx, 1                               // count = 1
+    test bl, 2                              // sg_mag?
+    jz .Lp2_gen_nomag
+    mov si, offset .Lspr_off_mag
+    test bl, 1                              // sg_big?
+    jz .Lp2_gen_4
+    shl ax, 4                               // big=1, mag=1: tile = k * 16
+    mov dl, 16                              // count = 16
+    jmp .Lp2_gen_push
+.Lp2_gen_nomag:
+    test bl, 1                              // sg_big?
+    jz .Lp2_gen_push                        // big=0, mag=0: tile = k, count = 1
+.Lp2_gen_4:
+    shl ax, 2                               // tile = k * 4
+    mov dl, 4                               // count = 4
+.Lp2_gen_push:
+    push ax                                 // [bp+2]  = tile
+    push dx                                 // [bp+0]  = count
+    mov bp, sp
+.Lp2_gen_loop:
+    shr cx, 1
+    jc .Lp2_gen_skip
+    cmp di, word ptr [bp + 10]              // s >= end?
+    jae .Lp2_gen_skip
+    mov al, byte ptr cs:[si]                // dx_off
+    xor ah, ah
+    add ax, word ptr [bp + 6]               // wx
+    mov bx, ax
+    add bx, 7
+    cmp bx, 231                             // wx <= -8 || wx >= 224?
+    jae .Lp2_gen_skip
+    mov dl, byte ptr cs:[si + 1]            // dy_off
+    xor dh, dh
+    add dx, word ptr [bp + 4]               // wy
+    test byte ptr [bp + 8], 4               // sg_sq?
+    jz .Lp2_gen_nosq
+    mov bx, dx
+    inc bx
+    sar bx, 2
+    sub dx, bx                              // wy = wy - ((wy + 1) >> 2)
+.Lp2_gen_nosq:
+    mov bx, dx
+    add bx, 7
+    cmp bx, 151                             // wy <= -8 || wy >= 144?
+    jae .Lp2_gen_skip
+    mov bl, al                              // (uint8_t)wx
+    mov ax, word ptr [bp + 2]               // tile
+    stosw
+    mov al, dl                              // (uint8_t)wy
+    mov ah, bl                              // (uint8_t)wx
+    stosw
+.Lp2_gen_skip:
+    add si, 2
+    inc word ptr [bp + 2]                   // tile++
+    dec word ptr [bp + 0]                   // count--
+    jnz .Lp2_gen_loop
+    add sp, 12
+    pop bp                                  // restore ctx
+    pop bx                                  // restore idx
+    inc bl
+    jmp .Lp2_loop
+.Lp2_done:
+    mov byte ptr [bp + 24], bl              // ctx->idx = idx
+    mov word ptr [bp + 8], di               // ctx->s = s
+    pop es
+    pop bp
+    pop di
+    pop si
+    pop cx
+    pop bx
+    IA16_RET
 #endif
 
 #ifndef GGSWAN_SG1000   // (sgswan: sg_line_entry and line_irq_slow, sg_video.inc)
