@@ -341,10 +341,37 @@ plugin is left.
 too). Copy it to `/NILESWAN/PLUG_CV.BIN`: the menu starts it for `.col`
 files, cartridges of up to 32 KiB (patches 268-276).
 
-It needs the ColecoVision's BIOS: **its 8 KiB, copied as
-`/NILESWAN/COLECO.ROM`** (not included: it is not free to give away).
-Without it the start screen says `PUT /NILESWAN/COLECO.ROM` and the game
-does not start.
+The ColecoVision's own BIOS is used when it is on the SD card: **its
+8 KiB, copied as `/NILESWAN/COLECO.ROM`** (not included: it is not free
+to give away). Without it the plugin uses a BIOS of its own, written from
+scratch (`core/cv_bios.asm`, from patch 293; `host/mkcvbios.py` makes
+`core/cv_bios.h` from it with z80asm). It is written from the public
+documentation of the OS 7' functions and from what they are seen to do
+when a test program calls them, and has none of the original's code. The
+entry points, the data games read directly (0069h-006Dh, the font at
+158Bh, the VDP ports at 1D43h and 1D47h) and the RAM the functions keep
+are where the documentation puts them. A cartridge starts at once,
+without the logo screen. What it has so far:
+
+| Part | State |
+|---|---|
+| Start, the vectors (RST 08h-38h, NMI), RAND_GEN | done |
+| The VDP: registers, VRAM reads, writes and fills, MODE_1, LOAD_ASCII, INIT_TABLE, PUT_VRAM, GET_VRAM, the sprite order | done |
+| The controllers: POLLER, DECODER, CONTROLLER_SCAN, UPDATE_SPINNER | done |
+| The timers: INIT_TIMER, REQUEST_SIGNAL, TEST_SIGNAL, FREE_SIGNAL, TIME_MGR | done |
+| GAME_OPT (the screen of the eight options), the Pascal (P) entries | done |
+| PUT_FRAME, GET_BKGRND, CALC_OFFSET, PX_TO_PTRN_POS, the nibble helpers | done |
+| The sound engine (PLAY_SONGS, SOUND_MAN, PLAY_IT) | not yet: silent |
+| The objects (ACTIVATE, PUTOBJ, the write queue, the four transforms) | not yet |
+
+How it is checked: 124 test programs call each function with the same
+inputs on the original BIOS and on this one, on the PC (the interpreter);
+the RAM, the VRAM, the VDP registers and the sound writes must come out
+the same (and the registers the original keeps, kept). Then 19 games: with
+the original's font put in (for the test only), Zaxxon, Pitfall II, Star
+Trek, Boulder Dash and Cabbage Patch Kids leave the same screen after 900
+frames; games that use the sound engine or the objects (most of Coleco's
+own) do not work yet.
 
 The machine is the SG-1000's video chip (TMS9918A, as sgswan's: the
 256x192 picture, a 224x144 view of it that the Y buttons move, the whole

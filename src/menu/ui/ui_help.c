@@ -155,7 +155,8 @@ static const char __far s_help_cv_2[] =
     "B or START + Y2 closes it.\n\n"
     "START + Y4 (Y left): the numbers, on and off\n"
     "Y2 + Y4 (Y right + Y left): pause; Y3 (Y down) then runs one frame\n\n"
-    "BIOS: /NILESWAN/COLECO.ROM (8 KB)";
+    "BIOS: /NILESWAN/COLECO.ROM (8 KB); without it a built-in "
+    "one (some games only, for now)";
 
 #define HELP_MAX_PAGES 3
 typedef struct {

@@ -1,0 +1,1582 @@
+; cvswan: the built-in ColecoVision BIOS, written from scratch.
+;
+; Written from the public documentation of the OS 7' functions (their
+; names, addresses, registers and data formats) and from what the
+; functions are seen to do when a program calls them; none of the
+; original's code is here. The entry points, the fixed data that games
+; read (0069h-006Dh, the font at 158Bh, the VDP port numbers at 1D43h
+; and 1D47h) and the RAM the functions keep (7020h-702Ah, 73B9h-73FFh)
+; are where the documentation puts them.
+;
+; What is not here yet: the sound engine (PLAY_SONGS, SOUND_MAN, PLAY_IT
+; and the effect helpers: SOUND_INIT only silences), the objects
+; (ACTIVATE, PUTOBJ, the write queue and the four graphics transforms:
+; they return at once), the logo screen (a cartridge starts at once).
+;
+; host/mkcvbios.py assembles this (z80asm) into core/cv_bios.h.
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; ---- the OS 7' RAM ----
+SND_LIST:        equ 7020h   ; PTR_TO_LST_OF_SND_ADDRS
+SND_PTRS:        equ 7022h   ; the four channels' song data areas
+SAVE_CTRL:       equ 702Ah
+STACK:           equ 73B9h
+PARAM_AREA:      equ 73BAh   ; the P entries' parameters (6 bytes)
+VDP_MODE_WORD:   equ 73C3h   ; copies of VDP registers 0 and 1
+DEFER_WRITES:    equ 73C6h
+MUX_SPRITES:     equ 73C7h
+RAND_NUM:        equ 73C8h
+TIMER_TABLE_BASE: equ 73D3h
+NEXT_TIMER_DATA: equ 73D5h
+DBNCE_BUFF:      equ 73D7h   ; 2 x 5 devices x (last sample, taken)
+SPIN_SW0_CT:     equ 73EBh
+SPIN_SW1_CT:     equ 73ECh
+S0_C0:           equ 73EEh   ; segment 0 (joystick, left fire), controller 1
+S0_C1:           equ 73EFh   ; segment 0, controller 2
+S1_C0:           equ 73F0h   ; segment 1 (keypad, right fire), controller 1
+S1_C1:           equ 73F1h
+VRAM_ADDR_TABLE: equ 73F2h   ; sprite names, sprite patterns, names,
+                            ; patterns, colors
+SAVE_TEMP:       equ 73FCh
+SAVED_COUNT:     equ 73FEh
+
+; ---- the cartridge header ----
+CARTRIDGE:       equ 8000h
+LOCAL_SPR_TABLE: equ 8002h
+SPRITE_ORDER:    equ 8004h
+WORK_BUFFER:     equ 8006h
+CONTROLLER_MAP:  equ 8008h
+START_GAME:      equ 800Ah
+
+VDP_DATA:        equ 0BEh
+VDP_CTRL:        equ 0BFh
+PSG:             equ 0FFh
+STROBE_KEYPAD:   equ 080h
+STROBE_JOY:      equ 0C0h
+CTRL1:           equ 0FCh
+CTRL2:           equ 0FFh
+
+ASC_TABLE:       equ 158Bh   ; characters 1Dh-7Ch, 8 bytes each
+
+; ======================================================================
+ org 0
+boot:
+ ld sp,STACK
+ jp power_up
+ ds 08h-$,0FFh
+ jp 800Ch            ; RST 08h-30h: the cartridge's vectors
+ ds 10h-$,0FFh
+ jp 800Fh
+ ds 18h-$,0FFh
+ jp 8012h
+ ds 20h-$,0FFh
+ jp 8015h
+ ds 28h-$,0FFh
+ jp 8018h
+ ds 30h-$,0FFh
+ jp 801Bh
+ ds 38h-$,0FFh
+ jp 801Eh            ; INT
+; RAND_GEN (003Bh): the 16-bit shift register at RAND_NUM, bit 0 the
+; exclusive or of bits 15 and 8; HL = the new value, A = L
+rand_gen:
+ ld hl,(RAND_NUM)
+ ld a,h
+ rlca
+ xor h
+ rra
+ adc hl,hl
+ ld (RAND_NUM),hl
+ ld a,h
+ or a
+ ld a,l
+ ret
+ db "CVSWAN FREE BIOS 1",0
+ ds 66h-$,0FFh
+ jp 8021h            ; NMI
+ db 3Ch              ; 0069h AMERICA: 60 Hz
+ dw ASC_TABLE+(41h-1Dh)*8   ; 006Ah: the letters
+ dw ASC_TABLE+(30h-1Dh)*8   ; 006Ch: the digits
+
+; ---- the start ----
+; 55 AA at 8000h: the cartridge at once. AA 55: what the logo screen
+; leaves (the PSG silent, the controllers and the VDP set, the font in
+; the patterns), then the cartridge, without the logo's 11 seconds.
+power_up:
+ ld hl,(CARTRIDGE)
+ ld a,h
+ xor l
+ inc a
+ jp nz,no_cart
+ ld a,l
+ cp 55h
+ jr z,go_cart
+ cp 0AAh
+ jp nz,no_cart
+ call turn_off_sound
+ ld hl,0033h
+ ld (RAND_NUM),hl
+ call controller_init
+ xor a
+ ld (DEFER_WRITES),a
+ ld (MUX_SPRITES),a
+ ld hl,0
+ ld de,4000h
+ call fill_vram
+ call mode_1
+ call load_ascii
+ ld hl,logo_colors
+ ld de,2000h+3
+ ld bc,15
+ call write_vram
+ ld hl,4
+ ld (SAVED_COUNT),hl
+go_cart:
+ ld hl,(START_GAME)
+ jp (hl)
+
+; ---- utilities the sound code uses (fixed addresses) ----
+ ds 0FCh-$,0FFh
+ ret                 ; 00FCh FREQ_SWEEP (not here yet)
+ ds 12Fh-$,0FFh
+ ret                 ; 012Fh ATN_SWEEP (not here yet)
+ ds 190h-$,0FFh
+; DECLSN (0190h): the low 4 bits of (HL) minus 1, the high 4 kept.
+; Z: they are 0 now; C: they were 0 (they are 15 now).
+declsn:
+ push bc
+ ld a,(hl)
+ ld b,a
+ and 0Fh
+ sub 1
+ jr dn_store
+ ds 19Bh-$,0FFh
+; DECMSN (019Bh): the same with the high 4 bits
+decmsn:
+ push bc
+ ld a,(hl)
+ ld b,a
+ and 0F0h
+ sub 10h
+ jr dm_store
+ ds 1A6h-$,0FFh
+; MSNTOLSN (01A6h): the high 4 bits of (HL) copied to the low 4
+msntolsn:
+ ld a,(hl)
+ and 0F0h
+ ld (hl),a
+ rrca
+ rrca
+ rrca
+ rrca
+ or (hl)
+ ld (hl),a
+ ret
+ ds 1B1h-$,0FFh
+; ADD816 (01B1h): the signed byte A added to the word at (HL)
+add816:
+ push de
+ ld e,a
+ ld d,0
+ bit 7,a
+ jr z,a8_1
+ dec d
+a8_1:
+ ld a,(hl)
+ add a,e
+ ld (hl),a
+ inc hl
+ ld a,(hl)
+ adc a,d
+ ld (hl),a
+ dec hl
+ pop de
+ ret
+ds 1D5h-$,0FFh
+ ret                 ; 01D5h LEAVE_EFFECT (not here yet)
+dn_store:            ; A = new low nibble (C: borrow), B = old byte
+ push af
+ and 0Fh
+ ld c,a
+ ld a,b
+ and 0F0h
+ or c
+ ld (hl),a
+ pop af
+ pop bc
+ ret                 ; (Z, C from the subtraction)
+dm_store:
+ push af
+ and 0F0h
+ ld c,a
+ ld a,b
+ and 0Fh
+ or c
+ ld (hl),a
+ pop af
+ pop bc
+ ret
+ 
+ ds 24Ch-$,0FFh
+dummy_area:          ; 024Ch: where the channels point when no song plays
+ db 0FFh
+ ds 2D6h-$,0FFh
+ ret                 ; 02D6h PROCESS_DATA_AREA (not here yet)
+ ds 2EEh-$,0FFh
+ ret                 ; 02EEh EFXOVER (not here yet)
+
+; ---- the VDP ----
+; WRITE_REGISTER: register B = C (0 and 1: VDP_MODE_WORD too)
+write_register:
+ ld a,c
+ out (VDP_CTRL),a
+ ld a,b
+ add a,80h
+ out (VDP_CTRL),a
+ ld a,b
+ or a
+ jr z,wr_0
+ dec a
+ ret nz
+ ld a,c
+ ld (VDP_MODE_WORD+1),a
+ ret
+wr_0:
+ ld a,c
+ ld (VDP_MODE_WORD),a
+ ret
+; READ_REGISTER: A = the VDP status
+read_register:
+ in a,(VDP_CTRL)
+ ret
+; WRITE_VRAM: BC bytes from HL to the VRAM at DE. A count of more than
+; 256 that is not a multiple of 256 writes 256 less (as documented):
+; the low byte first, then a page of 256 for each of the high byte but
+; one.
+write_vram:
+ ld a,e
+ out (VDP_CTRL),a
+ ld a,d
+ or 40h
+ out (VDP_CTRL),a
+ ld d,b
+ ld e,c
+ ld b,c
+ ld c,VDP_DATA
+wv_1:
+ otir
+ dec d
+ ret z
+ ret m
+ jr wv_1
+; READ_VRAM: BC bytes from the VRAM at DE to HL (the same count)
+read_vram:
+ ld a,e
+ out (VDP_CTRL),a
+ ld a,d
+ and 3Fh
+ out (VDP_CTRL),a
+ ld d,b
+ ld e,c
+ ld b,c
+ ld c,VDP_DATA
+rv_1:
+ inir
+ dec d
+ ret z
+ ret m
+ jr rv_1
+; FILL_VRAM: DE bytes of A from the VRAM at HL
+fill_vram:
+ ld c,a
+ ld a,l
+ out (VDP_CTRL),a
+ ld a,h
+ or 40h
+ out (VDP_CTRL),a
+fv_1:
+ ld a,c
+ out (VDP_DATA),a
+ dec de
+ ld a,d
+ or e
+ jr nz,fv_1
+ jr read_register
+; set the VRAM address DE for writing
+vram_write_at:
+ ld a,e
+ out (VDP_CTRL),a
+ ld a,d
+ or 40h
+ out (VDP_CTRL),a
+ ret
+; INIT_TABLE: table A (0 sprite names, 1 sprite patterns, 2 names,
+; 3 patterns, 4 colors) at the VRAM address HL: kept in VRAM_ADDR_TABLE
+; and written to its VDP register (in Graphics II the patterns and the
+; colors are 0000h or 2000h)
+init_table:
+ push hl
+ ld c,a
+ add a,a
+ ld e,a
+ ld d,0
+ ld hl,VRAM_ADDR_TABLE
+ add hl,de
+ pop de
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ ld hl,it_regs
+ ld a,c
+ add a,a
+ add a,l
+ ld l,a
+ jr nc,it_1
+ inc h
+it_1:
+ ld b,(hl)           ; the register
+ inc hl
+ ld a,(VDP_MODE_WORD)
+ and 2
+ jr z,it_shift
+ ld a,c
+ cp 3
+ jr z,it_g2pat
+ cp 4
+ jr nz,it_shift
+ ld a,d
+ or e
+ ld c,7Fh
+ jr z,it_w
+ ld c,0FFh
+ jr it_w
+it_g2pat:
+ ld a,d
+ or e
+ ld c,3
+ jr z,it_w
+ ld c,7
+ jr it_w
+it_shift:
+ ld a,(hl)           ; the shift
+ ex de,hl
+it_2:
+ srl h
+ rr l
+ dec a
+ jr nz,it_2
+ ld c,l
+it_w:
+ jp write_register
+it_regs:
+ db 5,7, 6,11, 2,10, 4,11, 3,6
+; MODE_1: Graphics I with the tables where the logo screen has them
+mode_1:
+ ld bc,0000h
+ call write_register
+ ld bc,0180h
+ call write_register
+ xor a
+ ld hl,1B00h
+ call init_table
+ ld a,1
+ ld hl,3800h
+ call init_table
+ ld a,2
+ ld hl,1800h
+ call init_table
+ ld a,3
+ ld hl,0000h
+ call init_table
+ ld a,4
+ ld hl,2000h
+ call init_table
+ ld bc,0700h
+ jp write_register
+; LOAD_ASCII: the font to the patterns 1Dh-7Ch, a blank pattern 0
+load_ascii:
+ ld hl,ASC_TABLE
+ ld de,1Dh
+ ld iy,60h
+ ld a,3
+ call put_vram
+ ld hl,ASC_TABLE+(20h-1Dh)*8
+ ld de,0
+ ld iy,1
+ ld a,3
+ jp put_vram
+; PUT_VRAM / GET_VRAM: items DE.. (IY of them) of table A from / to HL.
+; An item is 4 bytes of the sprite names, 8 of the patterns, 1 of the
+; names, 1 color (8 in Graphics II). With MUX_SPRITES set, the sprite
+; names go to the RAM at LOCAL_SPR_TABLE instead.
+put_vram:
+ ld b,a              ; (B, not AF: the stack the same on the recompiler)
+ push bc
+ call pv_setup
+ ex (sp),hl
+ ld a,h
+ pop hl
+ or a
+ jr nz,pv_vram
+ ld a,(MUX_SPRITES)
+ or a
+ jr z,pv_vram
+ push hl              ; the data
+ ld hl,(LOCAL_SPR_TABLE)
+ push ix
+ pop de
+ add hl,de
+ ex de,hl
+ pop hl
+ ld a,b
+ or c
+ ret z
+ ldir
+ ret
+pv_vram:
+ jp write_vram
+get_vram:
+ call pv_setup
+ jp read_vram
+; A = table, DE = first item, IY = items -> DE = the VRAM address,
+; BC = the bytes (also in SAVED_COUNT), IX = the offset; HL kept
+pv_setup:
+ push hl
+ ld c,a
+ ld b,0
+ ld hl,shift_ct
+ add hl,bc
+ ld b,(hl)
+ cp 4
+ jr nz,ps_1
+ ld a,(VDP_MODE_WORD)
+ and 2
+ jr nz,ps_1
+ ld b,a
+ps_1:
+ ex de,hl
+ push bc
+ call shl_hl
+ push hl
+ pop ix
+ pop bc
+ push hl
+ push bc
+ push iy
+ pop hl
+ call shl_hl
+ ld (SAVED_COUNT),hl
+ pop bc
+ ld a,c
+ add a,a
+ ld c,a
+ ld b,0
+ push hl
+ ld hl,VRAM_ADDR_TABLE
+ add hl,bc
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ pop bc              ; the bytes
+ pop hl              ; the offset
+ add hl,de
+ ex de,hl
+ pop hl
+ ret
+shift_ct:
+ db 2,3,0,3,3
+shl_hl:              ; HL <<= B
+ inc b
+ jr sh_2
+sh_1:
+ add hl,hl
+sh_2:
+ djnz sh_1
+ ret
+; ---- the P entries: the parameters after the CALL, as addresses ----
+; BC = what they are: where they go (most to PARAM_AREA), how many, then
+; for each 1 or 2 (bytes of the value at that address) or 0 (the
+; address itself, 2 bytes). They go there one after the other; the
+; return is after them. An address of 0000h: the next word says where
+; the address is.
+get_params:
+ ld hl,2
+ add hl,sp
+ push hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ ld a,(bc)
+ ld l,a
+ inc bc
+ ld a,(bc)
+ ld h,a
+ inc bc
+ ld a,(bc)
+ inc bc
+gp_1:
+ push af
+ push hl
+ ex de,hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ inc hl
+ ld a,d
+ or e
+ jr nz,gp_4
+ ld e,(hl)           ; 0000h: the next word is where the address is
+ inc hl
+ ld d,(hl)
+ inc hl
+ ex de,hl
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ ex de,hl
+gp_4:
+ ex (sp),hl
+ ld a,(bc)
+ inc bc
+ or a
+ jr nz,gp_2
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ inc hl
+ jr gp_3
+gp_2:
+ push af
+ ld a,(de)
+ ld (hl),a
+ inc de
+ inc hl
+ pop af
+ dec a
+ jr nz,gp_2
+gp_3:
+ pop de
+ pop af
+ dec a
+ jr nz,gp_1
+ pop hl
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ ret
+init_tablep:
+ ld bc,pd_init_table
+ call get_params
+ ld a,(PARAM_AREA)
+ ld hl,(PARAM_AREA+1)
+ jp init_table
+get_vramp:
+ ld bc,pd_vram
+ call get_params
+ call pv_params
+ jp get_vram
+put_vramp:
+ ld bc,pd_vram
+ call get_params
+ call pv_params
+ jp put_vram
+pv_params:
+ ld a,(PARAM_AREA)
+ ld de,(PARAM_AREA+1)
+ ld hl,(PARAM_AREA+3)
+ ld iy,(PARAM_AREA+5)
+ ret
+init_spr_orderp:
+ ld bc,pd_byte
+ call get_params
+ ld a,(PARAM_AREA)
+ jp init_spr_order
+wr_spr_nm_tblp:
+ ld bc,pd_byte
+ call get_params
+ ld a,(PARAM_AREA)
+ jp wr_spr_nm_tbl
+init_timerp:
+ ld bc,pd_two_words
+ call get_params
+ ld hl,(PARAM_AREA)
+ ld de,(PARAM_AREA+2)
+ jp init_timer
+free_signalp:
+ ld bc,pd_free
+ call get_params
+ ld a,(PARAM_AREA+4)
+ jp free_signal
+request_signalp:
+ ld bc,pd_request
+ call get_params
+ ld hl,(PARAM_AREA+6)
+ ld a,(PARAM_AREA+5)
+ jp request_signal
+test_signalp:
+ ld bc,pd_test
+ call get_params
+ ld a,(PARAM_AREA+8)
+ jp test_signal
+write_registerp:
+ ld bc,pd_two_bytes
+ call get_params
+ ld bc,(PARAM_AREA)
+ ld a,b
+ ld b,c
+ ld c,a
+ jp write_register
+write_vramp:
+ ld bc,pd_wvram
+ call get_params
+ call wv_params
+ jp write_vram
+read_vramp:
+ ld bc,pd_wvram
+ call get_params
+ call wv_params
+ jp read_vram
+wv_params:
+ ld hl,(PARAM_AREA)
+ ld de,(PARAM_AREA+2)
+ ld bc,(PARAM_AREA+4)
+ ret
+sound_initp:
+ ld bc,pd_sound_init
+ call get_params
+ ld a,(PARAM_AREA)
+ ld b,a
+ ld hl,(PARAM_AREA+1)
+ jp sound_init
+play_itp:
+ ld bc,pd_byte
+ call get_params
+ ld a,(PARAM_AREA)
+ ld b,a
+ jp play_it
+activatep:
+ ld bc,pd_activate
+ call get_params
+ ld hl,(PARAM_AREA)
+ ld a,(PARAM_AREA+2)
+ rra
+ jp activate
+putobjp:
+ ld bc,pd_putobj
+ call get_params
+ ld ix,(PARAM_AREA)
+ ld a,(PARAM_AREA+2)
+ ld b,a
+ jp putobj
+init_writerp:
+ ld bc,pd_init_writer
+ call get_params
+ ld a,(PARAM_AREA)
+ ld hl,(PARAM_AREA+1)
+ jp init_writer
+pd_init_table:  dw PARAM_AREA
+                db 2, 1,2
+pd_vram:        dw PARAM_AREA       ; (the first item in two bytes)
+                db 5, 1,1,1,0,2
+pd_byte:        dw PARAM_AREA
+                db 1, 1
+pd_two_words:   dw PARAM_AREA
+                db 2, 2,2
+pd_request:     dw PARAM_AREA+5     ; (repeating, then the length)
+                db 2, 1,2
+pd_test:        dw PARAM_AREA+8
+                db 1, 1
+pd_free:        dw PARAM_AREA+4
+                db 1, 1
+pd_two_bytes:   dw PARAM_AREA
+                db 2, 1,1
+pd_wvram:       dw PARAM_AREA
+                db 3, 0,2,2
+pd_sound_init:  dw PARAM_AREA
+                db 2, 1,2
+pd_activate:    dw PARAM_AREA       ; (the object, then the carry)
+                db 2, 0,1
+pd_putobj:      dw PARAM_AREA
+                db 2, 2,1
+pd_init_writer: dw PARAM_AREA
+                db 2, 1,0
+
+; ---- sound: the PSG silent ----
+; TURN_OFF_SOUND: the four channels at the lowest volume (A changed)
+turn_off_sound:
+ ld a,9Fh
+ out (PSG),a
+ ld a,0BFh
+ out (PSG),a
+ ld a,0DFh
+ out (PSG),a
+ ld a,0FFh
+ out (PSG),a
+ ret
+; SOUND_INIT: HL = the list of the song data areas, B = how many areas
+; (10 bytes each): all of them free, a 0 after the last, the PSG silent
+sound_init:
+ ld (SND_LIST),hl
+ inc hl
+ inc hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)           ; the first area (entries: the song, its area)
+ ex de,hl
+ ld de,10
+si_1:
+ ld (hl),0FFh
+ add hl,de
+ djnz si_1
+ ld (hl),0
+ ld hl,dummy_area
+ ld (SND_PTRS),hl
+ ld (SND_PTRS+2),hl
+ ld (SND_PTRS+4),hl
+ ld (SND_PTRS+6),hl
+ ld a,0FFh
+ ld (SAVE_CTRL),a
+ jr turn_off_sound
+play_songs:
+sound_man:
+play_it:
+leave_effect:
+ ret
+
+; INIT_SPR_ORDER: the list at SPRITE_ORDER = 0, 1, ... A-1
+init_spr_order:
+ ld b,a
+ ld hl,(SPRITE_ORDER)
+ xor a
+iso_1:
+ ld (hl),a
+ inc hl
+ inc a
+ djnz iso_1
+ ret
+; WR_SPR_NM_TBL: A sprites to the VRAM's sprite names, from the RAM at
+; LOCAL_SPR_TABLE in the order of the list at SPRITE_ORDER
+wr_spr_nm_tbl:
+ ld b,a
+ ld de,(VRAM_ADDR_TABLE)
+ call vram_write_at
+ ld hl,(SPRITE_ORDER)
+ws_1:
+ push bc
+ push hl
+ ld l,(hl)
+ ld h,0
+ add hl,hl
+ add hl,hl
+ ld de,(LOCAL_SPR_TABLE)
+ add hl,de
+ ld bc,4*256+VDP_DATA
+ otir
+ pop hl
+ inc hl
+ pop bc
+ djnz ws_1
+ ret
+
+; ---- the objects' name-table helpers (fixed addresses) ----
+ ds 7E8h-$,0FFh
+; PX_TO_PTRN_POS (07E8h): E = the signed pixels DE / 8, kept to -128..127
+px_to_ptrn_pos:
+ push bc
+ ld b,a
+ push hl
+ ex de,hl
+ ld c,3
+pp_1:
+ sra h
+ rr l
+ dec c
+ jr nz,pp_1
+ ld a,l
+ rla
+ ld a,h
+ adc a,0
+ jr z,pp_ok
+ ld l,7Fh
+ bit 7,h
+ jr z,pp_ok
+ ld l,80h
+pp_ok:
+ ex de,hl
+ pop hl
+ ld a,b
+ pop bc
+ ret
+ ds 80Bh-$,0FFh
+; PUT_FRAME (080Bh): the names at HL, C wide and B high, to the name
+; table at column E, row D (signed), what is off the screen left out
+put_frame:
+ push bc
+ push de
+ push hl
+ ld a,1
+ call frame_io
+ pop hl
+ pop de
+ pop bc
+ ld a,2
+ ret
+ ds 898h-$,0FFh
+; GET_BKGRND (0898h): the same rectangle from the name table to HL
+get_bkgrnd:
+ xor a
+ jp frame_io
+ ds 8C0h-$,0FFh
+; CALC_OFFSET (08C0h): DE = 32 x row D + column E
+calc_offset:
+ push bc
+ ld b,a
+ push hl
+ ld a,d
+ ld l,a
+ rla
+ sbc a,a
+ ld h,a
+ add hl,hl
+ add hl,hl
+ add hl,hl
+ add hl,hl
+ add hl,hl
+ ld a,e
+ rla
+ sbc a,a
+ ld d,a
+ add hl,de
+ ex de,hl
+ pop hl
+ ld a,b
+ pop bc
+ ret
+
+; the colors the logo screen leaves (characters 18h-8Fh)
+logo_colors:
+ db 0F0h,0F0h,0F0h,0F0h,0F0h,0F0h,0F0h,0F0h,0F0h,0D0h,80h,90h,0B0h,30h,40h
+; no cartridge: a message, then nothing
+no_cart:
+ call turn_off_sound
+ ld hl,0
+ ld de,4000h
+ xor a
+ call fill_vram
+ call mode_1
+ call load_ascii
+ ld hl,2000h
+ ld de,32
+ ld a,0F4h
+ call fill_vram
+ ld hl,nc_text
+ call put_texts
+ ld bc,0704h
+ call write_register
+ ld bc,01C0h
+ call write_register
+stop_here:
+ jr stop_here
+nc_text:
+ dw 11*32+9
+ db "NO CARTRIDGE",0
+ dw 0
+
+; ---- text: a list of (VRAM address, characters, 0), 0000h at the end
+put_texts:            ; (dw: the place in the name table)
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ inc hl
+ ld a,d
+ or e
+ ret z
+pt_1:
+ ld a,(hl)
+ or a
+ inc hl
+ jr z,put_texts
+ dec hl
+ push de
+ push hl
+ ld iy,1
+ ld a,2
+ call put_vram
+ pop hl
+ pop de
+ inc hl
+ inc de
+ jr pt_1
+
+; GAME_OPT: the screen of the eight game options
+game_opt:
+ ld hl,0
+ ld de,4000h
+ xor a
+ call fill_vram
+ call mode_1
+ call load_ascii
+ ld hl,go_text
+ call put_texts
+ ld hl,2000h
+ ld de,32
+ ld a,0F4h
+ call fill_vram
+ ld bc,0704h
+ call write_register
+ ld bc,01C0h
+ jp write_register
+go_text:
+ dw 2*32+6
+ db "CHOOSE A GAME OPTION",0
+ dw 4*32+6
+ db "ON THE KEYPAD:",0
+ dw 7*32+6
+ db "1  SKILL 1, ONE PLAYER",0
+ dw 9*32+6
+ db "2  SKILL 2, ONE PLAYER",0
+ dw 11*32+6
+ db "3  SKILL 3, ONE PLAYER",0
+ dw 13*32+6
+ db "4  SKILL 4, ONE PLAYER",0
+ dw 16*32+6
+ db "5  SKILL 1, TWO PLAYERS",0
+ dw 18*32+6
+ db "6  SKILL 2, TWO PLAYERS",0
+ dw 20*32+6
+ db "7  SKILL 3, TWO PLAYERS",0
+ dw 22*32+6
+ db "8  SKILL 4, TWO PLAYERS",0
+ dw 0
+
+; ---- the controllers ----
+; the strobe to the joystick side, the controller memory (but the two
+; bytes that say what to read), the debounce buffer, the spinner
+; counts and the segments all 0
+controller_init:
+ out (STROBE_JOY),a
+ ld hl,(CONTROLLER_MAP)
+ inc hl
+ inc hl
+ ld b,10
+ci_1:
+ ld (hl),0
+ inc hl
+ djnz ci_1
+ ld hl,DBNCE_BUFF
+ ld b,S1_C1+1-DBNCE_BUFF
+ci_2:
+ ld (hl),0
+ inc hl
+ djnz ci_2
+ ret
+; CONTROLLER_SCAN: both segments of both controllers, 1 = pressed
+controller_scan:
+ in a,(CTRL1)
+ cpl
+ ld (S0_C0),a
+ in a,(CTRL2)
+ cpl
+ ld (S0_C1),a
+ out (STROBE_KEYPAD),a
+ in a,(CTRL1)
+ cpl
+ ld (S1_C0),a
+ in a,(CTRL2)
+ cpl
+ ld (S1_C1),a
+ out (STROBE_JOY),a
+ ret
+; DECODER: controller H (0, 1), segment L. Segment 0: L = the joystick,
+; H = the left fire (40h), E = the spinner count (then 0). Segment 1:
+; L = the key (0-9, 10 *, 11 #, 15 none), H = the right fire (40h).
+decoder:
+ ld a,h
+ ld c,CTRL1
+ or a
+ jr z,dc_1
+ ld c,CTRL2
+dc_1:
+ ld a,l
+ or a
+ jr nz,dc_seg1
+ in a,(c)
+ cpl
+ ld d,a
+ and 0Fh
+ ld l,a
+ ld a,h
+ ld bc,SPIN_SW0_CT
+ or a
+ jr z,dc_2
+ inc bc
+dc_2:
+ ld a,(bc)
+ ld e,a
+ xor a
+ ld (bc),a
+ ld a,d
+ and 40h
+ ld h,a
+ ret
+dc_seg1:
+ out (STROBE_KEYPAD),a
+ in a,(c)
+ cpl
+ ld d,a
+ out (STROBE_JOY),a
+ and 0Fh
+ ld c,a
+ ld b,0
+ ld hl,key_tab
+ add hl,bc
+ ld l,(hl)
+ ld a,d
+ and 40h
+ ld h,a
+ ret
+; the keypad's code (inverted) -> the key
+key_tab:
+ db 15,6,1,3,9,0,10,15,2,11,7,15,5,4,8,15
+; UPDATE_SPINNER: bit 4 of segment 1, a step of the spinner; bit 5, its
+; direction
+update_spinner:
+ ld a,(S1_C0)
+ ld hl,SPIN_SW0_CT
+ call us_1
+ ld a,(S1_C1)
+ inc hl
+us_1:
+ bit 4,a
+ ret z
+ bit 5,a
+ jr z,us_2
+ inc (hl)
+ ret
+us_2:
+ dec (hl)
+ ret
+; POLLER: both controllers to the controller memory at CONTROLLER_MAP
+; (byte 0 controller 1, byte 1 controller 2: bit 7 read it, bits 0-4
+; its left fire, joystick, spinner, right fire, keypad; then 5 bytes
+; each: those five). A change is taken when two reads in a row agree.
+poller:
+ call controller_scan
+ ld hl,(CONTROLLER_MAP)
+ ld b,(hl)
+ inc hl
+ inc hl
+ push hl
+ pop ix
+ ld a,(S0_C0)
+ ld d,a
+ ld a,(S1_C0)
+ ld e,a
+ ld iy,DBNCE_BUFF
+ ld hl,SPIN_SW0_CT
+ call poll_one
+ ld hl,(CONTROLLER_MAP)
+ inc hl
+ ld b,(hl)
+ ld de,6
+ add hl,de
+ push hl
+ pop ix
+ ld a,(S0_C1)
+ ld d,a
+ ld a,(S1_C1)
+ ld e,a
+ ld iy,DBNCE_BUFF+10
+ ld hl,SPIN_SW1_CT
+poll_one:
+ bit 7,b
+ ret z
+ bit 0,b
+ jr z,po_2
+ ld a,d
+ and 40h
+ call debounce
+ jr nc,po_2
+ ld (ix+0),a
+po_2:
+ inc iy
+ inc iy
+ bit 1,b
+ jr z,po_3
+ ld a,d
+ and 0Fh
+ call debounce
+ jr nc,po_3
+ ld (ix+1),a
+po_3:
+ inc iy
+ inc iy
+ bit 2,b
+ jr z,po_4
+ ld a,(hl)
+ ld (ix+2),a
+ ld (hl),0
+po_4:
+ inc iy
+ inc iy
+ bit 3,b
+ jr z,po_5
+ ld a,e
+ and 40h
+ call debounce
+ jr nc,po_5
+ ld (ix+3),a
+po_5:
+ inc iy
+ inc iy
+ bit 4,b
+ ret z
+ ld a,e
+ and 0Fh
+ call debounce
+ ret nc
+ ld hl,key_tab
+ add a,l
+ ld l,a
+ jr nc,po_6
+ inc h
+po_6:
+ ld a,(hl)
+ ld (ix+4),a
+ ret
+; A = this read; (IY) the last one, (IY+1) 1 when it was taken.
+; Carry: take A.
+debounce:
+ cp (iy+0)
+ jr nz,db_new
+ bit 0,(iy+1)
+ ret nz
+ ld (iy+1),1
+ scf
+ ret
+db_new:
+ ld (iy+0),a
+ ld (iy+1),0
+ or a
+ ret
+
+; ---- the timers ----
+; A table of 3 bytes a timer: flags (80h done, 40h repeating, 20h free,
+; 10h the last one, 08h long), then a count of 1-255 and the length; a
+; long one-shot: its 16-bit count; a long repeating one: the address of
+; 4 bytes (count, length) taken from the data area.
+; INIT_TIMER: HL = the table, DE = the data area
+init_timer:
+ ld (TIMER_TABLE_BASE),hl
+ ld (NEXT_TIMER_DATA),de
+ ld (hl),30h
+ ret
+; REQUEST_SIGNAL: a timer of HL frames, repeating if A is not 0;
+; A = its number
+request_signal:
+ ex de,hl
+ ld c,a
+ ld hl,(TIMER_TABLE_BASE)
+ ld b,0
+rs_1:
+ bit 5,(hl)
+ jr nz,rs_free
+ bit 4,(hl)
+ jr nz,rs_add
+ inc hl
+ inc hl
+ inc hl
+ inc b
+ jr rs_1
+rs_add:
+ res 4,(hl)
+ inc hl
+ inc hl
+ inc hl
+ inc b
+ ld (hl),10h
+ jr rs_set
+rs_free:
+ ld a,(hl)
+ and 10h
+ ld (hl),a
+rs_set:
+ ld a,c
+ or a
+ jr z,rs_2
+ set 6,(hl)
+rs_2:
+ push hl
+ ld a,d
+ or a
+ jr nz,rs_long
+ inc hl
+ ld (hl),e
+ inc hl
+ ld (hl),e
+ jr rs_end
+rs_long:
+ set 3,(hl)
+ bit 6,(hl)
+ inc hl
+ jr z,rs_count
+ push de
+ ld de,(NEXT_TIMER_DATA)
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ ex de,hl
+ pop de
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ inc hl
+rs_count:
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ inc hl
+ ld a,(hl)           ; (a data area: the next free byte)
+ pop hl
+ push hl
+ bit 6,(hl)
+ jr z,rs_end
+ inc hl
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ inc hl
+ inc hl
+ inc hl
+ inc hl
+ ld (NEXT_TIMER_DATA),hl
+rs_end:
+ pop hl
+ xor a
+ inc a
+ ld a,b
+ ret
+; TIME_MGR: every timer one frame on; at 0 it is done, and a repeating
+; one starts again
+time_mgr:
+ ld hl,(TIMER_TABLE_BASE)
+tm_1:
+ ld a,(hl)
+ bit 5,a
+ jr nz,tm_next
+ bit 3,a
+ jr nz,tm_long
+ inc hl
+ dec (hl)
+ jr nz,tm_2
+ dec hl
+ set 7,(hl)
+ bit 6,(hl)
+ inc hl
+ jr z,tm_2
+ inc hl
+ ld a,(hl)
+ dec hl
+ ld (hl),a
+tm_2:
+ dec hl
+tm_next:
+ bit 4,(hl)
+ ret nz
+ inc hl
+ inc hl
+ inc hl
+ jr tm_1
+tm_long:
+ push hl
+ inc hl
+ bit 6,a
+ jr z,tm_3
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+tm_3:
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ dec de
+ ld (hl),d
+ dec hl
+ ld (hl),e
+ ld a,d
+ or e
+ jr nz,tm_4
+ ex (sp),hl
+ set 7,(hl)
+ bit 6,(hl)
+ ex (sp),hl
+ jr z,tm_4
+ inc hl
+ inc hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ dec hl
+ dec hl
+ ld (hl),d
+ dec hl
+ ld (hl),e
+tm_4:
+ pop hl
+ jr tm_next
+; HL = timer A's entry; carry: there is no timer A
+timer_entry:
+ ld hl,(TIMER_TABLE_BASE)
+ ld de,3
+ ld c,a
+ ld b,0
+ or a
+ ret z
+te_1:
+ bit 4,(hl)
+ scf
+ ret nz
+ add hl,de
+ dec c
+ jr nz,te_1
+ or a
+ ret
+; TEST_SIGNAL: A = 1 if timer A is done (then it is not; a one-shot one
+; is free), else 0
+test_signal:
+ call timer_entry
+ jr c,ts_no
+ bit 5,(hl)
+ jr nz,ts_no
+ bit 7,(hl)
+ jr z,ts_no
+ res 7,(hl)
+ bit 6,(hl)
+ jr nz,ts_yes
+ set 5,(hl)
+ts_yes:
+ xor a
+ inc a
+ ret
+ts_no:
+ xor a
+ ret
+; FREE_SIGNAL: timer A free; a long repeating one gives its 4 bytes back
+; (the data after them moved down)
+free_signal:
+ call timer_entry
+ ret c
+ set 5,(hl)
+ ld a,(hl)
+ and 48h
+ cp 48h
+ ret nz
+ inc hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)           ; DE = its bytes
+ ld hl,(NEXT_TIMER_DATA)
+ or a
+ sbc hl,de
+ ld b,h
+ ld c,l
+ ld h,d
+ ld l,e
+ inc hl
+ inc hl
+ inc hl
+ inc hl
+ push de
+ ld a,b
+ or c
+ jr z,fs_1
+ ldir
+fs_1:
+ ld hl,(NEXT_TIMER_DATA)
+ ld bc,-4
+ add hl,bc
+ ld (NEXT_TIMER_DATA),hl
+ pop de
+ ld hl,(TIMER_TABLE_BASE)
+fs_2:
+ ld a,(hl)
+ and 68h
+ cp 48h
+ jr nz,fs_3
+ inc hl
+ push hl
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ or a
+ sbc hl,de
+ jr z,fs_4
+ jr c,fs_4
+ add hl,de
+ ld bc,-4
+ add hl,bc
+ ld b,h
+ ld c,l
+ pop hl
+ ld (hl),c
+ inc hl
+ ld (hl),b
+ dec hl
+ push hl
+fs_4:
+ pop hl
+ dec hl
+fs_3:
+ bit 4,(hl)
+ ret nz
+ inc hl
+ inc hl
+ inc hl
+ jr fs_2
+
+; ---- the objects (not here yet) ----
+activate:
+putobj:
+init_writer:
+writer:
+reflect_vertical:
+reflect_horizontal:
+rotate_90:
+enlarge:
+ ret
+
+; the rectangle of PUT_FRAME (A = 1) and GET_BKGRND (A = 0)
+frame_io:            ; (bit 7 of B: put)
+ or a
+ jr z,fr_row
+ set 7,b
+fr_row:
+ ld a,b
+ and 7Fh
+ jr z,fr_end
+ push bc
+ push de
+ push hl
+ ld a,d
+ cp 24
+ jr nc,fr_skip       ; (rows 24-255: off the screen, and -128..-1)
+ ld a,e
+ ld b,c              ; B = the width left
+fr_x:
+ bit 7,a
+ jr z,fr_x1
+ inc a
+ inc hl
+ djnz fr_x
+ jr fr_skip
+fr_x1:
+ ld e,a
+ cp 32
+ jr nc,fr_skip
+ ld a,32
+ sub e
+ cp b
+ jr nc,fr_x2
+ ld b,a
+fr_x2:
+ call calc_offset
+ ld c,b
+ ld b,0
+ push bc
+ pop iy
+ ld ix,4
+ add ix,sp
+ bit 7,(ix+1)
+ ld a,2
+ jr z,fr_get
+ call put_vram
+ jr fr_skip
+fr_get:
+ call get_vram
+fr_skip:
+ pop hl
+ pop de
+ pop bc
+ ld a,l
+ add a,c
+ ld l,a
+ jr nc,fr_1
+ inc h
+fr_1:
+ inc d
+ dec b
+ jr fr_row
+fr_end:              ; (SAVED_COUNT: the width, as when nothing was left out)
+ ld e,c
+ ld d,0
+ ld (SAVED_COUNT),de
+ ret
+
+; ---- the font: characters 1Dh-7Ch (mkcvbios.py fills them in) ----
+ ds ASC_TABLE-$,0FFh
+asc_table:
+ ds 60h*8,0
+ ds 1D43h-$,0FFh
+ db VDP_CTRL         ; 1D43h: the VDP's control port, for programs
+ ds 1D47h-$,0FFh
+ db VDP_DATA         ; 1D47h: its data port
+
+; ---- the jump table ----
+ ds 1F61h-$,0FFh
+ jp play_songs           ; 1F61h
+ jp activatep
+ jp putobjp
+ jp reflect_vertical
+ jp reflect_horizontal   ; 1F6Dh
+ jp rotate_90
+ jp enlarge
+ jp controller_scan
+ jp decoder              ; 1F79h
+ jp game_opt
+ jp load_ascii
+ jp fill_vram
+ jp mode_1               ; 1F85h
+ jp update_spinner
+ jp init_tablep
+ jp get_vramp
+ jp put_vramp            ; 1F91h
+ jp init_spr_orderp
+ jp wr_spr_nm_tblp
+ jp init_timerp
+ jp free_signalp         ; 1F9Dh
+ jp request_signalp
+ jp test_signalp
+ jp write_registerp
+ jp write_vramp          ; 1FA9h
+ jp read_vramp
+ jp init_writerp
+ jp sound_initp
+ jp play_itp             ; 1FB5h
+ jp init_table
+ jp get_vram
+ jp put_vram
+ jp init_spr_order       ; 1FC1h
+ jp wr_spr_nm_tbl
+ jp init_timer
+ jp free_signal
+ jp request_signal       ; 1FCDh
+ jp test_signal
+ jp time_mgr
+ jp turn_off_sound
+ jp write_register       ; 1FD9h
+ jp read_register
+ jp write_vram
+ jp read_vram
+ jp init_writer          ; 1FE5h
+ jp writer
+ jp poller
+ jp sound_init
+ jp play_it              ; 1FF1h
+ jp sound_man
+ jp activate
+ jp putobj
+ jp rand_gen             ; 1FFDh

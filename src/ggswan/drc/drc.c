@@ -3889,6 +3889,14 @@ static int sg_block_io(int i) {
         cyc += 16 * I->count;
         return 1;
     }
+    // (the slow way is past the two exits below, which can be long: more
+    // than a short jump reaches. So the short jumps above go to a near
+    // jump here, which the fast way jumps over)
+    uint8_t *over = jcc8(0xEB);                          // jmp short over
+    land8(slow0);
+    if (slow1) { land8(slow1); land8(slow2); }
+    B(0xE9); uint8_t *slow_near = o; W(0);               // jmp near slow
+    land8(over);
     B(0x5E);                                             // pop si (the turns)
     B(0x6B); B(0xF6); B(21);                             // imul si, si, 21
     B(0x29); B(0x36); W(SA(cycles));                     // sub [cycles], si
@@ -3898,8 +3906,11 @@ static int sg_block_io(int i) {
     land8(fin);
     B(0x83); B(0x06); W(SA(cycles)); B(5);               // add word [cycles], 5 (the last: 16)
     exit_const(I->pc + 2, 0);
-    land8(slow0);
-    if (slow1) { land8(slow1); land8(slow2); }
+    {
+        uint16_t rel = (uint16_t) (o - (slow_near + 2));
+        slow_near[0] = (uint8_t) rel;
+        slow_near[1] = (uint8_t) (rel >> 8);
+    }
 #ifndef GGSWAN_COLECO
     if (!in) {
         // OTIR to another port (The Castle sets the registers this way):

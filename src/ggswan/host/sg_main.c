@@ -19,6 +19,9 @@
 #include <string.h>
 #include "../core/gg.h"
 #include "../core/z80.h"
+#ifdef GGSWAN_COLECO
+#include "../core/cv_bios.h"
+#endif
 
 #ifndef GGSWAN_SG1000
 #error "build with -DGGSWAN_SG1000"
@@ -297,22 +300,22 @@ int main(int argc, char **argv) {
 #ifdef GGSWAN_COLECO
     // ColecoVision: 8 KiB BIOS from CV_BIOS at 0000h-1FFFh, cartridge ROM (up
     // to 32 KiB) at 4000h-BFFFh (mapped to Z80 8000h-FFFFh via slots 1 and 2)
+    // (CV_BIOS not set: the built-in one, core/cv_bios.asm)
     const char *bios_path = getenv("CV_BIOS");
-    if (!bios_path || !*bios_path) {
-        fprintf(stderr, "CV_BIOS: set to the 8192-byte ColecoVision BIOS ROM path\n");
-        fclose(f);
-        return 1;
-    }
-    FILE *bf = fopen(bios_path, "rb");
-    if (!bf) { perror(bios_path); fclose(f); return 1; }
     memset(rom, 0xFF, sizeof(rom));
-    if (fread(rom, 1, 0x2000, bf) != 0x2000 || fgetc(bf) != EOF) {
-        fprintf(stderr, "%s: a ColecoVision BIOS ROM has 8192 bytes\n", bios_path);
+    if (!bios_path || !*bios_path) {
+        memcpy(rom, cv_bios_builtin, 0x2000);
+    } else {
+        FILE *bf = fopen(bios_path, "rb");
+        if (!bf) { perror(bios_path); fclose(f); return 1; }
+        if (fread(rom, 1, 0x2000, bf) != 0x2000 || fgetc(bf) != EOF) {
+            fprintf(stderr, "%s: a ColecoVision BIOS ROM has 8192 bytes\n", bios_path);
+            fclose(bf);
+            fclose(f);
+            return 1;
+        }
         fclose(bf);
-        fclose(f);
-        return 1;
     }
-    fclose(bf);
     rom_size = fread(rom + 0x4000, 1, 0x8000, f);
     if (!rom_size || fgetc(f) != EOF) {
         fprintf(stderr, "%s: a ColecoVision ROM has 1 to 32768 bytes (no MegaCart)\n", argv[1]);

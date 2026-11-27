@@ -113,6 +113,9 @@ static inline uint8_t frame_skip_now(void) { return 0; }   // (the PC tests: eve
 static uint8_t frame_skip_now(void);
 #endif
 
+#if defined(GGSWAN_COLECO) && !defined(GGSWAN_HOST)
+#include "cv_bios.h"   // (the BIOS used without /NILESWAN/COLECO.ROM)
+#endif
 #ifdef GGSWAN_SF7000
 #include "sf7000.h"
 #ifndef GGSWAN_HOST
@@ -3275,30 +3278,28 @@ static uint16_t load_rom(const char *path) {
                     fail("PSRAM MAP", 0x6000);
         }
     }
-    // Load the 8 KiB ColecoVision BIOS from SD into bank 0 0000h-1FFFh
+    // The 8 KiB ColecoVision BIOS into bank 0 0000h-1FFFh: the console's
+    // own from /NILESWAN/COLECO.ROM, or the built-in one (core/cv_bios.asm)
     {
         static const char bios_path[] = "/NILESWAN/COLECO.ROM";
         result = f_open(&fp, bios_path, FA_READ | FA_OPEN_EXISTING);
-        if (result != FR_OK) {
-            text_step = 1;
-            text_print("BIOS NOT FOUND");
-            text_print("PUT /NILESWAN/COLECO.ROM");
-            text_print("ON THE SD CARD (8 KB)");
-            fail("BIOS", result);
-        }
-        uint32_t bsize = f_size(&fp);
-        if (bsize != 0x2000) {
+        if (result == FR_OK) {
+            uint32_t bsize = f_size(&fp);
+            if (bsize != 0x2000) {
+                f_close(&fp);
+                text_step = 1;
+                text_print("BAD /NILESWAN/COLECO.ROM");
+                text_print("EXPECTED 8192 BYTES");
+                fail("BIOS SIZE", bsize);
+            }
+            unsigned int br = 0;
+            result = f_read(&fp, buf, 0x2000, &br);
             f_close(&fp);
-            text_step = 1;
-            text_print("BAD /NILESWAN/COLECO.ROM");
-            text_print("EXPECTED 8192 BYTES");
-            fail("BIOS SIZE", bsize);
+            if (result != FR_OK || br != 0x2000)
+                fail("BIOS READ", result);
+        } else {
+            _fmemcpy(buf, cv_bios_builtin, 0x2000);
         }
-        unsigned int br = 0;
-        result = f_read(&fp, buf, 0x2000, &br);
-        f_close(&fp);
-        if (result != FR_OK || br != 0x2000)
-            fail("BIOS READ", result);
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
         outportw(WS_CART_EXTBANK_RAM_PORT, LOAD_BANK);
         _fmemcpy(MK_FP(0x1000, 0x0000), buf, 0x2000);
