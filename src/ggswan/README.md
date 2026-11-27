@@ -362,16 +362,20 @@ without the logo screen. What it has so far:
 | GAME_OPT (the screen of the eight options), the Pascal (P) entries | done |
 | PUT_FRAME, GET_BKGRND, CALC_OFFSET, PX_TO_PTRN_POS, the nibble helpers | done |
 | The sound engine: SOUND_INIT, PLAY_IT, PLAY_SONGS, SOUND_MAN, the sweeps, the songs' effect routines (patch 295) | done |
-| The objects (ACTIVATE, PUTOBJ, the write queue, the four transforms) | not yet |
+| The objects: ACTIVATE, PUTOBJ (semi-mobile, sprite and complex objects), INIT_WRITER and WRITER (the write queue), REFLECT_VERTICAL, REFLECT_HORIZONTAL, ROTATE_90, ENLARGE (patch 296) | done; not the mobile objects (no game seen uses them) |
 
-How it is checked: 124 test programs call each function with the same
+How it is checked: 253 test programs call each function with the same
 inputs on the original BIOS and on this one, on the PC (the interpreter);
 the RAM, the VRAM, the VDP registers and the sound writes must come out
-the same (and the registers the original keeps, kept). Then 19 games: with
-the original's font put in (for the test only), Zaxxon, Pitfall II, Star
-Trek, Boulder Dash and Cabbage Patch Kids leave the same screen after 900
-frames; games that use the objects (most of Coleco's own) do not work
-yet. The sound engine (patch 295): 21 test songs (every
+the same (and the registers the original keeps, kept). 246 do; the other
+7 are cases no game can use (a frame 0 rows high, a semi-mobile object
+one row high that keeps its background in the VRAM, where the original
+puts rubbish) or what ROTATE_90 leaves in WORK_BUFFER. Then 19 games:
+with the original's font put in (for the test only), Zaxxon, Pitfall II,
+Star Trek, Boulder Dash and Cabbage Patch Kids leave the same screen after
+900 frames; Donkey Kong, Smurf, Burgertime and Tapper (the objects, patch
+296) draw the same pictures, their play going apart after a few hundred
+frames as the BIOS takes a different time. The sound engine (patch 295): 21 test songs (every
 kind of note, the sweeps and their limits, repeats, priorities, two songs
 on one area, effects) give the same PSG writes, frame by frame, and the
 same data areas as the original; Zaxxon's 4,192 PSG writes in 900 frames
@@ -404,8 +408,7 @@ MegaCart cartridges (over 32 KiB, up to 1 MiB, patch 292): the last 16 KiB
 bank fixed at 8000h, the others at C000h, chosen by any access to
 FFC0h-FFFFh; translated code kept apart for each bank.
 
-Not done yet: the Super Game Module, a second controller, the Super Action controller. A free replacement for
-the BIOS, written from scratch, is planned.
+Not done yet: the Super Game Module, a second controller, the Super Action controller.
 
 ## Changelog
 

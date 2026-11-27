@@ -22,7 +22,7 @@ See the [README](https://github.com/mariovirgili/swanshellDX/blob/SwanShellDX/RE
 ## Known limits
 
 - The SF-7000 plugin needs a disk with Disk BASIC on it, copied as `/NILESWAN/SF7000.SF` (not included).
-- The ColecoVision plugin uses the ColecoVision BIOS (8 KB) copied as `/NILESWAN/COLECO.ROM` (not included); without it, a built-in BIOS written from scratch (some games so far: no objects yet). No Super Game Module games yet.
+- The ColecoVision plugin uses the ColecoVision BIOS (8 KB) copied as `/NILESWAN/COLECO.ROM` (not included); without it, a built-in BIOS written from scratch (no logo screen). No Super Game Module games yet.
 - Master System: while the plugin's numbers (FPS, profiler) are shown, every sprite is drawn in front of the background; the FPS can be read in the on-screen menu's VIDEO page instead (GAME FPS).
 - Some games run below full speed in their heaviest scenes.
 

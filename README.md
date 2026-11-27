@@ -68,8 +68,7 @@ The SF-7000 plugin needs a disk with Disk BASIC on it, copied as
 
 The ColecoVision plugin uses the ColecoVision BIOS (8 KiB) copied as
 `/NILESWAN/COLECO.ROM` (not included); without it, a BIOS of its own,
-written from scratch, that runs some games so far (no objects yet). Its
-keypad is on the screen:
+written from scratch (no logo screen). Its keypad is on the screen:
 START + Y2 (Y right) opens it, X1-X4 choose a key, A presses it, B closes
 it. MegaCart cartridges (over 32 KiB) work; Super Game Module games are
 not supported yet.

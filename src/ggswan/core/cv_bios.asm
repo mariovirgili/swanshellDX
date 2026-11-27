@@ -8,9 +8,8 @@
 ; and 1D47h) and the RAM the functions keep (7020h-702Ah, 73B9h-73FFh)
 ; are where the documentation puts them.
 ;
-; What is not here yet: the objects (ACTIVATE, PUTOBJ, the write queue
-; and the four graphics transforms: they return at once), the logo
-; screen (a cartridge starts at once).
+; What is not here: the mobile objects (type 1: no game seen uses them),
+; the logo screen (a cartridge starts at once).
 ;
 ; host/mkcvbios.py assembles this (z80asm) into core/cv_bios.h.
 ; SPDX-License-Identifier: GPL-3.0-or-later
@@ -25,6 +24,12 @@ VDP_MODE_WORD:   equ 73C3h   ; copies of VDP registers 0 and 1
 DEFER_WRITES:    equ 73C6h
 MUX_SPRITES:     equ 73C7h
 RAND_NUM:        equ 73C8h
+Q_SIZE:          equ 73CAh   ; the write queue (INIT_WRITER): its entries,
+Q_IN:            equ 73CBh   ; the next to fill and the next to write
+Q_OUT:           equ 73CCh   ; (0..), their addresses, its start
+Q_IN_ADDR:       equ 73CDh
+Q_OUT_ADDR:      equ 73CFh
+Q_BASE:          equ 73D1h
 TIMER_TABLE_BASE: equ 73D3h
 NEXT_TIMER_DATA: equ 73D5h
 DBNCE_BUFF:      equ 73D7h   ; 2 x 5 devices x (last sample, taken)
@@ -810,7 +815,6 @@ put_frame:
  push bc
  push de
  push hl
- ld a,1
  call frame_io
  pop hl
  pop de
@@ -820,8 +824,7 @@ put_frame:
  ds 898h-$,0FFh
 ; GET_BKGRND (0898h): the same rectangle from the name table to HL
 get_bkgrnd:
- xor a
- jp frame_io
+ jp get_rect
  ds 8C0h-$,0FFh
 ; CALC_OFFSET (08C0h): DE = 32 x row D + column E
 calc_offset:
@@ -1433,26 +1436,941 @@ fs_3:
  inc hl
  jr fs_2
 
-; ---- the objects (not here yet) ----
+; ---- the objects ----
+; An object (ROM or RAM): dw its graphics, dw its status, then by type:
+;   semi-mobile (0): dw where its background is kept (RAM 4000h-7FFFh,
+;     VRAM below 4000h, 8000h and up: not kept)
+;   sprite (2: 8x8, 3: 16x16): db the sprite's number
+;   complex (4): dw each of its parts (objects)
+; The status (RAM): the frame, X and Y (16 bits, signed), then (set by
+; ACTIVATE) the generator after the object's.
+; The graphics: the type in bits 3-0 of the first byte, then
+;   semi-mobile: db the first generator, how many; dw the patterns (their
+;     colors after them: one a generator, in Graphics I one each group of
+;     8 from the first's to the last's); dw each frame (width, height, the
+;     names row by row)
+;   sprite: db the first generator; dw the patterns; db how many (8 bytes
+;     each); dw the frames (each: color, the generator after the first)
+;   complex (bits 7-4: how many parts): for each frame dw the parts'
+;     frames (a byte each), dw their offsets (X, Y: added, unsigned)
+; A mobile object (type 1) is not here: ACTIVATE only clears its frame,
+; PUTOBJ leaves it.
+
+; ACTIVATE: HL = the object: its frame 0 (and the frames of a complex
+; one's parts), its background none yet; with carry its patterns (and
+; colors) to the VRAM too
 activate:
-putobj:
-init_writer:
-writer:
-reflect_vertical:
-reflect_horizontal:
-rotate_90:
-enlarge:
+ push ix
+ push iy
+ push hl
+ pop ix
+ sbc a,a
+ ld b,a
+ call act_obj
+ pop iy
+ pop ix
+ ret
+act_obj:             ; IX = the object, B = 0 or FFh (the graphics too)
+ ld l,(ix+0)
+ ld h,(ix+1)
+ push hl
+ pop iy              ; IY = its graphics
+ ld l,(ix+2)
+ ld h,(ix+3)         ; HL = its status
+ ld (hl),0
+ ld a,(iy+0)
+ and 0Fh
+ cp 4
+ jr z,act_cx
+ cp 1
+ ret z
+ jr c,act_semi
+ ld a,(iy+4)         ; a sprite
+ call act_next
+ bit 7,b
+ ret z
+ ld e,(iy+1)
+ ld d,0
+ ld a,1
+ call tbl_gen
+ ld l,(iy+4)
+ ld h,0
+ add hl,hl
+ add hl,hl
+ add hl,hl
+ ld b,h
+ ld c,l
+ ld l,(iy+2)
+ ld h,(iy+3)
+ jp write_vram
+act_next:            ; status + 5 = the first generator + A (HL kept)
+ add a,(iy+1)
+ push hl
+ ld de,5
+ add hl,de
+ ld (hl),a
+ pop hl
+ ret
+act_cx:              ; a complex object: each part
+ ld a,(iy+0)
+ rrca
+ rrca
+ rrca
+ rrca
+ and 0Fh
+ ret z
+ ld c,a
+acx_1:
+ push bc
+ push ix
+ ld l,(ix+4)
+ ld h,(ix+5)
+ push hl
+ pop ix
+ call act_obj
+ pop ix
+ pop bc
+ inc ix
+ inc ix
+ dec c
+ jr nz,acx_1
+ ret
+act_semi:
+ ld a,(iy+2)
+ call act_next
+ ld l,(ix+4)         ; nothing kept yet: 80h
+ ld h,(ix+5)
+ bit 7,h
+ jr nz,asm_1
+ ld a,h
+ cp 40h
+ jr nc,asm_ram
+ ex de,hl
+ call vram_write_at
+ ld a,80h
+ out (VDP_DATA),a
+ jr asm_1
+asm_ram:
+ ld (hl),80h
+asm_1:
+ bit 7,b
+ ret z
+ ld l,(iy+2)
+ ld h,0
+ add hl,hl
+ add hl,hl
+ add hl,hl
+ ld b,h
+ ld c,l              ; BC = the patterns' bytes
+ ld e,(iy+1)
+ ld d,0
+ ld a,3
+ call tbl_gen        ; DE = the first's
+ ld l,(iy+3)
+ ld h,(iy+4)
+ push hl
+ add hl,bc
+ ex (sp),hl          ; (the colors after the patterns)
+ ld a,(VDP_MODE_WORD)
+ and 2
+ jr nz,asm_m2
+ call write_vram
+ ld a,(iy+1)         ; Graphics I: the color of each group of 8 from
+ sra a               ; the first's (shifted with its sign, as seen) to
+ sra a               ; the last's
+ sra a
+ ld e,a
+ ld l,(iy+1)
+ ld h,0
+ ld c,(iy+2)
+ ld b,h
+ add hl,bc
+ dec hl
+ srl h
+ rr l
+ srl h
+ rr l
+ srl h
+ rr l
+ ld a,l
+ sub e
+ inc a
+ ld c,a
+ ld b,0
+ ld d,b
+ ld hl,(VRAM_ADDR_TABLE+8)
+ add hl,de
+ ex de,hl
+ pop hl
+ jp write_vram
+asm_m2:              ; Graphics II: in all three thirds, a color a
+ call wr3            ; generator (8 bytes of it)
+ ld e,(iy+1)
+ ld d,0
+ ld a,4
+ call tbl_gen
+ pop hl
+ ld b,(iy+2)
+asm_2:
+ push bc
+ ld a,(hl)
+ inc hl
+ push hl
+ ld hl,(WORK_BUFFER)
+ ld b,8
+asm_3:
+ ld (hl),a
+ inc hl
+ djnz asm_3
+ ld hl,(WORK_BUFFER)
+ ld bc,8
+ call wr3
+ ld hl,8-1800h
+ add hl,de
+ ex de,hl
+ pop hl
+ pop bc
+ djnz asm_2
+ ret
+wr3:                 ; BC bytes from HL to DE, DE+800h and DE+1000h
+ call wr3_1          ; (DE + 1800h after; BC and HL kept)
+ call wr3_1
+wr3_1:
+ push hl
+ push de
+ push bc
+ call write_vram
+ pop bc
+ pop hl
+ ld de,800h
+ add hl,de
+ ex de,hl
+ pop hl
+ ret
+tbl_gen:             ; DE = where generator DE (8 bytes) of table A is
+ push hl
+ ex de,hl
+ add hl,hl
+ add hl,hl
+ add hl,hl
+ ex de,hl
+ add a,a
+ ld hl,VRAM_ADDR_TABLE
+ add a,l
+ ld l,a
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ add hl,de
+ ex de,hl
+ pop hl
  ret
 
-; the rectangle of PUT_FRAME (A = 1) and GET_BKGRND (A = 0)
-frame_io:            ; (bit 7 of B: put)
+; PUTOBJ: IX = the object, B = a parameter (passed to a complex object's
+; parts): the object on the screen in its frame at X, Y. With
+; DEFER_WRITES set it goes to the write queue instead (WRITER puts it).
+putobj:
+ ld a,(DEFER_WRITES)
  or a
- jr z,fr_row
- set 7,b
-fr_row:
+ jr nz,po_defer
+ push ix
+ push iy
+ call put_obj
+ pop iy
+ pop ix
+ ret
+po_defer:            ; (the object and B; a full queue: the oldest lost)
+ ld hl,(Q_IN_ADDR)
+ push ix
+ pop de
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ inc hl
+ ld (hl),b
+ inc hl
+ ld a,(Q_IN)
+ call q_next
+ ld (Q_IN),a
+ ld (Q_IN_ADDR),hl
+ ret
+q_next:              ; A = index + 1, or 0 and HL = the start after the last
+ inc a
+ ld c,a
+ ld a,(Q_SIZE)
+ cp c
+ ld a,c
+ ret nz
+ xor a
+ ld hl,(Q_BASE)
+ ret
+; INIT_WRITER: the write queue at HL, A entries (3 bytes each), empty
+init_writer:
+ ld (Q_SIZE),a
+ xor a
+ ld (Q_IN),a
+ ld (Q_OUT),a
+ ld (Q_IN_ADDR),hl
+ ld (Q_OUT_ADDR),hl
+ ld (Q_BASE),hl
+ ret
+; WRITER: the objects in the write queue on the screen, oldest first
+writer:
+ push ix
+ push iy
+wr_1:
+ ld a,(Q_OUT)
+ ld hl,Q_IN
+ cp (hl)
+ jr z,wr_2
+ ld hl,(Q_OUT_ADDR)
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ inc hl
+ ld b,(hl)
+ inc hl
+ call q_next
+ ld (Q_OUT),a
+ ld (Q_OUT_ADDR),hl
+ push de
+ pop ix
+ call put_obj
+ jr wr_1
+wr_2:
+ pop iy
+ pop ix
+ ret
+
+put_obj:             ; IX = the object, B = the parameter (IX, IY changed)
+ ld l,(ix+0)
+ ld h,(ix+1)
+ push hl
+ pop iy
+ ld l,(ix+2)
+ ld h,(ix+3)
+ ld a,(iy+0)
+ and 0Fh
+ jp z,put_semi
+ cp 4
+ jp z,put_cx
+ cp 2
+ ret c
+; a sprite: its entry (Y, X, name, color) in WORK_BUFFER, then to the
+; sprite names (to LOCAL_SPR_TABLE with MUX_SPRITES). Seen from 31 (8x8:
+; 7) pixels off the top or the left to 255; further left the early clock
+; (X + 32 or 8). Not seen: the entry from the VRAM with X 0, color 80h.
+put_spr:
+ ld b,8
+ cp 3
+ jr nz,psp_0
+ ld b,32
+psp_0:
+ ld c,(hl)           ; the frame
+ inc hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)           ; DE = X
+ inc hl
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a              ; HL = Y
+ ld a,h
+ or a
+ jr z,psp_1
+ inc a
+ jr nz,psp_hide
+ ld a,l
+ add a,b
+ jr nc,psp_hide
+ jr z,psp_hide
+psp_1:
+ ld a,l
+ ld hl,(WORK_BUFFER)
+ ld (hl),a
+ inc hl
+ ld a,d
+ or a
+ jr z,psp_2
+ inc a
+ jr nz,psp_hide
+ ld a,e
+ add a,b
+ jr nc,psp_hide
+ jr z,psp_hide
+ ld (hl),a
+ ld b,80h
+ jr psp_3
+psp_2:
+ ld (hl),e
+ ld b,0
+psp_3:
+ inc hl
+ push hl
+ ld l,c
+ ld h,0
+ add hl,hl
+ ld e,(iy+5)
+ ld d,(iy+6)
+ add hl,de
+ ld a,(hl)           ; the color
+ or b
+ ld c,a
+ inc hl
+ ld a,(hl)
+ add a,(iy+1)        ; the name
+ pop hl
+ ld (hl),a
+ inc hl
+ ld (hl),c
+ ld e,(ix+4)
+ ld d,0
+ ld a,(MUX_SPRITES)  ; (to LOCAL_SPR_TABLE: copied, SAVED_COUNT left)
+ or a
+ jr z,psp_w
+ ld hl,(LOCAL_SPR_TABLE)
+ add hl,de
+ add hl,de
+ add hl,de
+ add hl,de
+ ex de,hl
+ ld hl,(WORK_BUFFER)
+ ld bc,4
+ ldir
+ ret
+psp_hide:
+ ld e,(ix+4)
+ ld d,0
+ push de
+ ld hl,(WORK_BUFFER)
+ push hl
+ ld iy,1
+ xor a
+ call get_vram
+ pop hl
+ inc hl
+ ld (hl),0
+ inc hl
+ inc hl
+ ld (hl),80h
+ pop de
+psp_w:
+ ld hl,(WORK_BUFFER)
+ ld iy,1
+ xor a
+ jp put_vram
+; semi-mobile: the frame's names at X / 8, Y / 8 (PUT_FRAME). Where the
+; background is kept: first what was kept goes back (if anything: 80h
+; first is nothing), then the new rectangle is kept: column, row, width,
+; height, the names. In the VRAM through WORK_BUFFER, and of that only
+; the width doubled for each row after the first is written, as seen.
+put_semi:
+ ld a,(hl)           ; the frame
+ inc hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ inc hl
+ call px_to_ptrn_pos
+ ld c,e
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ call px_to_ptrn_pos
+ ld d,e
+ ld e,c
+ push de             ; row, column
+ ld l,a
+ ld h,0
+ add hl,hl
+ push iy
+ pop de
+ add hl,de
+ ld de,5
+ add hl,de
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ pop de
+ ld c,(hl)
+ inc hl
+ ld b,(hl)
+ inc hl              ; HL = the names, C wide, B high, at E, D
+ push hl
+ push de
+ push bc
+ ld l,(ix+4)
+ ld h,(ix+5)
+ bit 7,h
+ jr nz,psm_2
+ ld a,h
+ cp 40h
+ jr c,psm_vram
+ ld a,(hl)
+ cp 80h
+ jr z,psm_1
+ push hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ inc hl
+ ld c,(hl)
+ inc hl
+ ld b,(hl)
+ inc hl
+ call put_frame
+ pop hl
+psm_1:
+ pop bc
+ pop de
+ push de
+ push bc
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ inc hl
+ ld (hl),c
+ inc hl
+ ld (hl),b
+ inc hl
+ call get_bkgrnd
+psm_2:
+ pop bc
+ pop de
+ pop hl
+ jp put_frame
+psm_vram:
+ push hl
+ call sv_back
+ pop hl
+ pop bc
+ pop de
+ push de
+ push bc
+ push hl
+ ld hl,(WORK_BUFFER)
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ inc hl
+ ld (hl),c
+ inc hl
+ ld (hl),b
+ inc hl
+ push bc
+ call get_bkgrnd
+ pop bc
+ ld l,c
+ ld h,0
+ dec b
+ jr z,psm_4
+psm_3:
+ add hl,hl
+ djnz psm_3
+psm_4:
+ ld b,h
+ ld c,l
+ pop de
+ ld hl,(WORK_BUFFER)
+ call write_vram
+ jr psm_2
+sv_back:             ; what was kept in the VRAM at HL back on the screen
+ push hl
+ ex de,hl
+ ld hl,(WORK_BUFFER)
+ ld bc,4
+ call read_vram
+ pop de
+ ld ix,(WORK_BUFFER)
+ ld a,(ix+0)
+ cp 80h
+ ret z
+ ld c,(ix+2)
+ ld b,(ix+3)
+ ld hl,0
  ld a,b
- and 7Fh
- jr z,fr_end
+ or a
+ jr z,svb_2
+ push de
+ ld e,c
+ ld d,h
+svb_1:
+ add hl,de
+ dec a
+ jr nz,svb_1
+ pop de
+svb_2:
+ push bc
+ ld b,h
+ ld c,l
+ ld hl,4
+ add hl,de
+ ex de,hl
+ ld hl,(WORK_BUFFER)
+ inc hl
+ inc hl
+ inc hl
+ inc hl
+ push hl
+ call read_vram
+ pop hl
+ pop bc
+ ld e,(ix+0)
+ ld d,(ix+1)
+ jp put_frame
+; complex: each part at its frame and at X, Y plus its offsets, then
+; put with the same parameter
+put_cx:              ; HL = the status, IY = the graphics, B = the parameter
+ ld a,(iy+0)
+ rrca
+ rrca
+ rrca
+ rrca
+ and 0Fh
+ ret z
+ ld c,a
+ push hl             ; (the status, under the loop's)
+ ld l,(hl)
+ ld h,0
+ add hl,hl
+ add hl,hl
+ push iy
+ pop de
+ inc de
+ add hl,de
+ ld e,(hl)
+ inc hl
+ ld d,(hl)           ; DE = the parts' frames
+ inc hl
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ push hl
+ pop iy              ; IY = their offsets
+pcx_1:
+ push bc
+ push de
+ push ix
+ ld l,(ix+4)
+ ld h,(ix+5)
+ push hl
+ pop ix              ; IX = the part
+ ld l,(ix+2)
+ ld h,(ix+3)
+ ld a,(de)
+ ld (hl),a           ; its frame
+ inc hl
+ ex de,hl
+ ld hl,6
+ add hl,sp
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ inc hl              ; HL = the complex object's X
+ ld a,(hl)
+ add a,(iy+0)
+ ld (de),a
+ inc hl
+ inc de
+ ld a,(hl)
+ adc a,0
+ ld (de),a
+ inc hl
+ inc de
+ ld a,(hl)
+ add a,(iy+1)
+ ld (de),a
+ inc hl
+ inc de
+ ld a,(hl)
+ adc a,0
+ ld (de),a
+ ld hl,5
+ add hl,sp
+ ld b,(hl)
+ push iy
+ call put_obj
+ pop iy
+ pop ix
+ pop de
+ pop bc
+ inc de
+ inc iy
+ inc iy
+ inc ix
+ inc ix
+ dec c
+ jr nz,pcx_1
+ pop hl
+ ret
+
+; ---- the generator transforms ----
+; A = the table (1 sprite patterns, 3 patterns), DE = the first source
+; generator, HL = the first new one, BC = how many. Each: the source to
+; WORK_BUFFER, the result after it (8 bytes; ENLARGE: 32, four new
+; generators each, the 16x16 sprite order). In Graphics II the patterns'
+; colors go along: REFLECT_VERTICAL and ROTATE_90 copy them,
+; ENLARGE doubles their rows, REFLECT_HORIZONTAL turns them over in
+; WORK_BUFFER but copies them as they were (as seen).
+; REFLECT_VERTICAL: left and right swapped
+reflect_vertical:
+ push ix
+ ld ix,tf_mirror
+ jr transform
+; REFLECT_HORIZONTAL: top and bottom swapped
+reflect_horizontal:
+ push ix
+ ld ix,tf_flip
+ jr transform
+; ROTATE_90: a quarter turn clockwise
+rotate_90:
+ push ix
+ ld ix,tf_rotate
+ jr transform
+; ENLARGE: twice as big
+enlarge:
+ push ix
+ ld ix,tf_enlarge
+transform:
+ push iy
+ push bc             ; IY+8: the step of the new ones (IY+9: the table now)
+ push bc             ; IY+6: how many left
+ push hl             ; IY+4: the new one
+ push de             ; IY+2: the source
+ ld c,a
+ push bc             ; IY+0: the table
+ ld iy,0
+ add iy,sp
+tf_1:
+ ld a,(iy+6)
+ or (iy+7)
+ jr z,tf_end
+ ld b,(iy+0)
+ call tf_one
+ srl b
+ rr c
+ srl b
+ rr c
+ srl b
+ rr c
+ ld (iy+8),c
+ ld a,(iy+0)
+ cp 3
+ jr nz,tf_2
+ ld a,(VDP_MODE_WORD)
+ and 2
+ jr z,tf_2
+ ld b,4
+ call tf_one
+tf_2:
+ ld l,(iy+2)
+ ld h,(iy+3)
+ inc hl
+ ld (iy+2),l
+ ld (iy+3),h
+ ld l,(iy+4)
+ ld h,(iy+5)
+ ld e,(iy+8)
+ ld d,0
+ add hl,de
+ ld (iy+4),l
+ ld (iy+5),h
+ ld l,(iy+6)
+ ld h,(iy+7)
+ dec hl
+ ld (iy+6),l
+ ld (iy+7),h
+ jr tf_1
+tf_end:
+ ld hl,10
+ add hl,sp
+ ld sp,hl
+ pop iy
+ pop ix
+ ret
+tf_one:              ; table B (4: the colors) -> BC = the bytes
+ ld (iy+9),b
+ ld a,b
+ ld e,(iy+2)
+ ld d,(iy+3)
+ ld hl,(WORK_BUFFER)
+ push ix
+ push iy
+ ld iy,1
+ call get_vram
+ pop iy
+ pop ix
+ ld a,(iy+9)
+ cp 4
+ ld a,0
+ jr nz,tf_o1
+ inc a
+tf_o1:
+ ld hl,(WORK_BUFFER)
+ call tf_call
+ push bc
+ push ix
+ push iy
+ ld a,(iy+9)
+ ld e,(iy+4)
+ ld d,(iy+5)
+ srl b               ; (8 bytes an item)
+ rr c
+ srl b
+ rr c
+ srl b
+ rr c
+ push bc
+ pop iy
+ call put_vram
+ pop iy
+ pop ix
+ pop bc
+ ret
+tf_call:
+ jp (ix)
+; the transforms: HL = WORK_BUFFER (the source), A = 0 patterns, 1
+; colors -> HL = what to write, BC = its bytes
+tf_mirror:
+ or a
+ jr nz,tf_same
+ push hl
+ ld de,8
+ add hl,de
+ ex de,hl
+ pop hl
+ push hl
+ ld b,8
+tfm_1:
+ ld a,(hl)
+ ld c,8
+tfm_2:
+ rra
+ ex de,hl
+ rl (hl)
+ ex de,hl
+ dec c
+ jr nz,tfm_2
+ inc hl
+ inc de
+ djnz tfm_1
+ pop hl
+tf_8:
+ ld de,8
+ add hl,de
+tf_same:
+ ld bc,8
+ ret
+tf_flip:
+ ld c,a
+ push hl
+ ld de,15
+ add hl,de
+ ex de,hl
+ pop hl
+ push hl
+ ld b,8
+tff_1:
+ ld a,(hl)
+ ld (de),a
+ inc hl
+ dec de
+ djnz tff_1
+ pop hl
+ ld a,c
+ or a
+ jr nz,tf_same
+ jr tf_8
+tf_rotate:
+ or a
+ jr nz,tf_same
+ push hl
+ ld de,8
+ add hl,de
+ ex de,hl            ; DE = the result
+ pop hl
+ push hl
+ ld c,8
+tfr_1:               ; a new row: the next column, bottom row first
+ push hl
+ push de
+ ld de,7
+ add hl,de
+ pop de
+ ld b,8
+tfr_2:
+ sla (hl)
+ rla
+ dec hl
+ djnz tfr_2
+ ld (de),a
+ inc de
+ pop hl
+ dec c
+ jr nz,tfr_1
+ pop hl
+ jr tf_8
+tf_enlarge:
+ ld c,a
+ push hl
+ ld de,8
+ add hl,de
+ ex de,hl
+ pop hl
+ push hl
+ call tfe_half       ; the left half (top, then bottom)
+ pop hl
+ push hl
+ set 1,c
+ call tfe_half       ; the right half
+ pop hl
+ ld de,8
+ add hl,de
+ ld bc,32
+ ret
+tfe_half:            ; each of the 8 rows at HL twice to DE (patterns: a
+ ld b,8              ; half of it, each dot twice)
+tfe_1:
+ ld a,(hl)
+ inc hl
+ bit 0,c
+ jr nz,tfe_3
+ bit 1,c
+ jr nz,tfe_2
+ rrca
+ rrca
+ rrca
+ rrca
+tfe_2:
+ and 0Fh
+ push hl
+ ld hl,tfe_dots
+ add a,l
+ ld l,a
+ jr nc,tfe_4
+ inc h
+tfe_4:
+ ld a,(hl)
+ pop hl
+tfe_3:
+ ld (de),a
+ inc de
+ ld (de),a
+ inc de
+ djnz tfe_1
+ ret
+tfe_dots:
+ db 00h,03h,0Ch,0Fh,30h,33h,3Ch,3Fh,0C0h,0C3h,0CCh,0CFh,0F0h,0F3h,0FCh,0FFh
+
+; the rectangle of PUT_FRAME (what is off the screen left out; a height
+; of 0 is 256 rows)
+frame_io:
+fr_row:
  push bc
  push de
  push hl
@@ -1483,15 +2401,8 @@ fr_x2:
  ld b,0
  push bc
  pop iy
- ld ix,4
- add ix,sp
- bit 7,(ix+1)
  ld a,2
- jr z,fr_get
  call put_vram
- jr fr_skip
-fr_get:
- call get_vram
 fr_skip:
  pop hl
  pop de
@@ -1503,12 +2414,10 @@ fr_skip:
  inc h
 fr_1:
  inc d
- dec b
- jr fr_row
-fr_end:              ; (SAVED_COUNT: the width, as when nothing was left out)
+ djnz fr_row
+fr_end:
  ld e,c
  ld d,0
- ld (SAVED_COUNT),de
  ret
 
 ; ---- the sound engine ----
@@ -1945,6 +2854,41 @@ asc_table:
  db VDP_CTRL         ; 1D43h: the VDP's control port, for programs
  ds 1D47h-$,0FFh
  db VDP_DATA         ; 1D47h: its data port
+
+; GET_BKGRND's rectangle: each row read whole from 32 x row + column
+; when that is in the name table (0-2FFh), left out when not, as seen
+; (nothing cut at the sides); SAVED_COUNT: the width
+get_rect:
+ push bc
+ push de
+ push hl
+ call calc_offset
+ bit 7,d
+ jr nz,gr_1
+ ld a,d
+ cp 3
+ jr nc,gr_1
+ ld b,0
+ push bc
+ pop iy
+ ld a,2
+ call get_vram
+gr_1:
+ pop hl
+ pop de
+ pop bc
+ ld a,l
+ add a,c
+ ld l,a
+ jr nc,gr_2
+ inc h
+gr_2:
+ inc d
+ djnz get_rect
+ ld e,c
+ ld d,0
+ ld (SAVED_COUNT),de
+ ret
 
 ; ---- the jump table ----
  ds 1F61h-$,0FFh
