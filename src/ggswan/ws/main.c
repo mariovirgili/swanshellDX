@@ -3297,6 +3297,7 @@ static uint16_t load_rom(const char *path) {
             f_close(&fp);
             if (result != FR_OK || br != 0x2000)
                 fail("BIOS READ", result);
+            drc_cv_bios_own = 1;
         } else {
             _fmemcpy(buf, cv_bios_builtin, 0x2000);
         }
@@ -3788,7 +3789,7 @@ static uint16_t font_entry(char c);
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_NONE, MI_PAGE_VIDEO, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_STRETCH, MI_PROFILER, MI_SPRITES, MI_SAVE, MI_LOAD,
-       MI_VOLUME, MI_SOUND, MI_SCOPE, MI_DEFAULTS };
+       MI_VOLUME, MI_SOUND, MI_SCOPE, MI_DEFAULTS, MI_BIOS_HLE };
 // the settings saved per game (the ROM's .cfg) rather than for the
 // plugin (OPTIONS; below, cfg_*)
 static uint8_t cfg_game;
@@ -3825,6 +3826,9 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
     case MP_OPTIONS:
         it[n++] = MI_SCOPE;
         it[n++] = MI_DEFAULTS;
+#ifdef GGSWAN_COLECO
+        it[n++] = MI_BIOS_HLE;   // (diagnostics: for this session)
+#endif
         break;
     case MP_VIDEO:
         it[n++] = MI_FRAMESKIP;
@@ -3856,6 +3860,9 @@ static uint8_t menu_on(uint8_t item) {
     case MI_STRETCH: return sg_squeeze;
     case MI_PROFILER: return sg_diag;
     case MI_SPRITES: return sg_limit;
+#ifdef GGSWAN_COLECO
+    case MI_BIOS_HLE: return drc_cv_hle;
+#endif
 #elif defined(GGSWAN_SMS)
     case MI_STRETCH: return gg_squeeze;
     case MI_PROFILER: return !prio_wanted;
@@ -3903,6 +3910,9 @@ static void menu_change(uint8_t item, uint8_t back) {
 #if defined(GGSWAN_SG1000)
     case MI_STRETCH: sg_squeeze ^= 1; break;
     case MI_SPRITES: sg_limit ^= 1; sg_spr_dirty = 2; break;
+#ifdef GGSWAN_COLECO
+    case MI_BIOS_HLE: drc_rt_set_cv_hle(!drc_cv_hle); break;
+#endif
 #elif defined(GGSWAN_SMS)
     case MI_STRETCH: gg_squeeze ^= 1; break;
 #endif
@@ -3936,6 +3946,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_STRETCH: return "STRETCH";
     case MI_PROFILER: return "PROFILER";
     case MI_SPRITES: return "SPRITE LIMIT";
+    case MI_BIOS_HLE: return "BIOS NATIVE";
     case MI_SAVE: return "SAVE";
     case MI_LOAD: return "LOAD";
     }
@@ -3994,7 +4005,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
             menu_text(row, 22, l == 0 ? "OFF" : l == 2 ? "FPS" : "ON");
         } else if (it[i] == MI_SOUND) {
             menu_text(row, 22, snd_mute ? "OFF" : "ON");
-        } else if (it[i] >= MI_STRETCH && it[i] <= MI_SPRITES)
+        } else if ((it[i] >= MI_STRETCH && it[i] <= MI_SPRITES) || it[i] == MI_BIOS_HLE)
             menu_text(row, 22, menu_on(it[i]) ? "ON" : "OFF");
     }
 #ifdef GGSWAN_SMS

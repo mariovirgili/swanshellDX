@@ -161,8 +161,19 @@ enum {
 #ifdef GGSWAN_COLECO
     DRC_H_CV_BANK,     // MegaCart bank switch read at FFC0h-FFFFh
                        // (arg: Z80 address, val: byte read)
+    DRC_H_CV_HLE,      // a ColecoVision BIOS entry done natively (arg: its
+                       // Z80 address; the helper sets z80.pc, drc_rt.c)
 #endif
 };
+
+#ifdef GGSWAN_COLECO
+/// cvswan: the BIOS entries (public jump table) done natively (inline V30MZ
+/// x86 in drc.c or C helper in cv_hle.inc) instead of Z80 code: 0 for others
+static inline uint8_t cv_hle_entry(uint16_t pc) {
+    // TEST_SIGNAL, TIME_MGR, READ_REGISTER, RAND_GEN
+    return pc == 0x1FD0 || pc == 0x1FD3 || pc == 0x1FDC || pc == 0x1FFD;
+}
+#endif
 
 typedef struct {
     uint16_t z80_addr;     // IRAM address of the z80_t structure
@@ -196,6 +207,7 @@ typedef struct {
     uint8_t codemasters;   // smsswan: Codemasters mapper (banks at 0/4000/8000h)
 #ifdef GGSWAN_COLECO
     uint8_t cv_megacart;   // cvswan: MegaCart (> 32 KiB, banked at C000h-FFFFh)
+    uint8_t cv_hle;        // cvswan: the BIOS entries of cv_hle_entry() done natively
 #endif
     uint16_t ldi_off;      // routine for runs of LDI (drc_emit_ldi_stub),
                            // LDD's at ldi_off + DRC_LDD_DELTA (0: interpreted)

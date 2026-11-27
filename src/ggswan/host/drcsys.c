@@ -302,6 +302,7 @@ int sys_init(const char *path, int use_drc, int every_line) {
             return 0;
         }
         fclose(bf);
+        drc_cv_bios_own = 1;
     }
     size_t n = fread(psram + 0x4000, 1, 0x8000, f);
     fclose(f);

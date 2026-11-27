@@ -50,6 +50,13 @@ void drc_rt_set_no_links(uint8_t on);
 void drc_rt_options(uint8_t no_trace, uint8_t no_inline);
 /// set when slot 0 changes bank: links into it are no longer valid
 extern uint8_t drc_flush_request;
+#ifdef GGSWAN_COLECO
+/// cvswan: BIOS entries done natively (on by default; the plugin's menu),
+/// with the built-in BIOS only (drc_cv_bios_own: COLECO.ROM loaded)
+extern uint8_t drc_cv_bios_own;
+extern uint8_t drc_cv_hle;
+void drc_rt_set_cv_hle(uint8_t on);
+#endif
 /// Profiler: what the plugin is doing now (sampled by an interrupt)
 enum {
     PROF_OTHER = 0,   // main loop, frame timing

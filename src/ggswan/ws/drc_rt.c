@@ -1196,6 +1196,10 @@ void drc_rt_init(uint16_t bank) {
     env.vdp_pmask = 0xE0;
     env.vdp_pval = 0xA0;
     env.cv_megacart = gg.rom_banks > 2;
+#ifdef GGSWAN_HOST
+    if (getenv("CV_NO_HLE")) drc_cv_hle = 0;
+#endif
+    env.cv_hle = drc_cv_hle && !drc_cv_bios_own;
     drc_st.keys[0] = env.cv_megacart ? (uint8_t) (gg.cv_bank + 1) : 0;
     memset(IRAM(0x8400), 0xFF, 0x0400);
     {
@@ -1602,6 +1606,21 @@ static void drc_helper_op(void);
 #define SF_FLUSH 0
 #endif
 uint8_t drc_flush_request;
+#ifdef GGSWAN_COLECO
+// cvswan: BIOS entries done natively (drc.h cv_hle_entry, cv_hle.inc)
+#ifndef CV_HLE_DEFAULT
+#define CV_HLE_DEFAULT 1
+#endif
+uint8_t drc_cv_hle = CV_HLE_DEFAULT;
+// 1: the console's own BIOS (COLECO.ROM): its code, not the native
+// routines (they are checked against the built-in BIOS only)
+uint8_t drc_cv_bios_own;
+void drc_rt_set_cv_hle(uint8_t on) {
+    drc_cv_hle = on ? 1 : 0;
+    env.cv_hle = drc_cv_hle && !drc_cv_bios_own;
+    drc_flush_request = 1;   // (the blocks made the other way: gone)
+}
+#endif
 volatile uint8_t prof_phase;
 uint8_t drc_no_links;
 uint8_t drc_no_fast;
@@ -1611,6 +1630,9 @@ uint32_t drc_stat_quick;   // (dispatches by drc_fast_reentry from L0)
 uint16_t drc_stat_op[16];   // helper calls by DRC_H_* (diagnostics)
 uint16_t drc_stat_op_lines[16];   // ...and the WS lines they took
 static void drc_helper_body(void);
+#ifdef GGSWAN_COLECO
+#include "cv_hle.inc"
+#endif
 
 /*
  * A block IN A,(7Eh) / CP n / JR cc back to it (drc.c): a wait for a line.
@@ -1685,6 +1707,15 @@ static void drc_helper_body(void) {
         vwait(drc_st.arg);
         return;
     }
+#ifdef GGSWAN_COLECO
+    if (drc_st.op == DRC_H_CV_HLE) {
+        // a BIOS routine done natively: no I/O, no mapping change; the
+        // interrupt and the end of the cycles are for the block's exit
+        prof_phase = PROF_HELPER;
+        cv_hle(drc_st.arg);
+        return;
+    }
+#endif
     if (drc_st.op == DRC_H_PSG) {
         // the PSG queue full (main.c)
         prof_phase = PROF_HELPER;
@@ -2933,6 +2964,9 @@ int32_t drc_z80_run(int32_t cycles) {
         // (nor blocks in RAM that found their code changed: they ran
         // nothing, the interpreter goes on from there)
         if (drc_check && !ram_failed
+#ifdef GGSWAN_COLECO
+            && !(env.cv_hle && cv_hle_entry(pc))
+#endif
             && io_before == drc_stat_helper[1] + drc_stat_helper[2] + drc_stat_helper[3] + drc_stat_helper[4])
             check_end(pc, start - drc_st.cycles);
         z80.cycles -= start - drc_st.cycles;

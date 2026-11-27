@@ -383,6 +383,18 @@ on one area, effects) give the same PSG writes, frame by frame, and the
 same data areas as the original; Zaxxon's 4,192 PSG writes in 900 frames
 are the same.
 
+Some BIOS routines are done natively instead of as Z80 code (patch 301;
+OPTIONS > BIOS NATIVE turns it off for the session), with the built-in
+BIOS only (with COLECO.ROM its own code runs): the recompiler gives their
+public entries (the jump table at 1F61h-1FFFh) a block of V30MZ code of
+their own, written in drc.c, that does the same work on the RAM with the
+same registers, flags, cycles and R as the interpreter running the
+built-in BIOS's code: TEST_SIGNAL, TIME_MGR, READ_REGISTER and RAND_GEN
+(Donkey Kong in play: 106,462 -> 99,349 V30MZ cycles a frame, -7%). A
+first version calling C code through the recompiler's helper was slower
+(115,330): the helper's way in and out costs more than the timers' Z80
+code.
+
 The machine is the SG-1000's video chip (TMS9918A, as sgswan's: the
 256x192 picture, a 224x144 view of it that the Y buttons move, the whole
 picture squeezed in the menu's VIDEO > STRETCH), the SN76489 sound, the
