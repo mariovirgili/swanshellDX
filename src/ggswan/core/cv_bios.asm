@@ -243,7 +243,7 @@ write_register:
  ld a,b
  or a
  jr z,wr_0
- dec a
+ cp 1                ; (A: the register for 2-7, as the original)
  ret nz
  ld a,c
  ld (VDP_MODE_WORD+1),a
@@ -320,8 +320,10 @@ vram_write_at:
 ; INIT_TABLE: table A (0 sprite names, 1 sprite patterns, 2 names,
 ; 3 patterns, 4 colors) at the VRAM address HL: kept in VRAM_ADDR_TABLE
 ; and written to its VDP register (in Graphics II the patterns and the
-; colors are 0000h or 2000h)
+; colors are 0000h or 2000h). DE is kept: Congo Bongo reads its table of
+; addresses with DE across the calls
 init_table:
+ push de
  push hl
  ld c,a
  add a,a
@@ -354,15 +356,17 @@ it_1:
  ld a,d
  or e
  ld c,7Fh
- jr z,it_w
+ jr z,it_g2w
  ld c,0FFh
- jr it_w
+ jr it_g2w
 it_g2pat:
  ld a,d
  or e
  ld c,3
- jr z,it_w
+ jr z,it_g2w
  ld c,7
+it_g2w:
+ ex de,hl            ; (HL: the address, as the original leaves it)
  jr it_w
 it_shift:
  ld a,(hl)           ; the shift
@@ -374,7 +378,9 @@ it_2:
  jr nz,it_2
  ld c,l
 it_w:
- jp write_register
+ call write_register
+ pop de              ; (DE kept, as the original)
+ ret
 it_regs:
  db 5,7, 6,11, 2,10, 4,11, 3,6
 ; MODE_1: Graphics I with the tables where the logo screen has them
