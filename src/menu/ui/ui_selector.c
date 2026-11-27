@@ -184,7 +184,7 @@ uint16_t ui_selector(ui_selector_config_t *config) {
         if (prev_offset != config->offset) {
             status_ticks = 0;
             idle_ticks = 0;
-            if ((settings.file_flags & SETTING_THEME_SCROLL_LONG_NAMES) && scroll_ticks > SCROLL_TICKS_MIN)
+            if ((settings.accent_color_high & SETTING_THEME_SCROLL_LONG_NAMES) && scroll_ticks > SCROLL_TICKS_MIN)
                 prev_row_dirty = true; // its name was scrolled: redraw from the start
             scroll_ticks = 0;
 
@@ -252,7 +252,7 @@ uint16_t ui_selector(ui_selector_config_t *config) {
             }
         }
 
-        if (settings.file_flags & SETTING_THEME_SCROLL_LONG_NAMES) {
+        if (settings.accent_color_high & SETTING_THEME_SCROLL_LONG_NAMES) {
             scroll_ticks++;
             if (scroll_ticks > SCROLL_TICKS_MIN && !(scroll_ticks & SCROLL_TICKS_PACE_MASK)) {
                 ui_selector_set_active_font(config);

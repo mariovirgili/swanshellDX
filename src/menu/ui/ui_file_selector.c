@@ -1173,7 +1173,7 @@ static void ui_file_selector_draw_title_scrolled(uint16_t px) {
 // so, draws its first frame (call after the normal title was drawn).
 static void ui_file_selector_title_scroll_setup(const char *path, int16_t title_max) {
     title_scroll_active = false;
-    if (!sector_buffer_is_active() || !(settings.file_flags & SETTING_THEME_SCROLL_LONG_NAMES) || title_max < 16)
+    if (!sector_buffer_is_active() || !(settings.accent_color_high & SETTING_THEME_SCROLL_LONG_NAMES) || title_max < 16)
         return;
     const char *last = path;
     for (const char *p = path; *p; p++)
@@ -1461,7 +1461,7 @@ rescan_directory:
         path_depth_pos = (path[0] != 0 && path[1] != 0) ? 1 : 0;
 
         int16_t title_max = ui_file_selector_title_left_max();
-        bool title_scroll = sector_buffer_is_active() && (settings.file_flags & SETTING_THEME_SCROLL_LONG_NAMES);
+        bool title_scroll = sector_buffer_is_active() && (settings.accent_color_high & SETTING_THEME_SCROLL_LONG_NAMES);
         if (title_scroll) {
             // (copied before the path below gets its "..." written into it)
             ui_file_selector_title_scroll_setup(path, title_max);

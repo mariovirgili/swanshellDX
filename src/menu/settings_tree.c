@@ -64,6 +64,7 @@ DEFINE_STRING_LOCAL(s_language, "Language");
 DEFINE_STRING_LOCAL(s_theme_accent_color_key, "ThemeAccentColor");
 DEFINE_STRING_LOCAL(s_theme_dark_mode_key, "ThemeDarkMode");
 DEFINE_STRING_LOCAL(s_text_reader_font_key, "TextReaderFont");
+DEFINE_STRING_LOCAL(s_scroll_long_names_key, "ThemeScrollLongNames");
 DEFINE_STRING_LOCAL(s_theme_menu_music_key, "ThemeMenuMusic");
 DEFINE_STRING_LOCAL(s_theme_menu_music_volume_key, "ThemeMenuMusicVol");
 DEFINE_STRING_LOCAL(s_percent_tpl, "%d%%");
@@ -207,7 +208,7 @@ static const setting_t __far setting_file_show_ext = {
 };
 
 static const setting_t __far setting_scroll_long_names = {
-    s_text_reader_font_key,
+    s_scroll_long_names_key,
     LK_SETTINGS_SCROLL_LONG_NAMES_KEY,
     LK_SETTINGS_SCROLL_LONG_NAMES_HELP,
     SETTING_TYPE_FLAG,
