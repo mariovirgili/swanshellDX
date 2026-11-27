@@ -364,7 +364,7 @@ and year from its header. What it has so far:
 | GAME_OPT (the screen of the eight options), the Pascal (P) entries | done |
 | PUT_FRAME, GET_BKGRND, CALC_OFFSET, PX_TO_PTRN_POS, the nibble helpers | done |
 | The sound engine: SOUND_INIT, PLAY_IT, PLAY_SONGS, SOUND_MAN, the sweeps, the songs' effect routines (patch 295) | done |
-| The objects: ACTIVATE, PUTOBJ (semi-mobile, sprite and complex objects), INIT_WRITER and WRITER (the write queue), REFLECT_VERTICAL, REFLECT_HORIZONTAL, ROTATE_90, ENLARGE (patch 296) | done; not the mobile objects (no game seen uses them) |
+| The objects: ACTIVATE, PUTOBJ (semi-mobile, mobile, sprite and complex objects), INIT_WRITER and WRITER (the write queue), REFLECT_VERTICAL, REFLECT_HORIZONTAL, ROTATE_90, ENLARGE (patch 296; mobile objects patch 298, as the programmer's guide describes them: the original's own PUTOBJ for them has a known bug, and no game seen uses them) | done |
 
 How it is checked: 253 test programs call each function with the same
 inputs on the original BIOS and on this one, on the PC (the interpreter);

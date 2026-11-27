@@ -8,7 +8,8 @@
 ; and 1D47h) and the RAM the functions keep (7020h-702Ah, 73B9h-73FFh)
 ; are where the documentation puts them.
 ;
-; What is not here: the mobile objects (type 1: no game seen uses them).
+; The mobile objects follow the programmer's guide (the original's
+; PUTOBJ for them has a known bug; no game seen uses them).
 ; In place of the logo screen: a title screen of its own, CUSTOM BIOS.
 ;
 ; host/mkcvbios.py assembles this (z80asm) into core/cv_bios.h.
@@ -781,6 +782,148 @@ ws_1:
  djnz ws_1
  ret
 
+; ACTIVATE, a mobile object (HL = the status, frame 0 done, IY = the
+; graphics): NEW_GEN into the status, nothing kept yet; no generators
+; are loaded
+act_mob:
+ ld de,5
+ add hl,de
+ ld a,(iy+2)
+ ld (hl),a
+ inc hl
+ ld a,(iy+3)
+ ld (hl),a
+ ld l,(ix+4)
+ ld h,(ix+5)
+ bit 7,h
+ ret nz
+ ld a,h
+ cp 40h
+ jr nc,am_1
+ ex de,hl
+ call vram_write_at
+ ld a,80h
+ out (VDP_DATA),a
+ ret
+am_1:
+ ld (hl),80h
+ ret
+
+pm_put3:             ; PUT_FRAME 3x3 (IX, IY kept)
+ push ix
+ push iy
+ ld bc,0303h
+ call put_frame
+ pop iy
+ pop ix
+ ret
+pm_cell:             ; cell A (0-8) -> A = its kept name, B = its row
+ ld b,0
+ cp 3
+ jr c,pc_1
+ inc b
+ sub 3
+ cp 3
+ jr c,pc_1
+ inc b
+ sub 3
+pc_1:
+ add a,b
+ add a,b
+ add a,b
+ add a,2
+ ld l,(iy+PM_KEPT)
+ ld h,(iy+PM_KEPT+1)
+ add a,l
+ ld l,a
+ jr nc,pc_2
+ inc h
+pc_2:
+ ld a,(hl)
+ ret
+pm_gaddr:            ; DE = generator A of table C (3 or 4), in Graphics
+ push hl             ; II in the third of block row B
+ ld l,a
+ ld h,0
+ add hl,hl
+ add hl,hl
+ add hl,hl
+ ld a,(iy+PM_M2)
+ or a
+ jr z,pg_1
+ ld a,(iy+PM_ROW)
+ add a,b
+ cp 24
+ jr nc,pg_1
+ rrca
+ rrca
+ rrca
+ and 3
+ add a,a
+ add a,a
+ add a,a
+ add a,h
+ ld h,a
+pg_1:
+ ld a,c
+ add a,a
+ add a,VRAM_ADDR_TABLE&0FFh
+ push hl
+ ld l,a
+ ld h,VRAM_ADDR_TABLE/256
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ pop hl
+ add hl,de
+ ex de,hl
+ pop hl
+ ret
+pm_or:               ; the object's dots C into byte A of the cells
+ inc c
+ dec c
+ ret z
+ push hl
+ push de
+ ld e,a
+ call wb_at
+ bit 0,(iy+PM_MODE)
+ jr z,pmo_1
+ ld (hl),c
+ jr pmo_2
+pmo_1:
+ ld a,(hl)
+ or c
+ ld (hl),a
+pmo_2:
+ ld a,(iy+PM_M2)
+ or a
+ jr z,pmo_4
+ ld a,e
+ add a,72
+ call wb_at
+ ld a,(iy+PM_COLOR)
+ bit 1,(iy+PM_MODE)
+ jr nz,pmo_3
+ ld d,a
+ ld a,(hl)
+ and 0Fh
+ or d
+pmo_3:
+ ld (hl),a
+pmo_4:
+ pop de
+ pop hl
+ ret
+wb_at:               ; HL = WORK_BUFFER + A
+ ld hl,(WORK_BUFFER)
+ add a,l
+ ld l,a
+ ret nc
+ inc h
+ ret
+
+
 ; ---- the objects' name-table helpers (fixed addresses) ----
  ds 7E8h-$,0FFh
 ; PX_TO_PTRN_POS (07E8h): E = the signed pixels DE / 8, kept to -128..127
@@ -1455,8 +1598,14 @@ fs_3:
 ;     each); dw the frames (each: color, the generator after the first)
 ;   complex (bits 7-4: how many parts): for each frame dw the parts'
 ;     frames (a byte each), dw their offsets (X, Y: added, unsigned)
-; A mobile object (type 1) is not here: ACTIVATE only clears its frame,
-; PUTOBJ leaves it.
+; A mobile object (type 1, from the programmer's guide): the object has
+; a fourth field, db FIRST_GEN_NAME (18 generators from there: two sets
+; of 9); the graphics: type, db how many generators, dw NEW_GEN (where
+; more are made), dw the generators, dw each frame (the generators of
+; the four quarters: top left, bottom left, top right, bottom right,
+; then the color in bits 7-4); the status: frame (bit 7: the set in
+; use), X, Y, dw the next free NEW_GEN; the kept background: column,
+; row, the 9 names (RAM, VRAM, or none at 8000h and up).
 
 ; ACTIVATE: HL = the object: its frame 0 (and the frames of a complex
 ; one's parts), its background none yet; with carry its patterns (and
@@ -1485,7 +1634,7 @@ act_obj:             ; IX = the object, B = 0 or FFh (the graphics too)
  cp 4
  jr z,act_cx
  cp 1
- ret z
+ jp z,act_mob
  jr c,act_semi
  ld a,(iy+4)         ; a sprite
  call act_next
@@ -1758,7 +1907,7 @@ put_obj:             ; IX = the object, B = the parameter (IX, IY changed)
  cp 4
  jp z,put_cx
  cp 2
- ret c
+ jp c,put_mob
 ; a sprite: its entry (Y, X, name, color) in WORK_BUFFER, then to the
 ; sprite names (to LOCAL_SPR_TABLE with MUX_SPRITES). Seen from 31 (8x8:
 ; 7) pixels off the top or the left to 255; further left the early clock
@@ -2852,45 +3001,414 @@ ps_atn:
  ds ASC_TABLE-$,0FFh
 asc_table:
  ds 60h*8,0
+; PUTOBJ, a mobile object (IX = the object, B = the mode): what was kept
+; goes back, the 3x3 names under the object at X / 8, Y / 8 are kept,
+; 9 new generators are made from their patterns with the object's
+; frame put in at X mod 8, Y mod 8 (mode bit 0: 0 the object's dots
+; added, 1 the bytes they touch cleared first; bit 1: 1 the background
+; color of those bytes transparent), written to the set of 9 not in use
+; (bit 7 of the frame turned over), and their names put on the screen.
+; Graphics I: one color byte for each group of 8 of them. WORK_BUFFER:
+; 173 bytes (patterns, colors, the kept names)
+PM_MODE: equ 0       ; (the variables, from IY)
+PM_XO:   equ 1
+PM_YO:   equ 2
+PM_COL:  equ 3
+PM_ROW:  equ 4
+PM_SET:  equ 5
+PM_FR:   equ 6
+PM_GFX:  equ 8
+PM_COLOR: equ 10
+PM_M2:   equ 11
+PM_KEPT: equ 12
+PM_BKC:  equ 14
+PM_K:    equ 15
+PM_Y:    equ 16
+PM_N:    equ 17
+PM_QX:   equ 18
+put_mob:
+ ld hl,-20
+ add hl,sp
+ ld sp,hl
+ push hl
+ pop iy
+ ld (iy+PM_MODE),b
+ ld l,(ix+0)
+ ld h,(ix+1)
+ ld (iy+PM_GFX),l
+ ld (iy+PM_GFX+1),h
+ ld e,(ix+2)
+ ld d,(ix+3)         ; DE = the status
+ ld a,(de)
+ ld c,a
+ xor 80h
+ ld (de),a
+ ld a,(ix+6)
+ bit 7,c
+ jr z,pm_1
+ add a,9
+pm_1:
+ ld (iy+PM_SET),a
+ ld a,c
+ and 7Fh
+ add a,a
+ add a,6
+ ld c,a
+ ld b,0
+ add hl,bc
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ ld (iy+PM_FR),l
+ ld (iy+PM_FR+1),h
+ inc hl
+ inc hl
+ inc hl
+ inc hl
+ ld a,(hl)
+ and 0F0h
+ ld (iy+PM_COLOR),a
+ ex de,hl
+ inc hl
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ inc hl
+ ld a,e
+ and 7
+ ld (iy+PM_XO),a
+ call px_to_ptrn_pos
+ ld (iy+PM_COL),e
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ ld a,e
+ and 7
+ ld (iy+PM_YO),a
+ call px_to_ptrn_pos
+ ld (iy+PM_ROW),e
+ ld a,(VDP_MODE_WORD)
+ and 2
+ ld (iy+PM_M2),a
+ ld l,(ix+4)         ; what is kept: in RAM, in VRAM (a copy in
+ ld h,(ix+5)         ; WORK_BUFFER), or nowhere (a scratch copy)
+ ld a,h
+ cp 40h
+ jr c,pm_v
+ cp 80h
+ jr c,pm_p
+ ld a,162
+ call wb_at
+ ld (hl),80h
+ jr pm_p
+pm_v:
+ ex de,hl
+ ld a,162
+ call wb_at
+ push hl
+ ld bc,11
+ call read_vram
+ pop hl
+pm_p:
+ ld (iy+PM_KEPT),l
+ ld (iy+PM_KEPT+1),h
+ ld a,(hl)
+ cp 80h
+ jr z,pm_2
+ ld e,a
+ inc hl
+ ld d,(hl)
+ inc hl
+ call pm_put3
+pm_2:
+ ld l,(iy+PM_KEPT)
+ ld h,(iy+PM_KEPT+1)
+ ld e,(iy+PM_COL)
+ ld d,(iy+PM_ROW)
+ ld (hl),e
+ inc hl
+ ld (hl),d
+ inc hl
+ push ix
+ push iy
+ ld bc,0303h
+ call get_bkgrnd
+ pop iy
+ pop ix
+ ld l,(ix+4)
+ ld h,(ix+5)
+ ld a,h
+ cp 40h
+ jr nc,pm_3
+ ex de,hl
+ ld l,(iy+PM_KEPT)
+ ld h,(iy+PM_KEPT+1)
+ ld bc,11
+ call write_vram
+pm_3:
+ xor a               ; the 9 background patterns (and colors)
+ ld (iy+PM_K),a
+pm_4:
+ ld a,(iy+PM_K)
+ call pm_cell        ; A = the name, B = the row in the block
+ ld (iy+PM_N),a
+ ld c,3
+ call pm_gaddr
+ push bc
+ ld a,(iy+PM_K)
+ add a,a
+ add a,a
+ add a,a
+ call wb_at
+ ld bc,8
+ call read_vram
+ pop bc
+ ld a,(iy+PM_M2)
+ or a
+ jr z,pm_5
+ ld a,(iy+PM_N)
+ ld c,4
+ call pm_gaddr
+ ld a,(iy+PM_K)
+ add a,a
+ add a,a
+ add a,a
+ add a,72
+ call wb_at
+ ld bc,8
+ call read_vram
+pm_5:
+ inc (iy+PM_K)
+ ld a,(iy+PM_K)
+ cp 9
+ jr nz,pm_4
+ ld a,(iy+PM_M2)     ; Graphics I: the middle name's color
+ or a
+ jr nz,pm_6
+ ld a,4
+ call pm_cell
+ rrca
+ rrca
+ rrca
+ and 1Fh
+ ld e,a
+ ld d,0
+ ld hl,(VRAM_ADDR_TABLE+8)
+ add hl,de
+ ex de,hl
+ ld a,72
+ call wb_at
+ push hl
+ ld bc,1
+ call read_vram
+ pop hl
+ ld a,(hl)
+ and 0Fh
+ ld (iy+PM_BKC),a
+pm_6:
+ xor a               ; the object, a quarter at a time
+ ld (iy+PM_K),a
+pm_7:
+ ld l,(iy+PM_FR)
+ ld h,(iy+PM_FR+1)
+ ld e,(iy+PM_K)
+ ld d,0
+ add hl,de
+ ld a,(hl)           ; its generator
+ ld l,(iy+PM_GFX)
+ ld h,(iy+PM_GFX+1)
+ inc hl
+ cp (hl)
+ jr c,pm_8
+ sub (hl)
+ inc hl              ; (made ones: from NEW_GEN)
+ jr pm_9
+pm_8:
+ inc hl
+ inc hl
+ inc hl
+pm_9:
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ ld l,a
+ ld h,0
+ add hl,hl
+ add hl,hl
+ add hl,hl
+ add hl,de           ; HL = its 8 bytes
+ ld a,(iy+PM_K)
+ ld c,a
+ srl a
+ ld (iy+PM_QX),a     ; (0, 0, 1, 1: the left column of cells)
+ ld a,c
+ and 1
+ rrca
+ rrca
+ rrca
+ rrca
+ rrca                ; (0 or 8 lines down)
+ add a,(iy+PM_YO)
+ ld (iy+PM_Y),a
+ ld (iy+PM_N),8
+pm_10:
+ ld d,(hl)
+ push hl
+ ld a,(iy+PM_Y)
+ ld e,a
+ srl a
+ srl a
+ srl a
+ ld c,a
+ add a,a
+ add a,c
+ add a,(iy+PM_QX)
+ add a,a
+ add a,a
+ add a,a
+ ld c,a
+ ld a,e
+ and 7
+ add a,c
+ ld e,a              ; E = the byte in the cells
+ ld b,(iy+PM_XO)
+ ld a,d
+ inc b
+ jr pm_12
+pm_11:
+ srl a
+pm_12:
+ djnz pm_11
+ ld c,a
+ ld a,e
+ call pm_or
+ ld a,(iy+PM_XO)
+ or a
+ jr z,pm_14
+ ld b,a
+ ld h,d
+ ld l,0
+pm_13:
+ srl h
+ rr l
+ djnz pm_13
+ ld c,l
+ ld a,e
+ add a,8
+ call pm_or
+pm_14:
+ pop hl
+ inc hl
+ inc (iy+PM_Y)
+ dec (iy+PM_N)
+ jp nz,pm_10
+ inc (iy+PM_K)
+ ld a,(iy+PM_K)
+ cp 4
+ jp nz,pm_7
+ ld a,(iy+PM_M2)     ; the new generators to the set not in use
+ or a
+ jr nz,pm_16
+ ld a,(iy+PM_SET)
+ ld b,0
+ ld c,3
+ call pm_gaddr
+ ld a,0
+ call wb_at
+ ld bc,72
+ call write_vram
+ ld a,(iy+PM_MODE)   ; Graphics I: their groups' colors
+ and 2
+ ld a,(iy+PM_BKC)
+ jr z,pm_15
+ xor a
+pm_15:
+ or (iy+PM_COLOR)
+ ld c,a
+ ld a,(iy+PM_SET)
+ rrca
+ rrca
+ rrca
+ and 1Fh
+ ld e,a
+ ld a,(iy+PM_SET)
+ add a,8
+ rrca
+ rrca
+ rrca
+ and 1Fh
+ sub e
+ inc a
+ ld b,a
+ ld d,0
+ ld hl,(VRAM_ADDR_TABLE+8)
+ add hl,de
+ ex de,hl
+ call vram_write_at
+ ld a,c
+pm_15a:
+ out (VDP_DATA),a
+ djnz pm_15a
+ jr pm_18
+pm_16:               ; Graphics II: each in the third of its row
+ xor a
+ ld (iy+PM_K),a
+pm_17:
+ ld a,(iy+PM_K)
+ call pm_cell        ; (B: the row)
+ ld a,(iy+PM_SET)
+ add a,(iy+PM_K)
+ ld (iy+PM_N),a
+ ld c,3
+ call pm_gaddr
+ push bc
+ ld a,(iy+PM_K)
+ add a,a
+ add a,a
+ add a,a
+ call wb_at
+ ld bc,8
+ call write_vram
+ pop bc
+ ld a,(iy+PM_N)
+ ld c,4
+ call pm_gaddr
+ ld a,(iy+PM_K)
+ add a,a
+ add a,a
+ add a,a
+ add a,72
+ call wb_at
+ ld bc,8
+ call write_vram
+ inc (iy+PM_K)
+ ld a,(iy+PM_K)
+ cp 9
+ jr nz,pm_17
+pm_18:
+ ld a,153            ; their names on the screen
+ call wb_at
+ ld a,(iy+PM_SET)
+ ld b,9
+pm_19:
+ ld (hl),a
+ inc hl
+ inc a
+ djnz pm_19
+ ld a,153
+ call wb_at
+ ld e,(iy+PM_COL)
+ ld d,(iy+PM_ROW)
+ call pm_put3
+ ld hl,20
+ add hl,sp
+ ld sp,hl
+ ret
  ds 1D43h-$,0FFh
  db VDP_CTRL         ; 1D43h: the VDP's control port, for programs
  ds 1D47h-$,0FFh
  db VDP_DATA         ; 1D47h: its data port
-
-; GET_BKGRND's rectangle: each row read whole from 32 x row + column
-; when that is in the name table (0-2FFh), left out when not, as seen
-; (nothing cut at the sides); SAVED_COUNT: the width
-get_rect:
- push bc
- push de
- push hl
- call calc_offset
- bit 7,d
- jr nz,gr_1
- ld a,d
- cp 3
- jr nc,gr_1
- ld b,0
- push bc
- pop iy
- ld a,2
- call get_vram
-gr_1:
- pop hl
- pop de
- pop bc
- ld a,l
- add a,c
- ld l,a
- jr nc,gr_2
- inc h
-gr_2:
- inc d
- djnz get_rect
- ld e,c
- ld d,0
- ld (SAVED_COUNT),de
- ret
 
 ; the title screen of a cartridge whose header starts AAh 55h, three
 ; seconds: "CUSTOM BIOS" where the original has its logo, then the
@@ -2969,6 +3487,42 @@ ts_name:
  db "CUSTOM BIOS"
 ts_copy:
  db 1Dh," "
+
+
+; GET_BKGRND's rectangle: each row read whole from 32 x row + column
+; when that is in the name table (0-2FFh), left out when not, as seen
+; (nothing cut at the sides); SAVED_COUNT: the width
+get_rect:
+ push bc
+ push de
+ push hl
+ call calc_offset
+ bit 7,d
+ jr nz,gr_1
+ ld a,d
+ cp 3
+ jr nc,gr_1
+ ld b,0
+ push bc
+ pop iy
+ ld a,2
+ call get_vram
+gr_1:
+ pop hl
+ pop de
+ pop bc
+ ld a,l
+ add a,c
+ ld l,a
+ jr nc,gr_2
+ inc h
+gr_2:
+ inc d
+ djnz get_rect
+ ld e,c
+ ld d,0
+ ld (SAVED_COUNT),de
+ ret
 
 ; ---- the jump table ----
  ds 1F61h-$,0FFh
