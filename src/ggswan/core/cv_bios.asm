@@ -8,10 +8,9 @@
 ; and 1D47h) and the RAM the functions keep (7020h-702Ah, 73B9h-73FFh)
 ; are where the documentation puts them.
 ;
-; What is not here yet: the sound engine (PLAY_SONGS, SOUND_MAN, PLAY_IT
-; and the effect helpers: SOUND_INIT only silences), the objects
-; (ACTIVATE, PUTOBJ, the write queue and the four graphics transforms:
-; they return at once), the logo screen (a cartridge starts at once).
+; What is not here yet: the objects (ACTIVATE, PUTOBJ, the write queue
+; and the four graphics transforms: they return at once), the logo
+; screen (a cartridge starts at once).
 ;
 ; host/mkcvbios.py assembles this (z80asm) into core/cv_bios.h.
 ; SPDX-License-Identifier: GPL-3.0-or-later
@@ -137,9 +136,9 @@ go_cart:
 
 ; ---- utilities the sound code uses (fixed addresses) ----
  ds 0FCh-$,0FFh
- ret                 ; 00FCh FREQ_SWEEP (not here yet)
+ jp freq_sweep       ; 00FCh FREQ_SWEEP
  ds 12Fh-$,0FFh
- ret                 ; 012Fh ATN_SWEEP (not here yet)
+ jp atn_sweep        ; 012Fh ATN_SWEEP
  ds 190h-$,0FFh
 ; DECLSN (0190h): the low 4 bits of (HL) minus 1, the high 4 kept.
 ; Z: they are 0 now; C: they were 0 (they are 15 now).
@@ -193,7 +192,7 @@ a8_1:
  pop de
  ret
 ds 1D5h-$,0FFh
- ret                 ; 01D5h LEAVE_EFFECT (not here yet)
+ jp leave_effect     ; 01D5h LEAVE_EFFECT
 dn_store:            ; A = new low nibble (C: borrow), B = old byte
  push af
  and 0Fh
@@ -221,9 +220,9 @@ dm_store:
 dummy_area:          ; 024Ch: where the channels point when no song plays
  db 0FFh
  ds 2D6h-$,0FFh
- ret                 ; 02D6h PROCESS_DATA_AREA (not here yet)
+ jp next_note        ; 02D6h PROCESS_DATA_AREA
  ds 2EEh-$,0FFh
- ret                 ; 02EEh EFXOVER (not here yet)
+ ret                 ; 02EEh EFXOVER
 
 ; ---- the VDP ----
 ; WRITE_REGISTER: register B = C (0 and 1: VDP_MODE_WORD too)
@@ -738,11 +737,7 @@ si_1:
  ld a,0FFh
  ld (SAVE_CTRL),a
  jr turn_off_sound
-play_songs:
-sound_man:
-play_it:
-leave_effect:
- ret
+
 
 ; INIT_SPR_ORDER: the list at SPRITE_ORDER = 0, 1, ... A-1
 init_spr_order:
@@ -1514,6 +1509,432 @@ fr_end:              ; (SAVED_COUNT: the width, as when nothing was left out)
  ld e,c
  ld d,0
  ld (SAVED_COUNT),de
+ ret
+
+; ---- the sound engine ----
+; A song: notes for one channel (bits 7-6 of each first byte: 00 noise,
+; 01-11 tone 1-3), each song with its 10-byte data area in RAM:
+;   0  channel (7-6) and song number (5-0); FFh free, 3Eh an effect
+;   1-2 the next note; 3-4 the frequency (10 bits) under the attenuation
+;   (bits 7-4 of byte 4; the noise's control in bits 3-0); 5 the length
+;   (a frequency sweep: its steps); 6 frequency sweep: reload (7-4) and
+;   counter (3-0); 7 its step (signed); 8 attenuation sweep: step (7-4)
+;   and steps left (3-0); 9 its reload and counter
+; Notes: 1zzzzz rest (z frames); 0001r000 end (r: again from the start);
+; type 0 (4 bytes: frequency, attenuation, length), 1 (6: frequency
+; sweep: + steps, counters, step), 2 (6: attenuation sweep: + length,
+; step and steps, counters; on the noise 5 bytes, no frequency), 3 (8:
+; both), 4 (3: a routine of the game's).
+; The counters and steps count down before use: 0 is 16 (the length:
+; 256).
+
+; IX = an area: its next note (and on)
+next_note:
+ ld l,(ix+1)
+ ld h,(ix+2)
+; IX = an area, HL = a note: the note into the area
+load_note:
+ ld a,(hl)
+ ld b,a              ; B = the note's first byte
+ and 30h
+ cp 10h
+ jp z,ln_end
+ ld a,b              ; (the channel: the note's)
+ and 0C0h
+ ld c,a
+ ld a,(ix+0)
+ and 3Fh
+ or c
+ ld (ix+0),a
+ ld a,b
+ bit 5,a
+ jp nz,ln_rest
+ inc hl
+ and 0Fh
+ jr z,ln_t0
+ dec a
+ jr z,ln_t1
+ dec a
+ jr z,ln_t2
+ dec a
+ jr z,ln_t3
+ dec a
+ jp z,ln_fx
+ln_t0:               ; (and 5-15)
+ call ln_fal
+ xor a
+ ld (ix+7),a
+ ld (ix+8),a
+ jr ln_done
+ln_t1:
+ call ln_fal
+ ld a,(hl)
+ ld (ix+6),a
+ inc hl
+ ld a,(hl)
+ ld (ix+7),a
+ inc hl
+ ld (ix+8),0
+ jr ln_done
+ln_t2:
+ ld a,c
+ or a
+ jr nz,ln_t2t
+ ld (ix+3),b         ; (the noise: no frequency; its first byte there)
+ ld a,(hl)
+ ld (ix+4),a
+ inc hl
+ ld a,(hl)
+ ld (ix+5),a
+ inc hl
+ jr ln_t2a
+ln_t2t:
+ call ln_fal
+ln_t2a:
+ ld a,(hl)
+ ld (ix+8),a
+ inc hl
+ ld a,(hl)
+ ld (ix+9),a
+ inc hl
+ ld (ix+7),0
+ jr ln_done
+ln_t3:
+ call ln_fal
+ ld b,4
+ push ix
+ pop de
+ inc de
+ inc de
+ inc de
+ inc de
+ inc de
+ inc de
+ln_t3a:
+ ld a,(hl)
+ ld (de),a
+ inc hl
+ inc de
+ djnz ln_t3a
+ jr ln_done
+ln_rest:
+ and 1Fh
+ ld (ix+5),a
+ ld (ix+4),0F0h
+ xor a
+ ld (ix+7),a
+ ld (ix+8),a
+ inc hl
+ln_done:
+ ld (ix+1),l
+ ld (ix+2),h
+ ret
+ln_end:
+ bit 3,b
+ jr nz,ln_again
+ ld (ix+0),0FFh
+ ret
+ln_again:            ; the song's first note again
+ ld a,(ix+0)
+ and 3Fh
+ call song_entry
+ jp load_note
+; an effect: a routine of the game's. Its first 7 bytes are called once
+; (A = the song's number, B = the note's first byte, C = 4, HL = the note
+; after it, IX = the area: it keeps A and HL), then the routine + 7 at
+; once and on each frame (IX = the area), the area playing what it puts
+; there. It goes on until the area is given to another song (or the
+; routine calls LEAVE_EFFECT).
+ln_fx:
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ inc hl
+ ld (ix+1),e
+ ld (ix+2),d
+ ld a,(ix+0)
+ ld (ix+0),0FFh      ; (while it starts)
+ push af
+ and 3Fh
+ ld c,4
+ push ix
+ call call_de
+ pop ix
+ push ix
+ call fx_frame
+ pop ix
+ pop af
+ or 3Fh
+ dec a               ; (the channel, 3Eh)
+ ld (ix+0),a
+ ret
+; the effect's routine + 7, IX = the area
+fx_frame:
+ ld l,(ix+1)
+ ld h,(ix+2)
+ ld de,7
+ add hl,de
+ jp (hl)
+call_de:
+ push de
+ ret
+; frequency, attenuation, length: 3 bytes from HL to the area
+ln_fal:
+ ld a,(hl)
+ ld (ix+3),a
+ inc hl
+ ld a,(hl)
+ ld (ix+4),a
+ inc hl
+ ld a,(hl)
+ ld (ix+5),a
+ inc hl
+ ret
+; A = a song number: HL = its first note, IX = its area
+song_entry:
+ dec a
+ add a,a
+ add a,a
+ ld e,a
+ ld d,0
+ ld hl,(SND_LIST)
+ add hl,de
+ ld e,(hl)
+ inc hl
+ ld d,(hl)
+ inc hl
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ push hl
+ pop ix
+ ex de,hl
+ ret
+
+; FREQ_SWEEP: IX = an area: the length, or one turn of its frequency
+; sweep. Z: the note is over.
+freq_sweep:
+ ld a,(ix+7)
+ or a
+ jr nz,fq_1
+fq_len:              ; (the last frame: the length stays 1)
+ ld a,(ix+5)
+ dec a
+ ret z
+ ld (ix+5),a
+ ret
+fq_1:
+ push ix
+ pop hl
+ ld de,6
+ add hl,de
+ call declsn
+ ret nz
+ call msntolsn
+ call fq_len
+ ret z
+ ld a,(ix+7)
+ dec hl
+ dec hl
+ dec hl              ; (the frequency)
+ call add816
+ res 2,(ix+4)
+ or 1                ; (NZ)
+ ret
+; ATN_SWEEP: IX = an area: one turn of its attenuation sweep
+atn_sweep:
+ ld a,(ix+8)
+ or a
+ ret z
+ push ix
+ pop hl
+ ld de,9
+ add hl,de
+ call declsn
+ ret nz
+ call msntolsn
+ dec hl
+ call declsn
+ jr nz,as_1
+ ld (hl),0
+ ret
+as_1:
+ ld a,(hl)
+ and 0F0h
+ add a,(ix+4)
+ ld (ix+4),a
+ ret
+; LEAVE_EFFECT: IX = the area, B = the song number, HL = the next note:
+; the song goes on from there (as documented; no game tried calls it)
+leave_effect:
+ ld a,(ix+0)
+ and 0C0h
+ or b
+ ld (ix+0),a
+ ld (ix+1),l
+ ld (ix+2),h
+ ret
+
+; PLAY_IT: song B from its first note (nothing if it plays already)
+play_it:
+ ld a,b
+ push bc
+ call song_entry
+ pop bc
+ ld a,(ix+0)
+ and 3Fh
+ cp b
+ ret z
+ ld a,(hl)
+ and 0C0h
+ or b
+ ld (ix+0),a
+ call load_note
+ jr sound_ptrs
+; SOUND_MAN: each frame, after PLAY_SONGS: every song a frame on
+sound_man:
+ call first_area
+sm_1:
+ ld a,(ix+0)
+ or a
+ jr z,sound_ptrs
+ cp 0FFh
+ jr z,sm_next
+ and 3Fh
+ cp 3Eh
+ jr nz,sm_2
+ push ix
+ call fx_frame
+ pop ix
+ jr sm_next
+sm_2:
+ call atn_sweep
+ call freq_sweep
+ jr nz,sm_next
+ call next_note
+sm_next:
+ ld de,10
+ add ix,de
+ jr sm_1
+; each channel to its playing area of the highest address, or to the
+; area that says nothing plays
+sound_ptrs:
+ ld hl,dummy_area
+ ld (SND_PTRS),hl
+ ld (SND_PTRS+2),hl
+ ld (SND_PTRS+4),hl
+ ld (SND_PTRS+6),hl
+ call first_area
+sp_1:
+ ld a,(ix+0)
+ or a
+ ret z
+ cp 0FFh
+ jr z,sp_2
+ and 0C0h
+ rlca
+ rlca
+ rlca
+ ld e,a
+ ld d,0
+ ld hl,SND_PTRS
+ add hl,de
+ push ix
+ pop de
+ ld (hl),e
+ inc hl
+ ld (hl),d
+sp_2:
+ ld de,10
+ add ix,de
+ jr sp_1
+; IX = the first area (the first song's)
+first_area:
+ ld hl,(SND_LIST)
+ inc hl
+ inc hl
+ ld a,(hl)
+ inc hl
+ ld h,(hl)
+ ld l,a
+ push hl
+ pop ix
+ ret
+; PLAY_SONGS: each frame, before SOUND_MAN: the four channels to the
+; PSG (tone 1-3: attenuation, frequency; noise: attenuation, its
+; control when it changed)
+play_songs:
+ ld ix,(SND_PTRS+2)
+ ld c,90h
+ call ps_tone
+ ld ix,(SND_PTRS+4)
+ ld c,0B0h
+ call ps_tone
+ ld ix,(SND_PTRS+6)
+ ld c,0D0h
+ call ps_tone
+ ld ix,(SND_PTRS)
+ ld c,0F0h
+ ld a,(ix+0)
+ cp 0FFh
+ jr nz,ps_n1
+ ld a,0FFh
+ out (PSG),a
+ ret
+ps_n1:
+ call ps_atn
+ ld a,(ix+4)
+ and 0Fh
+ ld hl,SAVE_CTRL
+ cp (hl)
+ ret z
+ ld (hl),a
+ or 0E0h
+ out (PSG),a
+ ret
+ps_tone:
+ ld a,(ix+0)
+ cp 0FFh
+ jr nz,ps_t1
+ ld a,c
+ or 0Fh
+ out (PSG),a
+ ret
+ps_t1:
+ call ps_atn
+ ld a,c
+ sub 10h
+ ld b,a
+ ld a,(ix+3)
+ and 0Fh
+ or b
+ out (PSG),a
+ ld a,(ix+3)
+ rrca
+ rrca
+ rrca
+ rrca
+ and 0Fh
+ ld b,a
+ ld a,(ix+4)
+ rlca
+ rlca
+ rlca
+ rlca
+ and 0F0h
+ or b
+ out (PSG),a
+ ret
+ps_atn:
+ ld a,(ix+4)
+ rrca
+ rrca
+ rrca
+ rrca
+ and 0Fh
+ or c
+ out (PSG),a
  ret
 
 ; ---- the font: characters 1Dh-7Ch (mkcvbios.py fills them in) ----

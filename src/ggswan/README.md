@@ -361,7 +361,7 @@ without the logo screen. What it has so far:
 | The timers: INIT_TIMER, REQUEST_SIGNAL, TEST_SIGNAL, FREE_SIGNAL, TIME_MGR | done |
 | GAME_OPT (the screen of the eight options), the Pascal (P) entries | done |
 | PUT_FRAME, GET_BKGRND, CALC_OFFSET, PX_TO_PTRN_POS, the nibble helpers | done |
-| The sound engine (PLAY_SONGS, SOUND_MAN, PLAY_IT) | not yet: silent |
+| The sound engine: SOUND_INIT, PLAY_IT, PLAY_SONGS, SOUND_MAN, the sweeps, the songs' effect routines (patch 295) | done |
 | The objects (ACTIVATE, PUTOBJ, the write queue, the four transforms) | not yet |
 
 How it is checked: 124 test programs call each function with the same
@@ -370,8 +370,12 @@ the RAM, the VRAM, the VDP registers and the sound writes must come out
 the same (and the registers the original keeps, kept). Then 19 games: with
 the original's font put in (for the test only), Zaxxon, Pitfall II, Star
 Trek, Boulder Dash and Cabbage Patch Kids leave the same screen after 900
-frames; games that use the sound engine or the objects (most of Coleco's
-own) do not work yet.
+frames; games that use the objects (most of Coleco's own) do not work
+yet. The sound engine (patch 295): 21 test songs (every
+kind of note, the sweeps and their limits, repeats, priorities, two songs
+on one area, effects) give the same PSG writes, frame by frame, and the
+same data areas as the original; Zaxxon's 4,192 PSG writes in 900 frames
+are the same.
 
 The machine is the SG-1000's video chip (TMS9918A, as sgswan's: the
 256x192 picture, a 224x144 view of it that the Y buttons move, the whole
