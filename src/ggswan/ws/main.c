@@ -4497,7 +4497,11 @@ int main(void) {
     // SRAM, the IPC bank and the SPI buffers can all be reached.
     nile_io_unlock();
     uint16_t old_mask = inportw(IO_NILE_SEG_MASK);
-    outportb(IO_NILE_POW_CNT, NILE_POW_CLOCK | NILE_POW_IO_NILE | NILE_POW_IO_2001
+    // (the MCU left running as the bootstub left it: the files' dates come
+    // from its RTC, FatFs's get_fattime; held in reset, FatFs falls back to
+    // a fixed date, 31 October 2025)
+    outportb(IO_NILE_POW_CNT, (inportb(IO_NILE_POW_CNT) & NILE_POW_MCU_RESET)
+        | NILE_POW_CLOCK | NILE_POW_IO_NILE | NILE_POW_IO_2001
         | NILE_POW_IO_2003 | NILE_POW_SRAM);
     outportw(IO_NILE_SEG_MASK, (old_mask & NILE_SEG_MASK_ROM_MASK) | (0xF << NILE_SEG_MASK_RAM_SHIFT));
 
