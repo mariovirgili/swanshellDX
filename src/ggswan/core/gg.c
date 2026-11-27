@@ -48,6 +48,18 @@ static void map_slot(uint8_t slot) {
     // the cartridge RAM is enabled, slot 2 is not mapped
     if (slot == 2 && (gg.mapper[0] & 0x08))
         return;
+#ifdef GGSWAN_COLECO
+    if (slot == 2 && gg.rom_banks > 2) {
+        gg_slot[2] = gg_platform_cv_bank(gg.cv_bank);
+        return;
+    }
+    // (MegaCart: 8000h-BFFFh is the last bank, kept apart from the banks
+    // seen at C000h-FFFFh: the platform's slot 1 window is theirs)
+    if (slot == 1 && gg.rom_banks > 2) {
+        gg_slot[1] = gg_platform_cv_fixed();
+        return;
+    }
+#endif
     uint16_t bank = gg.mapper[1 + slot];
 #ifndef GGSWAN_SG1000   // (no mapper: a short ROM is not there again)
     if (gg.rom_banks)
@@ -133,6 +145,21 @@ void z80_write(uint16_t a, uint8_t v) {
  *   8000h-BFFFh  cartridge ROM low 16 KiB (slot 1)
  *   C000h-FFFFh  cartridge ROM high 16 KiB (slot 2)
  */
+__attribute__((weak)) const uint8_t GGFAR *gg_platform_cv_bank(uint8_t bank) {
+    return gg_platform_bank(2, bank);
+}
+__attribute__((weak)) const uint8_t GGFAR *gg_platform_cv_fixed(void) {
+    return gg_platform_bank(1, 1);
+}
+
+void cv_megacart_bank(uint8_t bank) {
+    bank &= (uint8_t) (gg.rom_banks - 1);
+    if (bank == gg.cv_bank)
+        return;
+    gg.cv_bank = bank;
+    gg_slot[2] = gg_platform_cv_bank(bank);
+}
+
 uint8_t z80_read(uint16_t a) {
     if (a < 0x2000)
         return gg_slot[0][a];
@@ -142,6 +169,8 @@ uint8_t z80_read(uint16_t a) {
         return gg_ram[a & 0x03FF];
     if (a < 0xC000)
         return gg_slot[1][a & 0x3FFF];
+    if (a >= 0xFFC0 && gg.rom_banks > 2)
+        cv_megacart_bank((uint8_t) (a & 0x3F));
     return gg_slot[2][a & 0x3FFF];
 }
 
@@ -168,7 +197,12 @@ const uint8_t GGFAR *z80_read_span(uint16_t a, uint16_t *len) {
 void z80_write(uint16_t a, uint8_t v) {
     if ((a & 0xE000) == 0x6000)
         gg_ram[a & 0x03FF] = v;
-    // writes outside 6000h-7FFFh (BIOS, expansion, ROM) are ignored
+    // MegaCart: the cartridge port has no write line, so a write in
+    // FFC0h-FFFFh selects the bank as a read does (Super UWOL: LD (HL),n
+    // with HL = FFFDh, FFFEh); the other writes outside 6000h-7FFFh (BIOS,
+    // expansion, ROM) are ignored
+    else if (a >= 0xFFC0 && gg.rom_banks > 2)
+        cv_megacart_bank((uint8_t) (a & 0x3F));
 }
 #else
 uint8_t z80_read(uint16_t a) {
@@ -724,6 +758,9 @@ void gg_reset(void) {
     gg.mapper[1] = 0;
     gg.mapper[2] = 1;
     gg.mapper[3] = 2;
+#ifdef GGSWAN_COLECO
+    gg.cv_bank = 0;
+#endif
     gg.codemasters = 0;
     gg.coll_used = 0;
 #ifdef GGSWAN_SMS

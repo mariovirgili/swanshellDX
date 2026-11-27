@@ -369,8 +369,11 @@ START alone does nothing: the ColecoVision has no Pause key. Games ask
 for a level with the keypad: Donkey Kong is START + Y2 (Y right), A (on
 `1`), B.
 
-Not done yet: MegaCart cartridges (over 32 KiB), the Super Game Module, a
-second controller, the Super Action controller. A free replacement for
+MegaCart cartridges (over 32 KiB, up to 1 MiB, patch 292): the last 16 KiB
+bank fixed at 8000h, the others at C000h, chosen by any access to
+FFC0h-FFFFh; translated code kept apart for each bank.
+
+Not done yet: the Super Game Module, a second controller, the Super Action controller. A free replacement for
 the BIOS, written from scratch, is planned.
 
 ## Changelog

@@ -30,7 +30,7 @@ plugin is a file in `/NILESWAN` on the microSD card.
 | `PLUG_SG.BIN` (sgswan) | Sega SG-1000 | `.sg` |
 | `PLUG_SF.BIN` (sfswan) | Sega SC-3000 with the SF-7000 disk unit | `.sf` disk images |
 | `PLUG_GB.BIN` (gbswan) | Nintendo Game Boy | `.gb` (MBC1, MBC2, MBC3 with its clock, MBC5) |
-| `PLUG_CV.BIN` (cvswan) | ColecoVision | `.col` (up to 32 KiB; needs the BIOS, below) |
+| `PLUG_CV.BIN` (cvswan) | ColecoVision | `.col` (up to 32 KiB, or MegaCart up to 1 MiB; needs the BIOS, below) |
 
 How they work:
 - The Z80 plugins (Game Gear, Master System, SG-1000, SF-7000, ColecoVision)
@@ -69,8 +69,8 @@ The SF-7000 plugin needs a disk with Disk BASIC on it, copied as
 The ColecoVision plugin needs the ColecoVision BIOS (8 KiB), copied as
 `/NILESWAN/COLECO.ROM` (not included). Its keypad is on the screen:
 START + Y2 (Y right) opens it, X1-X4 choose a key, A presses it, B closes
-it. MegaCart (over 32 KiB) and Super Game Module games are not supported
-yet.
+it. MegaCart cartridges (over 32 KiB) work; Super Game Module games are
+not supported yet.
 
 The plugins and how they are made are described in
 [src/ggswan/README.md](src/ggswan/README.md) and the documents next to it.

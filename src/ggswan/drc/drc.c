@@ -78,7 +78,7 @@ static inline uint16_t here(void) { return o_base + (uint16_t) (o - o_start); }
 #ifdef GGSWAN_COLECO
 static uint16_t c_ram_base, c_ram_win, c_ram_rwin, c_ram_mask, c_ram_iram, c_ram_end;
 static uint16_t c_segtab;
-static uint8_t c_ram_linear, c_segtab_1k, c_rom_wr_ignore;
+static uint8_t c_ram_linear, c_segtab_1k, c_rom_wr_ignore, c_cv_megacart;
 static uint8_t c_psg_lo, c_psg_hi, c_vdp_pmask, c_vdp_pval;
 
 static void env_cache(const drc_env_t *e) {
@@ -93,6 +93,7 @@ static void env_cache(const drc_env_t *e) {
     c_segtab = e->segtab_addr ? e->segtab_addr : (uint16_t) (e->state_addr + offsetof(drc_state_t, segtab));
     c_segtab_1k = e->segtab_1k;
     c_rom_wr_ignore = e->rom_wr_ignore;
+    c_cv_megacart = e->cv_megacart;
     c_psg_lo = e->psg_hi ? e->psg_lo : 0x40u;
     c_psg_hi = e->psg_hi ? e->psg_hi : 0x7Fu;
     c_vdp_pmask = e->vdp_pmask ? e->vdp_pmask : 0xC0u;
@@ -319,6 +320,8 @@ static uint8_t force_nolink;   // the next exit must return to the runtime
 static int linkable(uint16_t target) {
 #ifdef GGSWAN_COLECO
     if (force_nolink) return 0;
+    if (c_cv_megacart && target >= 0xC000 && block_pc < 0xC000)
+        return 0;
     return ROM_CODE_ADDR(target);   // BIOS (0000h-1FFFh) and 32 KiB ROM (8000h-FFFFh)
 #endif
     if (FLAT) return !force_nolink;   // (one memory: an address is one block)
@@ -331,7 +334,7 @@ static int linkable(uint16_t target) {
 // to another ROM slot: linked behind a check of the slot's bank
 static int guarded(uint16_t target) {
 #ifdef GGSWAN_COLECO
-    return 0;   // all ColecoVision ROM is fixed (until CV8 MegaCart)
+    return c_cv_megacart && !force_nolink && target >= 0xC000 && block_pc < 0xC000 && env->ldi_off;
 #endif
     if (FLAT) return 0;
     return !force_nolink && target < 0xC000 && (target >> 14) != 0
@@ -376,7 +379,11 @@ static void exit_const(uint16_t target, uint16_t extra) {
             B(0x80); B(0x3E); W(SA(keys)); B(0);          // cmp byte [keys], 0
             x2 = jcc8(0x75);                              // jne X
         }
+#ifdef GGSWAN_COLECO
+        B(0x80); B(0x3E); W(SA(keys)); B(0xFF);           // cmp byte [keys], bank (L-3)
+#else
         B(0x80); B(0x3E); W(SA(keys) + 1 + slot); B(0xFF);   // cmp byte [key], bank (L-3)
+#endif
         uint8_t *x3 = jcc8(0x75);                         // jne X
         uint16_t l = here();
         B(0xEB); B(3);                                    // L: jmp X until the runtime
@@ -411,7 +418,9 @@ static void exit_reg(uint8_t reg16, uint16_t extra) {
          * MOV BYTE [ic] at X + 10 (after MOV [pc], reg).
          */
 #ifdef GGSWAN_COLECO
-        uint8_t lform = 0;   // BIOS returns straight to fixed ROM (no slot 1 bank check)
+        // MegaCart: fixed ROM / BIOS returning into banked C000h-FFFFh needs
+        // the 7-byte bank-check slot (ic_link patches it with keys[0])
+        uint8_t lform = c_cv_megacart && block_pc < 0xC000;
 #else
         uint8_t lform = !FLAT && (block_pc >> 14) == 0;
 #endif
@@ -905,6 +914,9 @@ static void write_byte(uint8_t addr_reg, uint8_t src, uint8_t imm, uint8_t live)
     helper(DRC_H_WRITE);
     land8(j3);
     if (addr_reg == X_BX) hl_es = 0;
+#ifdef GGSWAN_COLECO
+    if (c_cv_megacart) hl_es = 0;
+#endif
 }
 
 /*
@@ -950,6 +962,17 @@ static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
         W(a);
         return;
     }
+#ifdef GGSWAN_COLECO
+    if (c_cv_megacart && addr >= 0xFFC0) {
+        // MegaCart: a write there selects the bank, as a read does (z80_write)
+        clobber(live);
+        B(0x88); B(0x06 | (src << 3)); W(SA(val));       // mov [val], src
+        B(0xC7); B(0x06); W(SA(arg)); W(addr);           // mov word [arg], addr
+        helper(DRC_H_WRITE);
+        hl_es = 0;
+        return;
+    }
+#endif
     if (c_rom_wr_ignore)
         return;   // writes outside work RAM (BIOS, expansion, ROM) are ignored
     clobber(live);
@@ -1010,6 +1033,17 @@ static void read_const(uint16_t addr, uint8_t dst) {
         W(a);
         return;
     }
+#ifdef GGSWAN_COLECO
+    if (c_cv_megacart && addr >= 0xFFC0) {
+        clobber(0xFF);
+        B(0xC7); B(0x06); W(SA(arg)); W(addr);       // mov word [arg], addr
+        helper(DRC_H_CV_BANK);
+        hl_es = 0;
+        if (dst == X_AX) { B(0xA0); } else { B(0x8A); B(0x06 | (dst << 3)); }
+        W(SA(val));
+        return;
+    }
+#endif
     B(0x8E); B(0x06); W((uint16_t) (ENV_SEGTAB + (addr >> (ENV_SEGTAB_1K ? 10 : 13)) * 2));
     hl_es = 0;
     B(0x26);
@@ -1026,6 +1060,37 @@ static void read_const16(uint16_t addr, uint8_t dst) {
         B(0x8B); B(0x06 | (dst << 3)); W((uint16_t) ((addr & ENV_RAM_MASK) + ENV_RAM_IRAM));
         return;
     }
+#ifdef GGSWAN_COLECO
+    if (c_cv_megacart && addr >= 0xFFBF) {
+        clobber(0xFF);
+        if (addr == 0xFFBF) {
+            B(0x8E); B(0x06); W((uint16_t) (ENV_SEGTAB + 63 * 2));
+            B(0x26); B(0x8B); B(0x36); W(0xFFBF);        // mov si, es:[FFBFh]
+            B(0x56);                                     // push si
+        } else {
+            B(0xC7); B(0x06); W(SA(arg)); W(addr);
+            helper(DRC_H_CV_BANK);
+            B(0xFF); B(0x36); W(SA(val));                // push word [val]
+        }
+        if (addr != 0xFFFF) {
+            B(0xC7); B(0x06); W(SA(arg)); W((uint16_t) (addr + 1));
+            helper(DRC_H_CV_BANK);
+        }
+        B(0x5F);                                         // pop di (low byte)
+        B(0x50);                                         // push ax
+        B(0x89); B(0xF8);                                // mov ax, di
+        if (addr == 0xFFFF) {
+            B(0x8E); B(0x06); W(ENV_SEGTAB);             // mov es, [segtab] (BIOS)
+            B(0x26); B(0x8A); B(0x26); W(0x0000);        // mov ah, es:[0000h]
+        } else {
+            B(0x8A); B(0x26); W(SA(val));                // mov ah, [val]
+        }
+        B(0x89); B(0xC0 | dst);                          // mov dst, ax
+        B(0x58);                                         // pop ax
+        hl_es = 0;
+        return;
+    }
+#endif
     if (ENV_SEGTAB_1K && (addr & 0x03FF) == 0x03FF) {
         B(0x50);                                         // push ax
         read_const(addr, 0);                             // mov al, [addr]

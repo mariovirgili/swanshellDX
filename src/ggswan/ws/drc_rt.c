@@ -222,9 +222,8 @@ static uint8_t ic_link(uint16_t seg, uint16_t link, uint16_t pc, uint16_t target
     uint8_t ok = 1;
     (void) bank;
 #elif defined(GGSWAN_COLECO)
-    uint8_t lform = 0;
+    uint8_t lform = env.cv_megacart && slot < 3;
     uint8_t ok = (pc < 0x2000 || pc >= 0x8000);
-    (void) bank;
 #else
     uint8_t lform = (slot == 0);
     uint8_t ok = lform ? (pc < 0x8000) : (pc < 0xC000 && ((pc >> 14) == 0 || (pc >> 14) == slot));
@@ -238,7 +237,17 @@ static uint8_t ic_link(uint16_t seg, uint16_t link, uint16_t pc, uint16_t target
     uint8_t __far *dst = MK_FP(0x1000, cmp_off);
     for (uint8_t i = 0; i < 4; i++)
         dst[i] = cmp[i];
-#if !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO)
+#ifdef GGSWAN_COLECO
+    if (lform && ok && pc >= 0xC000) {
+        // MegaCart: check C000h-FFFFh bank (drc_st.keys[0]) before following
+        // the link (D is at link + 23, jne ends at link - 8 -> rel8 = 31)
+        uint16_t k0 = env.state_addr + offsetof(drc_state_t, keys);
+        uint8_t chk[7] = { 0x80, 0x3E, (uint8_t) k0, (uint8_t) (k0 >> 8), bank, 0x75, 31 };
+        uint8_t __far *gd = MK_FP(0x1000, link - 15);
+        for (uint8_t i = 0; i < 7; i++)
+            gd[i] = chk[i];
+    }
+#elif !defined(GGSWAN_SF7000)
     if (lform && ok && pc >= 0x4000) {
         // check slot 1's bank before following the link (D is at link + 23,
         // jne ends at link - 8 -> rel8 = 31)
@@ -509,15 +518,19 @@ static uint16_t put_dyn(uint8_t *stub, uint8_t bank_index) {
     (void) keys; (void) miss;
     PB(0x30); PB(0xDB);                              // xor bl, bl
 #elif defined(GGSWAN_COLECO)
-    // ColecoVision: BIOS (0000h-1FFFh) and 32 KiB ROM (8000h-FFFFh) use key 0;
+    // ColecoVision: BIOS (0000h-1FFFh) and fixed ROM (8000h-BFFFh) use key 0;
+    // C000h-FFFFh uses keys[0] (0 for 32 KiB, cv_bank + 1 for MegaCart);
     // expansion (2000h-5FFFh) and RAM (6000h-7FFFh) miss to the interpreter
-    (void) keys;
+    PB(0x30); PB(0xDB);                              // xor bl, bl
     PB(0x3D); PW(0x2000);                            // cmp ax, 2000h
-    PB(0x72); uint8_t *cv_ok = p++;                  // jb ok (BIOS)
+    PB(0x72); uint8_t *cv_ok1 = p++;                 // jb ok (BIOS)
     PB(0x3D); PW(0x8000);                            // cmp ax, 8000h
     PB(0x72); PREL(miss);                            // jb MISS (2000h-7FFFh)
-    *cv_ok = (uint8_t) (p - cv_ok - 1);
-    PB(0x30); PB(0xDB);                              // xor bl, bl
+    PB(0x3D); PW(0xC000);                            // cmp ax, C000h
+    PB(0x72); uint8_t *cv_ok2 = p++;                 // jb ok (fixed ROM)
+    PB(0x8A); PB(0x1E); PW(keys);                    // mov bl, [keys]
+    *cv_ok1 = (uint8_t) (p - cv_ok1 - 1);
+    *cv_ok2 = (uint8_t) (p - cv_ok2 - 1);
 #else
     PB(0x3D); PW(0xC000);                            // cmp ax, C000h
     PB(0x72); uint8_t *rom = p++;                    // jb rom
@@ -812,6 +825,16 @@ void drc_rt_rom_banks(uint16_t b) {
     // 4000h and 8000h: FFFEh and FFFFh are plain RAM there, and these
     // routines would map a bank for a byte stored in them)
     env.codemasters = gg.codemasters;
+#ifdef GGSWAN_COLECO
+    env.cv_megacart = b > 2;
+    drc_st.keys[0] = env.cv_megacart ? (uint8_t) (gg.cv_bank + 1) : 0;
+    if (env.cv_megacart) {
+        uint16_t *st = (uint16_t*) IRAM(0x8800);
+        uint16_t seg = (uint16_t) (0x2400u + ((uint16_t) (gg.cv_bank & 3) << 10));
+        for (uint8_t p = 48; p < 64; p++)
+            st[p] = seg;
+    }
+#endif
     if (!drc_no_fast && b && b <= 256 && !(b & (b - 1))
 #ifdef GGSWAN_SG1000
         && 0   // (no mapper: FFFCh-FFFFh are RAM)
@@ -1033,6 +1056,8 @@ void drc_rt_init(uint16_t bank) {
     env.psg_hi = 0xFF;
     env.vdp_pmask = 0xE0;
     env.vdp_pval = 0xA0;
+    env.cv_megacart = gg.rom_banks > 2;
+    drc_st.keys[0] = env.cv_megacart ? (uint8_t) (gg.cv_bank + 1) : 0;
     memset(IRAM(0x8400), 0xFF, 0x0400);
     {
         uint16_t *st = (uint16_t*) IRAM(0x8800);
@@ -1042,8 +1067,13 @@ void drc_rt_init(uint16_t bank) {
             st[p] = (uint16_t) ((0x8400u - ((uint16_t) p << 10)) >> 4);    // 2000h-5FFFh open bus
         for (uint8_t p = 24; p < 32; p++)
             st[p] = (uint16_t) ((0x8000u - ((uint16_t) p << 10)) >> 4);    // 6000h-7FFFh 1 KiB RAM
-        for (uint8_t p = 32; p < 64; p++)
-            st[p] = 0x1C00;                                                // 8000h-FFFFh ROM (ROM0 + 4000h)
+        for (uint8_t p = 32; p < 48; p++)
+            st[p] = 0x1C00;                                                // 8000h-BFFFh ROM (ROM0 + 4000h)
+        uint16_t hi = env.cv_megacart
+            ? (uint16_t) (0x2400u + ((uint16_t) (gg.cv_bank & 3) << 10))
+            : 0x1C00u;
+        for (uint8_t p = 48; p < 64; p++)
+            st[p] = hi;                                                    // C000h-FFFFh ROM / MegaCart
     }
 #endif
 #ifdef GGSWAN_SF7000
@@ -1288,9 +1318,11 @@ void drc_rt_set_no_links(uint8_t on) {
 }
 
 static inline uint8_t bank_key(uint16_t pc) {
-#if defined(GGSWAN_SF7000) || defined(GGSWAN_COLECO)
+#ifdef GGSWAN_SF7000
     (void) pc;
     return 0;   // (one memory)
+#elif defined(GGSWAN_COLECO)
+    return pc >= 0xC000 ? drc_st.keys[0] : 0;
 #else
     return drc_st.keys[1 + (pc >> 14)];
 #endif
@@ -1355,6 +1387,17 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
 static void interp_one(void) {
     prof_phase = PROF_INTERP;
     z80_step();
+#ifdef GGSWAN_COLECO
+    if (env.cv_megacart && drc_st.keys[0] != (uint8_t) (gg.cv_bank + 1)) {
+        drc_st.keys[0] = (uint8_t) (gg.cv_bank + 1);
+#ifdef GGSWAN_HOST
+        uint16_t *st = (uint16_t*) IRAM(0x8800);
+        uint16_t seg = (uint16_t) (0x2400u + ((uint16_t) (gg.cv_bank & 3) << 10));
+        for (uint8_t p = 48; p < 64; p++)
+            st[p] = seg;
+#endif
+    }
+#endif
     prof_phase = PROF_DISPATCH;
     drc_stat_interp++;
 }
@@ -1521,7 +1564,21 @@ static void drc_helper_body(void) {
     prof_phase = drc_st.op == DRC_H_STEP ? PROF_STEP : PROF_HELPER;
     uint8_t m0 = gg.mapper[0], m1 = gg.mapper[1], m2 = gg.mapper[2], m3 = gg.mapper[3];
     uint8_t safe = drc_st.op == DRC_H_WRITE_MAP;
+#ifdef GGSWAN_COLECO
+    uint8_t cb = gg.cv_bank;
+#endif
     drc_helper_op();
+#ifdef GGSWAN_COLECO
+    if (cb != gg.cv_bank) {
+        drc_st.keys[0] = (uint8_t) (gg.cv_bank + 1);
+#ifdef GGSWAN_HOST
+        uint16_t *st = (uint16_t*) IRAM(0x8800);
+        uint16_t seg = (uint16_t) (0x2400u + ((uint16_t) (gg.cv_bank & 3) << 10));
+        for (uint8_t p = 48; p < 64; p++)
+            st[p] = seg;
+#endif
+    }
+#endif
     if (z80_break || drc_flush_request)
         drc_st.fl_off = 1;   // (the line routine: back to C now)
 #ifdef GGSWAN_SF7000
@@ -1538,6 +1595,9 @@ static void drc_helper_body(void) {
     }
 #endif
     if (!remapped && (z80_break || SF_FLUSH || m1 != gg.mapper[1]
+#ifdef GGSWAN_COLECO
+                      || cb != gg.cv_bank
+#endif
                       || (!safe && (m0 != gg.mapper[0] || m2 != gg.mapper[2] || m3 != gg.mapper[3])))) {
         // the mapping changed: the rest of the block must not follow links
         // to blocks translated for the old mapping (cycles <= 0 stops them);
@@ -1557,6 +1617,11 @@ void drc_helper_direct(void) {
 
 static void drc_helper_op(void) {
     switch (drc_st.op) {
+#ifdef GGSWAN_COLECO
+    case DRC_H_CV_BANK:
+        drc_st.val = z80_read(drc_st.arg);
+        break;
+#endif
     case DRC_H_WRITE: case DRC_H_WRITE_MAP:
         z80_write(drc_st.arg, drc_st.val); break;
     case DRC_H_OUT:
@@ -1891,12 +1956,15 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
 #ifdef GGSWAN_SF7000
         "xorb %%dl, %%dl\n\t"
 #elif defined(GGSWAN_COLECO)
+        "xorb %%dl, %%dl\n\t"
         "cmpw $0x2000, %%ax\n\t"
         "jb 4f\n\t"
         "cmpw $0x8000, %%ax\n\t"
         "jb 8f\n\t"
+        "cmpw $0xC000, %%ax\n\t"
+        "jb 4f\n\t"
+        "movb %c[keys], %%dl\n\t"
     "4:\n\t"
-        "xorb %%dl, %%dl\n\t"
 #else
         "cmpw $0x8000, %%ax\n\t"
         "jae 12f\n\t"
@@ -1975,6 +2043,7 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
 #ifdef GGSWAN_COLECO
           [nmi] "i" (&z80_nmi_pending),
           [z_sp] "i" (&z80.sp),
+          [keys] "i" (drc_st.keys),
 #elif !defined(GGSWAN_SF7000)
           [z_sp] "i" (&z80.sp),
           [keys] "i" (drc_st.keys),
@@ -2024,12 +2093,15 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
 #ifdef GGSWAN_SF7000
         "xorb %%dl, %%dl\n\t"
 #elif defined(GGSWAN_COLECO)
+        "xorb %%dl, %%dl\n\t"
         "cmpw $0x2000, %%ax\n\t"
         "jb 4f\n\t"
         "cmpw $0x8000, %%ax\n\t"
         "jb 8f\n\t"
+        "cmpw $0xC000, %%ax\n\t"
+        "jb 4f\n\t"
+        "movb %c[keys], %%dl\n\t"
     "4:\n\t"
-        "xorb %%dl, %%dl\n\t"
 #else
         "cmpw $0x8000, %%ax\n\t"
         "jae 19f\n\t"
@@ -2181,7 +2253,8 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
           , [sf_rom] "i" (&sf.rom_on)
 #elif defined(GGSWAN_COLECO)
           , [nmi] "i" (&z80_nmi_pending),
-          [z_sp] "i" (&z80.sp)
+          [z_sp] "i" (&z80.sp),
+          [keys] "i" (drc_st.keys)
 #else
           , [z_sp] "i" (&z80.sp),
           [keys] "i" (drc_st.keys)

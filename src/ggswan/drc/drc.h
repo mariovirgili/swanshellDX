@@ -158,6 +158,10 @@ enum {
     DRC_H_VWAIT,       // a loop polling the V counter (IN A,(7Eh) / CP n /
                        // JR cc back; arg: n, cc << 8): the iterations that
                        // change nothing, at once (drc_rt.c, vwait)
+#ifdef GGSWAN_COLECO
+    DRC_H_CV_BANK,     // MegaCart bank switch read at FFC0h-FFFFh
+                       // (arg: Z80 address, val: byte read)
+#endif
 };
 
 typedef struct {
@@ -189,6 +193,9 @@ typedef struct {
     uint8_t no_fast;       // diagnostics: no rep movsb runs, all flags built
                            // by rotates and shifts (patches 31-32 off)
     uint8_t codemasters;   // smsswan: Codemasters mapper (banks at 0/4000/8000h)
+#ifdef GGSWAN_COLECO
+    uint8_t cv_megacart;   // cvswan: MegaCart (> 32 KiB, banked at C000h-FFFFh)
+#endif
     uint16_t ldi_off;      // routine for runs of LDI (drc_emit_ldi_stub),
                            // LDD's at ldi_off + DRC_LDD_DELTA (0: interpreted)
     // a block already translated starts at pc (in pc's slot, its current

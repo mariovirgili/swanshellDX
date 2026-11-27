@@ -430,6 +430,11 @@ uint8_t __far *gg_platform_cart_ram(uint8_t page) {
 
 #ifdef GGSWAN_SG1000
 #include "sg_video.inc"
+#ifdef GGSWAN_COLECO
+// cvswan MegaCart: the ROM's 16 KiB banks, four to a PSRAM bank, from the
+// bank after the screen's tables (read through the ROM1 window)
+#define CV_MEGA_BANK (SG_TABLE_BANK + 1)
+#endif
 #else
 static uint16_t nt_base = 0x3800;
 static uint16_t sat_base = 0x3F00;
@@ -3202,33 +3207,73 @@ static uint16_t load_rom(const char *path) {
     if (size != SF_DISK_SIZE)
         fail("DISK SIZE", size);
 #elif defined(GGSWAN_COLECO)
-    // ColecoVision (CV1): standard cartridge up to 32 KiB at bank 0 4000h-BFFFh,
-    // BIOS (8 KiB) at 0000h-1FFFh; C000h-FFFFh is reserved for TMS9918A VRAM
-    if (size > 0x8000)
-        fail("ROM SIZE", size);
+    // ColecoVision: standard cartridge up to 32 KiB at LOAD_BANK 4000h-BFFFh,
+    // or MegaCart (> 32 KiB, power-of-2 16 KiB banks) from CV_MEGA_BANK, with
+    // the last bank copied to LOAD_BANK 4000h-7FFFh; BIOS at 0000h-1FFFh,
+    // C000h-FFFFh is reserved for TMS9918A VRAM
     {
     uint8_t *buf = (uint8_t*) GG_RAM_ADDR;
-    for (uint16_t done = 0; done < 0x8000; done += 0x2000) {
-        unsigned int br = 0;
-        if (done < size) {
-            result = f_read(&fp, buf, 0x2000, &br);
-            if (result != FR_OK)
-                fail("READ", result);
+    if (size <= 0x8000) {
+        for (uint16_t done = 0; done < 0x8000; done += 0x2000) {
+            unsigned int br = 0;
+            if (done < size) {
+                result = f_read(&fp, buf, 0x2000, &br);
+                if (result != FR_OK)
+                    fail("READ", result);
+            }
+            if (br < 0x2000)
+                memset(buf + br, 0xFF, 0x2000 - br);
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+            outportw(WS_CART_EXTBANK_RAM_PORT, LOAD_BANK);
+            _fmemcpy(MK_FP(0x1000, 0x4000 + done), buf, 0x2000);
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
         }
-        if (br < 0x2000)
-            memset(buf + br, 0xFF, 0x2000 - br);
-        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-        outportw(WS_CART_EXTBANK_RAM_PORT, LOAD_BANK);
-        _fmemcpy(MK_FP(0x1000, 0x4000 + done), buf, 0x2000);
-        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-    }
-    f_close(&fp);
-    outportw(WS_CART_EXTBANK_ROM0_PORT, LOAD_BANK);
-    {
-        const uint8_t __far *chk = MK_FP(0x2000, 0xA000);
-        for (uint16_t i = 0; i < 0x2000; i++)
-            if (chk[i] != buf[i])
-                fail("PSRAM MAP", 0xA000);
+        f_close(&fp);
+        outportw(WS_CART_EXTBANK_ROM0_PORT, LOAD_BANK);
+        {
+            const uint8_t __far *chk = MK_FP(0x2000, 0xA000);
+            for (uint16_t i = 0; i < 0x2000; i++)
+                if (chk[i] != buf[i])
+                    fail("PSRAM MAP", 0xA000);
+        }
+    } else {
+        uint16_t banks = (uint16_t) (size >> 14);
+        if ((size & 0x3FFF) || banks < 4 || banks > 64 || (banks & (banks - 1))) {
+            f_close(&fp);
+            fail("ROM SIZE", size);
+        }
+        uint32_t last_bank = size - 0x4000UL;
+        for (uint32_t done = 0; done < size; done += 0x2000) {
+            unsigned int br = 0;
+            result = f_read(&fp, buf, 0x2000, &br);
+            if (result != FR_OK || br != 0x2000) {
+                f_close(&fp);
+                fail("READ", result);
+            }
+            if (done == last_bank
+                && !((buf[0] == 0x55 && buf[1] == 0xAA)
+                     || (buf[0] == 0xAA && buf[1] == 0x55))) {
+                f_close(&fp);
+                fail("MEGACART", (uint16_t) (buf[0] | (buf[1] << 8)));
+            }
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+            outportw(WS_CART_EXTBANK_RAM_PORT, CV_MEGA_BANK + (uint16_t) (done >> 16));
+            _fmemcpy(MK_FP(0x1000, (uint16_t) done), buf, 0x2000);
+            if (done >= last_bank) {
+                outportw(WS_CART_EXTBANK_RAM_PORT, LOAD_BANK);
+                _fmemcpy(MK_FP(0x1000, (uint16_t) (0x4000u + (done - last_bank))), buf, 0x2000);
+            }
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+        }
+        f_close(&fp);
+        outportw(WS_CART_EXTBANK_ROM0_PORT, LOAD_BANK);
+        outportw(WS_CART_EXTBANK_ROM1_PORT, CV_MEGA_BANK);
+        {
+            const uint8_t __far *chk = MK_FP(0x2000, 0x6000);
+            for (uint16_t i = 0; i < 0x2000; i++)
+                if (chk[i] != buf[i])
+                    fail("PSRAM MAP", 0x6000);
+        }
     }
     // Load the 8 KiB ColecoVision BIOS from SD into bank 0 0000h-1FFFh
     {
@@ -3537,9 +3582,31 @@ static uint8_t st_file_write(void) {
 // game mapped (slots 0 and 1) and to slot 2's RAM window. Without this a
 // game that keeps the banks it started with (Addams Family, Alex Kidd)
 // ran on whatever the card left there: black or white screen.
+#ifdef GGSWAN_COLECO
+// (the last bank: 4000h-7FFFh of the cartridge's bank, behind ROM window 0
+// with the BIOS; ROM window 1 belongs to the banks at C000h-FFFFh)
+const uint8_t GGFAR *gg_platform_cv_fixed(void) {
+    return MK_FP(0x2000, 0x4000);
+}
+const uint8_t GGFAR *gg_platform_cv_bank(uint8_t bank) {
+    outportw(WS_CART_EXTBANK_ROM1_PORT, CV_MEGA_BANK + (bank >> 2));
+    uint16_t *st = (uint16_t*) 0x8800;
+    uint16_t seg = (uint16_t) (0x2400u + ((uint16_t) (bank & 3) << 10));
+    for (uint8_t p = 48; p < 64; p++)
+        st[p] = seg;
+    drc_st.keys[0] = (uint8_t) (bank + 1);
+    return MK_FP(0x3000, (uint16_t) ((bank & 3) << 14));
+}
+#endif
 static void st_windows_restore(void) {
+#ifdef GGSWAN_COLECO
+    outportw(WS_CART_EXTBANK_ROM0_PORT, GG_PSRAM_FIRST_BANK);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, gg.rom_banks > 2
+        ? CV_MEGA_BANK + (gg.cv_bank >> 2) : GG_PSRAM_FIRST_BANK + (drc_st.keys[2] >> 2));
+#else
     outportw(WS_CART_EXTBANK_ROM0_PORT, GG_PSRAM_FIRST_BANK + (drc_st.keys[1] >> 2));
     outportw(WS_CART_EXTBANK_ROM1_PORT, GG_PSRAM_FIRST_BANK + (drc_st.keys[2] >> 2));
+#endif
     ws_ram_window_restore();
 }
 
@@ -4075,6 +4142,10 @@ static void cfg_io_begin(void) {
 static void cfg_io_end(void) {
 #ifdef GGSWAN_SF7000
     outportw(WS_CART_EXTBANK_ROM0_PORT, SG_TABLE_BANK);   // (the VRAM: sg_video.inc)
+#elif defined(GGSWAN_COLECO)
+    outportw(WS_CART_EXTBANK_ROM0_PORT, GG_PSRAM_FIRST_BANK);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, gg.rom_banks > 2
+        ? CV_MEGA_BANK + (gg.cv_bank >> 2) : GG_PSRAM_FIRST_BANK + (drc_st.keys[2] >> 2));
 #else
     outportw(WS_CART_EXTBANK_ROM0_PORT, GG_PSRAM_FIRST_BANK + (drc_st.keys[1] >> 2));
     outportw(WS_CART_EXTBANK_ROM1_PORT, GG_PSRAM_FIRST_BANK + (drc_st.keys[2] >> 2));
@@ -4571,6 +4642,11 @@ int main(void) {
         // (and above the bank of the screen's tables: sg_video.inc)
         if (code_bank <= SG_TABLE_BANK)
             fail("CODE BANK", code_bank);
+#ifdef GGSWAN_COLECO
+        // (and above the MegaCart's banks)
+        if (banks > 2 && code_bank < CV_MEGA_BANK + ((banks + 3) >> 2))
+            fail("CODE BANK", code_bank);
+#endif
 #endif
         // X4 (X left) held: diagnostics, the recompiler without patches
         // 29-32 (see drc_rt.h)

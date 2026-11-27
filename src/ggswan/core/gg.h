@@ -158,6 +158,7 @@ typedef struct {
 #ifdef GGSWAN_COLECO
     uint8_t cv_ctrl_mode;   // 0: keypad (80h-9Fh), 1: joystick (C0h-DFh)
     uint8_t cv_keypad;      // 0-9, 10 '*', 11 '#', FFh none
+    uint8_t cv_bank;        // MegaCart: 16 KiB bank mapped at C000h-FFFFh
 #endif
 } gg_t;
 
@@ -242,6 +243,12 @@ const uint8_t GGFAR *z80_read_span(uint16_t a, uint16_t *len);
 
 /// Pointer to ROM bank "bank" (16 KiB) for slot 0..2.
 const uint8_t GGFAR *gg_platform_bank(uint8_t slot, uint16_t bank);
+#ifdef GGSWAN_COLECO
+/// MegaCart: map 16 KiB bank at C000h-FFFFh (ROM1 window and segtab).
+const uint8_t GGFAR *gg_platform_cv_bank(uint8_t bank);
+/// MegaCart: the last bank, at 8000h-BFFFh (not through the bank window).
+const uint8_t GGFAR *gg_platform_cv_fixed(void);
+#endif
 /// Cartridge RAM (32 KiB), mapped at $8000 when enabled.
 uint8_t GGFAR *gg_platform_cart_ram(uint8_t page);
 /// Called at the start of each line, before the CPU runs it (only with
@@ -287,6 +294,10 @@ extern uint8_t gg_every_line;
 uint16_t gg_current_line(void);
 /// Recompute the slot mapping from gg.mapper.
 void gg_remap(void);
+#ifdef GGSWAN_COLECO
+/// MegaCart: select 16 KiB bank at C000h-FFFFh (masked to rom_banks).
+void cv_megacart_bank(uint8_t bank);
+#endif
 /// Run one frame (262 lines).
 void gg_run_frame(void);
 /// For a CPU core that ran out of cycles inside a frame (left: its cycles
