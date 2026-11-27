@@ -32,6 +32,7 @@ void settings_reset(void) {
     memset(&settings, 0, sizeof(settings));
     lang_keys = lang_keys_en;
     settings.accent_color = SETTING_THEME_ACCENT_COLOR_DEFAULT;
+    settings.accent_color_high |= SETTING_THEME_SCROLL_LONG_NAMES;   // (SwanShellDX: long names scroll by default)
     settings.mcu_spi_speed = SETTING_MCU_SPI_SPEED_24MHZ;
     settings.joy_repeat_first_ticks = 18;
     settings.joy_repeat_next_ticks = 5;
