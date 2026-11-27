@@ -8,8 +8,8 @@
 ; and 1D47h) and the RAM the functions keep (7020h-702Ah, 73B9h-73FFh)
 ; are where the documentation puts them.
 ;
-; What is not here: the mobile objects (type 1: no game seen uses them),
-; the logo screen (a cartridge starts at once).
+; What is not here: the mobile objects (type 1: no game seen uses them).
+; In place of the logo screen: a title screen of its own, CUSTOM BIOS.
 ;
 ; host/mkcvbios.py assembles this (z80asm) into core/cv_bios.h.
 ; SPDX-License-Identifier: GPL-3.0-or-later
@@ -105,7 +105,8 @@ rand_gen:
 ; ---- the start ----
 ; 55 AA at 8000h: the cartridge at once. AA 55: what the logo screen
 ; leaves (the PSG silent, the controllers and the VDP set, the font in
-; the patterns), then the cartridge, without the logo's 11 seconds.
+; the patterns), a title screen of 3 seconds (title_screen), then the
+; cartridge.
 power_up:
  ld hl,(CARTRIDGE)
  ld a,h
@@ -135,6 +136,7 @@ power_up:
  call write_vram
  ld hl,4
  ld (SAVED_COUNT),hl
+ call title_screen
 go_cart:
  ld hl,(START_GAME)
  jp (hl)
@@ -2889,6 +2891,84 @@ gr_2:
  ld d,0
  ld (SAVED_COUNT),de
  ret
+
+; the title screen of a cartridge whose header starts AAh 55h, three
+; seconds: "CUSTOM BIOS" where the original has its logo, then the
+; cartridge's own two lines and year (at 8024h: "A/B/YEAR"), B above A
+title_screen:
+ ld hl,ts_name
+ ld de,1800h+5*32+10
+ ld bc,11
+ call write_vram
+ ld hl,8024h
+ call ts_field
+ push de             ; line A
+ push bc
+ call ts_field       ; line B
+ push hl             ; (the year)
+ ex de,hl
+ ld de,1800h+10*32
+ call ts_line
+ pop hl
+ pop bc
+ pop de
+ push hl
+ ex de,hl
+ ld de,1800h+13*32
+ call ts_line
+ ld hl,ts_copy
+ ld de,1800h+16*32+13
+ ld bc,2
+ call write_vram
+ pop hl
+ ld de,1800h+16*32+15
+ ld bc,4
+ call write_vram
+ ld bc,01C0h         ; the picture on (no interrupt)
+ call write_register
+ ld b,180
+ts_1:
+ in a,(VDP_CTRL)
+ts_2:
+ in a,(VDP_CTRL)
+ rla
+ jr nc,ts_2
+ djnz ts_1
+ ld hl,1800h
+ ld de,300h
+ xor a
+ call fill_vram
+ ld bc,0180h
+ jp write_register
+ts_field:            ; HL: the text up to '/' -> DE its start, C its
+ ld d,h              ; length (32 at most), HL after the '/'
+ ld e,l
+ ld bc,0
+ts_f1:
+ ld a,(hl)
+ inc hl
+ cp '/'
+ ret z
+ ld a,c
+ cp 32
+ jr z,ts_f1
+ inc c
+ jr ts_f1
+ts_line:             ; C characters from HL centred on the row at DE
+ ld a,32
+ sub c
+ srl a
+ add a,e
+ ld e,a
+ ld b,0
+ ld a,c
+ or a
+ ret z
+ jp write_vram
+ts_name:
+ db "CUSTOM BIOS"
+ts_copy:
+ db 1Dh," "
 
 ; ---- the jump table ----
  ds 1F61h-$,0FFh

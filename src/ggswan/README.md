@@ -350,8 +350,10 @@ documentation of the OS 7' functions and from what they are seen to do
 when a test program calls them, and has none of the original's code. The
 entry points, the data games read directly (0069h-006Dh, the font at
 158Bh, the VDP ports at 1D43h and 1D47h) and the RAM the functions keep
-are where the documentation puts them. A cartridge starts at once,
-without the logo screen. What it has so far:
+are where the documentation puts them. In place of the ColecoVision
+logo, a cartridge whose header asks for it (AAh 55h) gets a title screen
+of 3 seconds (patch 297): CUSTOM BIOS, then the cartridge's own lines
+and year from its header. What it has so far:
 
 | Part | State |
 |---|---|
