@@ -177,6 +177,7 @@ typedef struct {
     uint16_t vram_addr;    // IRAM address of the Game Gear VRAM
     uint16_t nt_stub_off;  // routine updating the screen map after a name
                            // table write (SI = VRAM address written)
+    uint16_t nt_run_off;   // batch name table run (ES:BX src, SI va, DI k; CF=1 fallback)
     uint16_t outi_off;     // routine for runs of OUTI (drc_emit_run_stub),
                            // OUTD's at outi_off + DRC_OUTD_DELTA
     uint16_t ctl_off;      // routine for OUT (BFh),A (drc_emit_ctl_stub; 0: helper)
@@ -259,7 +260,11 @@ typedef struct {
 } drc_env_t;
 
 #define DRC_OUTD_DELTA 0xD30   // (after the other routines: OUTI's has the room up to LDI's)
+#ifdef GGSWAN_SG1000
 #define DRC_LDD_DELTA 0xC0
+#else
+#define DRC_LDD_DELTA 0x110
+#endif
 
 typedef struct {
     uint16_t length;       // bytes of x86 code written

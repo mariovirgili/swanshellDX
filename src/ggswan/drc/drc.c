@@ -1823,7 +1823,12 @@ uint16_t drc_emit_run_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
             B(0xF6); B(0xC2); B(0x10);               // test dl, 10h
             n1 = jcc8(0x75);                         // jnz nofast (wrap)
             B(0xF6); B(0xC2); B(0x08);               // test dl, 8
+#ifndef GGSWAN_SG1000
+            B(0x75); B(3);                           // jnz +3
+            B(0xE9); W(0); uint8_t *live = o - 2;    // jmp live
+#else
             uint8_t *live = jcc8(0x74);              // jz live
+#endif
             B(0xF6); B(0xC2); B(0x03);               // test dl, 3
             n3 = jcc8(0x75);                         // jnz nofast (sprite table,
                                                      // or a run from tile data into
@@ -1840,15 +1845,53 @@ uint16_t drc_emit_run_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
             land8(cram);
             B(0xE9); W((uint16_t) (loop - (o + 2)));     // jmp loop
             land8(dolog);
+#ifndef GGSWAN_SG1000
+            // Append directly to the open deferred log entry when contiguous
+            // (log_next == si and old_len + k <= 255), and keep log_next valid
+            // so following OUT (BE),A / CLS writes stay on the fast path.
+            B(0x3B); B(0x36); W(SA(log_next));       // cmp si, [log_next]
+            uint8_t *dl_new1 = jcc8(0x75);           // jne new_ent
+            B(0x56);                                 // push si (va)
+            B(0x8B); B(0x36); W(SA(log_last));       // mov si, [log_last]
+            B(0x8A); B(0x64); B(0x02);               // mov ah, [si + 2] (old_len)
+            B(0x89); B(0xFA);                        // mov dx, di (dl = k)
+            B(0x00); B(0xD4);                        // add ah, dl (new_len)
+            uint8_t *dl_ovf = jcc8(0x72);            // jc new_pop (> 255)
+            B(0x88); B(0x64); B(0x02);               // mov [si + 2], ah
+            B(0x5E);                                 // pop si (va)
+            B(0x8B); B(0x3E); W(SA(log_top));        // mov di, [log_top]
+            B(0x01); B(0x16); W(SA(log_top));        // add [log_top], dx
+            B(0x89); B(0x36); W(SA(log_next));       // mov [log_next], si
+            B(0x01); B(0x16); W(SA(log_next));       // add [log_next], dx (va + k)
+            B(0x80); B(0xFC); B(0xFF);               // cmp ah, 255
+            uint8_t *dl_app = jcc8(0x75);            // jne app_go
+            B(0xC7); B(0x06); W(SA(log_next)); W(0xFFFF);   // mov word [log_next], FFFFh
+            uint8_t *dl_app2 = jcc8(0xEB);           // jmp app_go
+            land8(dl_ovf);
+            B(0x5E);                                 // pop si (va)
+            B(0x89); B(0xFA);                        // mov dx, di (k)
+            B(0x03); B(0x16); W(SA(log_top));        // add dx, [log_top]
+            B(0x83); B(0xC2); B(0x03);               // add dx, 3
+            land8(dl_new1);
+#endif
             B(0x57);                                 // push di (k)
             B(0x8B); B(0x3E); W(SA(log_top));        // mov di, [log_top]
             B(0x89); B(0x16); W(SA(log_top));        // mov [log_top], dx
             B(0x89); B(0x3E); W(SA(log_last));       // mov [log_last], di (this entry)
+#ifdef GGSWAN_SG1000
             B(0xC7); B(0x06); W(SA(log_next)); W(0xFFFF);   // mov word [log_next], FFFFh
+#endif
             B(0x89); B(0x35);                        // mov [di], si (VRAM address)
             B(0x5A);                                 // pop dx (k)
+#ifndef GGSWAN_SG1000
+            B(0x89); B(0x36); W(SA(log_next));       // mov [log_next], si
+            B(0x01); B(0x16); W(SA(log_next));       // add [log_next], dx (va + k)
+#endif
             B(0x88); B(0x55); B(0x02);               // mov [di + 2], dl (length)
             B(0x83); B(0xC7); B(0x03);               // add di, 3
+#ifndef GGSWAN_SG1000
+            land8(dl_app); land8(dl_app2);
+#endif
             B(0x28); B(0xD5);                        // sub ch, dl (B -= k)
             // a short run (Shinobi's OUTI / OUTI): a byte loop, cheaper
             // than setting up REP MOVSB with DS and ES swapped
@@ -1869,7 +1912,11 @@ uint16_t drc_emit_run_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
             B(0xC6); B(0x06); W(VA(latch_full)); B(0);   // mov byte [latch_full], 0
             B(0x5A);                                 // pop dx
             B(0xE9); W((uint16_t) (flags - (o + 2)));    // jmp flags
+#ifndef GGSWAN_SG1000
+            { uint16_t r_ = (uint16_t) (o - (live + 2)); live[0] = (uint8_t) r_; live[1] = (uint8_t) (r_ >> 8); }
+#else
             land8(live);
+#endif
             B(0xF6); B(0xC2); B(0x03);               // test dl, 3 (name or sprite table)
             B(0x75); B(3);                           // jnz +3
             B(0xE9); W(0);                           // jmp plain (tile data, not deferred)
@@ -1879,10 +1926,15 @@ uint16_t drc_emit_run_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
             B(0xE9); W(0);                           // jmp not_nt (sprite table only)
             uint8_t *not_nt = o - 2;
             B(0xF6); B(0xC2); B(0x02);               // test dl, 2 (both)
+#ifndef GGSWAN_SG1000
+            B(0x74); B(3);                           // jz +3
+            B(0xE9); W((uint16_t) (nofast - (o + 2)));   // jmp nofast
+#else
 #ifdef GGSWAN_HOST
             if (o + 2 - nofast > 128) { extern void abort(void); abort(); }   // (short jump too far)
 #endif
             B(0x75); B((uint8_t) (nofast - (o + 1)));    // jnz nofast (backwards)
+#endif
             /*
              * Name table (live): the run to VRAM at once, then the name
              * table routine once for each word it touched (it converts the
@@ -1906,7 +1958,16 @@ uint16_t drc_emit_run_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
             B(0x89); B(0xDE);                        // mov si, bx
             B(0x1E); B(0x06); B(0x1F); B(0x07);      // push ds; push es; pop ds; pop es
             B(0xFC);                                 // cld
+#ifndef GGSWAN_SG1000
+            B(0xF6); B(0xC1); B(0x01);               // test cl, 1
+            B(0x75); B(0x06);                        // jnz +6 (odd: cmpsb)
+            B(0xD1); B(0xE9);                        // shr cx, 1
+            B(0xF3); B(0xA7);                        // repe cmpsw
+            B(0xEB); B(0x02);                        // jmp +2
             B(0xF3); B(0xA6);                        // repe cmpsb
+#else
+            B(0xF3); B(0xA6);                        // repe cmpsb
+#endif
             B(0x8A); B(0x64); B(0xFF);               // mov ah, [si - 1] (the last one compared)
             B(0x06); B(0x1F);                        // push es; pop ds (DS, ES: data)
             B(0x59);                                 // pop cx
@@ -1930,6 +1991,18 @@ uint16_t drc_emit_run_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
             B(0x83); B(0xE6); B(0x0E);               // and si, 14
             B(0x8E); B(0x84); W(SA(segtab));         // mov es, [si + segtab]
             B(0x5E);                                 // pop si
+#ifndef GGSWAN_SG1000
+            if (e->nt_run_off) {
+                // Batch word-aligned Name Table update: skips unchanged words
+                // and caches nt_rows/prio_on per row instead of calling put_nt
+                // on every word (~3.5x faster on changed words, ~10x on unchanged).
+                call_near(e->nt_run_off);
+                uint8_t *nt_slow = jcc8(0x72);       // jc nt_slow (odd start or length)
+                B(0x5A);                             // pop dx
+                B(0xE9); W((uint16_t) (flags - (o + 2)));    // jmp flags
+                land8(nt_slow);
+            }
+#endif
             B(0x89); B(0xFA);                        // mov dx, di (k)
             B(0x28); B(0xD5);                        // sub ch, dl (B -= k)
             B(0x51);                                 // push cx
@@ -2351,7 +2424,11 @@ uint16_t drc_emit_ldi_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
     B(0x89); B(0xDE);                                // mov si, bx
     emit_segtab_si();
     uint8_t *to_fast = 0;
+#ifndef GGSWAN_SG1000
+    if (!env->no_fast) {
+#else
     if (!dec && !env->no_fast) {
+#endif
         B(0xE9); W(0); to_fast = o - 2;              // jmp FAST (at the end)
     }
     uint16_t src_mask = ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu;
@@ -2428,6 +2505,154 @@ uint16_t drc_emit_ldi_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         uint16_t rel = (uint16_t) (fast_at - (uint16_t) (to_fast + 2 - o_start));
         to_fast[0] = (uint8_t) rel;
         to_fast[1] = (uint8_t) (rel >> 8);
+#ifndef GGSWAN_SG1000
+        if (!dec) {
+            /*
+             * LDI FAST (GG/SMS): REP MOVSW + optional MOVSB (2 cycles/byte)
+             * when DE..DE+k-1 is in work RAM and HL..HL+k-1 in one 8 KiB page.
+             * The sole case where word copy differs from byte-by-byte LDI is
+             * RAM fill (HL >= C000h && ((DE - HL) & 1FFFh) == 1), handled with
+             * REP STOSW + optional STOSB at the same 2 cycles/byte.
+             */
+            B(0x80); B(0xFE); B(0xC0);
+            uint8_t *n1 = jcc8(0x72);                // jb loop (not work RAM)
+            B(0x80); B(0xFE); B(0xE0);
+            uint8_t *n0 = jcc8(0x73);                // jae loop (mirror/mapper)
+            B(0x89); B(0xD6);                        // mov si, dx
+            B(0x01); B(0xFE);                        // add si, di
+            B(0x81); B(0xFE); W(0xE000);
+            uint8_t *n2 = jcc8(0x77);                // ja loop (leaves work RAM)
+            B(0x89); B(0xDE);                        // mov si, bx
+            B(0x81); B(0xE6); W(0x1FFF);             // and si, 1FFFh
+            B(0x01); B(0xFE);                        // add si, di
+            B(0x81); B(0xFE); W(0x2000);
+            uint8_t *n3 = jcc8(0x77);                // ja loop (next 8 KiB page)
+            uint8_t *go_ldi = jcc8(0xEB);            // jmp go_ldi
+            land8(n0); land8(n1); land8(n2); land8(n3);
+            B(0xE9); W((uint16_t) (loop - (o + 2))); // jmp loop
+            land8(go_ldi);
+            B(0x51);                                 // push cx (save BC)
+            B(0x89); B(0xF9);                        // mov cx, di (k)
+            B(0x89); B(0xF8);                        // mov ax, di (k)
+            B(0x89); B(0xD7);                        // mov di, dx
+            B(0x81); B(0xC7); W(env->ram_delta);     // add di, ram_delta
+            // Check 1-byte forward overlap fill: HL >= C000h && ((DE - HL) & 1FFFh) == 1
+            B(0x81); B(0xFB); W(0xC000);             // cmp bx, C000h
+            uint8_t *do_mov = jcc8(0x72);            // jb do_mov (ROM -> RAM)
+            B(0x89); B(0xD6);                        // mov si, dx
+            B(0x29); B(0xDE);                        // sub si, bx (DE - HL)
+            B(0x81); B(0xE6); W(0x1FFF);             // and si, 1FFFh
+            B(0x83); B(0xFE); B(1);                  // cmp si, 1
+            uint8_t *do_mov2 = jcc8(0x75);           // jne do_mov
+            B(0x50);                                 // push ax (k)
+            B(0x26); B(0x8A); B(0x07);               // mov al, es:[bx]
+            B(0x88); B(0xC4);                        // mov ah, al
+            B(0x1E); B(0x07);                        // push ds; pop es (ES = 0)
+            B(0xFC);                                 // cld
+            B(0xD1); B(0xE9);                        // shr cx, 1
+            B(0xF3); B(0xAB);                        // rep stosw
+            B(0x73); B(0x01); B(0xAA);               // jnc +1; stosb
+            B(0x58);                                 // pop ax (k)
+            uint8_t *adv = jcc8(0xEB);               // jmp adv
+            land8(do_mov); land8(do_mov2);
+            B(0x89); B(0xDE);                        // mov si, bx
+            B(0x1E); B(0x06); B(0x1F); B(0x07);      // push ds; push es; pop ds; pop es
+            B(0xFC);                                 // cld
+            B(0xD1); B(0xE9);                        // shr cx, 1
+            B(0xF3); B(0xA5);                        // rep movsw
+            B(0x73); B(0x01); B(0xA4);               // jnc +1; movsb
+            B(0x06); B(0x1F);                        // push es; pop ds (DS = ES = 0)
+            land8(adv);
+            B(0x01); B(0xC3);                        // add bx, ax (HL += k)
+            B(0x01); B(0xC2);                        // add dx, ax (DE += k)
+            B(0x59);                                 // pop cx
+            B(0x29); B(0xC1);                        // sub cx, ax (BC -= k)
+            B(0xE9); W((uint16_t) (flags - (o + 2))); // jmp flags
+        } else {
+            /*
+             * LDD FAST (GG/SMS): avoids the ~31 cycles/byte loop when
+             * DE-k+1..DE stays in work RAM and HL-k+1..HL stays in one 8 KiB
+             * slice. Disjoint (ROM->RAM or |hl_off - de_off| >= k) or equal
+             * runs copy forwards with CLD + REP MOVSW (DF always 0!); backward
+             * fill (HL >= C000h && hl_off - de_off == 1) uses REP STOSW.
+             */
+            B(0x80); B(0xFE); B(0xC0);
+            uint8_t *n1 = jcc8(0x72);                // jb loop (not work RAM)
+            B(0x80); B(0xFE); B(0xE0);
+            uint8_t *n0 = jcc8(0x73);                // jae loop (mirror/mapper)
+            B(0x89); B(0xD6);                        // mov si, dx
+            B(0x81); B(0xE6); W(0x1FFF);             // and si, 1FFFh (de_off)
+            B(0x46);                                 // inc si (de_off + 1)
+            B(0x39); B(0xFE);                        // cmp si, di (de_off + 1 >= k?)
+            uint8_t *n2 = jcc8(0x72);                // jb loop (underflows C000h)
+            B(0x89); B(0xDE);                        // mov si, bx
+            B(0x81); B(0xE6); W(0x1FFF);             // and si, 1FFFh (hl_off)
+            B(0x46);                                 // inc si (hl_off + 1)
+            B(0x39); B(0xFE);                        // cmp si, di (hl_off + 1 >= k?)
+            uint8_t *n3 = jcc8(0x72);                // jb loop (crosses 8 KiB page)
+            uint8_t *n4 = 0, *n5 = 0;
+            B(0x81); B(0xFB); W(0xC000);             // cmp bx, C000h
+            uint8_t *d_mov0 = jcc8(0x72);            // jb d_mov (ROM -> RAM: disjoint)
+            B(0x89); B(0xDE);                        // mov si, bx
+            B(0x81); B(0xE6); W(0x1FFF);             // and si, 1FFFh (hl_off)
+            B(0x89); B(0xD0);                        // mov ax, dx
+            B(0x25); W(0x1FFF);                      // and ax, 1FFFh (de_off)
+            B(0x29); B(0xC6);                        // sub si, ax (hl_off - de_off)
+            uint8_t *d_mov1 = jcc8(0x74);            // je d_mov (same addr)
+            uint8_t *d_neg = jcc8(0x7C);             // jl d_neg (de_off > hl_off)
+            B(0x83); B(0xFE); B(1);                  // cmp si, 1
+            uint8_t *d_fill = jcc8(0x74);            // je d_fill (backward fill!)
+            B(0x39); B(0xFE);                        // cmp si, di (hl_off - de_off >= k?)
+            n4 = jcc8(0x72);                         // jb loop (overlap: byte loop)
+            uint8_t *d_mov2 = jcc8(0xEB);            // jmp d_mov
+            land8(d_neg);
+            B(0xF7); B(0xDE);                        // neg si (de_off - hl_off > 0)
+            B(0x39); B(0xFE);                        // cmp si, di (de_off - hl_off >= k?)
+            n5 = jcc8(0x72);                         // jb loop (overlap: byte loop)
+            uint8_t *d_mov3 = jcc8(0xEB);            // jmp d_mov
+            land8(n0); land8(n1); land8(n2); land8(n3); land8(n4); land8(n5);
+            B(0xE9); W((uint16_t) (loop - (o + 2))); // jmp loop
+            land8(d_mov0); land8(d_mov1); land8(d_mov2); land8(d_mov3);
+            B(0x51);                                 // push cx
+            B(0x89); B(0xF9);                        // mov cx, di (k)
+            B(0x89); B(0xF8);                        // mov ax, di (k)
+            B(0x89); B(0xDE);                        // mov si, bx
+            B(0x29); B(0xC6);                        // sub si, ax
+            B(0x46);                                 // inc si (HL - k + 1)
+            B(0x89); B(0xD7);                        // mov di, dx
+            B(0x29); B(0xC7);                        // sub di, ax
+            B(0x81); B(0xC7); W((uint16_t) (env->ram_delta + 1));   // add di, ram_delta + 1
+            B(0x1E); B(0x06); B(0x1F); B(0x07);      // push ds; push es; pop ds; pop es
+            B(0xFC);                                 // cld
+            B(0xD1); B(0xE9);                        // shr cx, 1
+            B(0xF3); B(0xA5);                        // rep movsw
+            B(0x73); B(0x01); B(0xA4);               // jnc +1; movsb
+            B(0x06); B(0x1F);                        // push es; pop ds (DS = ES = 0)
+            uint8_t *d_adv = jcc8(0xEB);             // jmp d_adv
+            land8(d_fill);
+            B(0x51);                                 // push cx
+            B(0x89); B(0xF9);                        // mov cx, di (k)
+            B(0x57);                                 // push di (k)
+            B(0x89); B(0xD0);                        // mov ax, dx
+            B(0x29); B(0xF8);                        // sub ax, di
+            B(0x05); W((uint16_t) (env->ram_delta + 1)); // add ax, ram_delta + 1
+            B(0x89); B(0xC7);                        // mov di, ax (DE - k + 1 + ram)
+            B(0x26); B(0x8A); B(0x07);               // mov al, es:[bx]
+            B(0x88); B(0xC4);                        // mov ah, al
+            B(0x1E); B(0x07);                        // push ds; pop es (ES = 0)
+            B(0xFC);                                 // cld
+            B(0xD1); B(0xE9);                        // shr cx, 1
+            B(0xF3); B(0xAB);                        // rep stosw
+            B(0x73); B(0x01); B(0xAA);               // jnc +1; stosb
+            B(0x58);                                 // pop ax (k)
+            land8(d_adv);
+            B(0x29); B(0xC3);                        // sub bx, ax (HL -= k)
+            B(0x29); B(0xC2);                        // sub dx, ax (DE -= k)
+            B(0x59);                                 // pop cx
+            B(0x29); B(0xC1);                        // sub cx, ax (BC -= k)
+            B(0xE9); W((uint16_t) (flags - (o + 2))); // jmp flags
+        }
+#else
         B(0x80); B(0xFE); B((uint8_t) (ENV_RAM_BASE >> 8));
         uint8_t *n1 = jcc8(0x72);                    // jb loop (not work RAM)
         B(0x80); B(0xFE); B((uint8_t) (ENV_RAM_END >> 8));
@@ -2466,6 +2691,7 @@ uint16_t drc_emit_ldi_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0xE9); W((uint16_t) (flags - (o + 2)));    // jmp flags
         land8(n0); land8(n1); land8(n2); land8(n3);
         B(0xE9); W((uint16_t) (loop - (o + 2)));     // jmp loop
+#endif
     }
     return (uint16_t) (o - o_start);
 }

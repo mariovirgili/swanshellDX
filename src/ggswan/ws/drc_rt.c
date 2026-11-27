@@ -47,7 +47,12 @@ uint16_t drc_entry[2];   // far pointer used by drc_enter: offset, segment
 #define STUB_TROW   0x0E90   // OUTI x 3 / OUT (BEh),A: a tile row (drc.c)
 #define STUB_CRAM   0x01E0   // a byte to CRAM
 #define STUB_OUTI   0x0240   // (OUTD: + DRC_OUTD_DELTA)
+#ifdef GGSWAN_SG1000
 #define STUB_LDI    0x0600   // (LDD: + DRC_LDD_DELTA)
+#else
+#define STUB_LDI    0x1220   // (LDD: + DRC_LDD_DELTA; GG/SMS: word-copy + LDD fast)
+#define STUB_NT_RUN 0x1440   // batch name table run (put_nt_run)
+#endif
 #define STUB_HCALL  0x0730   // helpers called without leaving the block
 #define STUB_LINE   0x0780   // the exits' common part, the line routine
 #define STUB_CTL    0x0920   // OUT (BFh),A
@@ -58,7 +63,11 @@ uint16_t drc_entry[2];   // far pointer used by drc_enter: offset, segment
 #define STUB_VWAIT  0x1110   // IN A,(7Eh) / CP n|AND A|OR A / JR|JP cc back (drc.c)
 // (the VWAIT stub is 10Dh bytes since patch 253; only the host build checks
 // that the stubs fit)
+#ifdef GGSWAN_SG1000
 #define CACHE_START 0x1220
+#else
+#define CACHE_START 0x1540
+#endif
 // translation buffer in free IRAM (between the font tiles and the mask tile)
 #ifdef GGSWAN_SG1000
 // sgswan: A600h-BEFFh are tiles there (main.c, sg_video.inc: the Game
@@ -675,6 +684,136 @@ static uint16_t put_nt(uint8_t *stub, uint16_t at) {
     return (uint16_t) (p - stub);
 }
 
+#ifndef GGSWAN_SG1000
+/*
+ * Batch Name Table run (at STUB_NT_RUN, called from STUB_OUTI on live NT
+ * writes): ES:BX = source bytes (inside one 8 KiB page), SI = VRAM start,
+ * DI = k bytes, CX = Z80 BC, AL = Z80 A (preserved). When SI and DI are even,
+ * updates VRAM word-by-word (skipping unchanged words), caches nt_rows[] per
+ * 64-byte row, and updates WS map1/map2 without per-word put_nt calls.
+ * Returns CF = 0 with BX += k, B -= k, AH = last byte, read_buffer, addr,
+ * latch_full updated; or CF = 1 (nothing changed) if SI or DI is odd.
+ */
+static uint16_t put_nt_run(uint8_t *stub, uint16_t at) {
+    uint8_t *p = stub + at;
+    uint16_t a;
+#define PB(x) (*p++ = (x))
+#define PW(x) (a = (x), *p++ = a, *p++ = a >> 8)
+#define V_(f) ((uint16_t) (env.vdp_addr + offsetof(gg_vdp_t, f)))
+#define S_(f) ((uint16_t) (env.state_addr + offsetof(drc_state_t, f)))
+    uint16_t map1 = ws_map1_iram();
+    uint16_t map2 = ws_map2_iram();
+    uint16_t nt = S_(nt_base);
+    uint16_t rows = S_(nt_rows);
+    uint16_t ntf = S_(nt_flags);
+    uint16_t prio = S_(prio_on);
+    uint16_t arg = S_(arg);
+    PB(0xF7); PB(0xC6); PW(0x0001);                  // test si, 1
+    PB(0x75); uint8_t *f1 = p++;                     // jnz fail
+    PB(0xF7); PB(0xC7); PW(0x0001);                  // test di, 1
+    PB(0x74); uint8_t *ok = p++;                     // jz ok
+    *f1 = (uint8_t) (p - (f1 + 1));
+    PB(0xF9); PB(0xC3);                              // fail: stc; ret
+    *ok = (uint8_t) (p - (ok + 1));
+    PB(0x89); PB(0xFA);                              // mov dx, di (k)
+    PB(0x28); PB(0xD5);                              // sub ch, dl (B -= k)
+    PB(0x50); PB(0x51); PB(0x55);                    // push ax (AL), cx (BC), bp
+    PB(0x89); PB(0xF9);                              // mov cx, di
+    PB(0xD1); PB(0xE9);                              // shr cx, 1 (words = k / 2)
+    uint8_t *reload = p;
+    PB(0x89); PB(0xF0);                              // reload: mov ax, si
+    PB(0x2B); PB(0x06); PW(nt);                      // sub ax, [nt_base]
+    PB(0x89); PB(0xC5);                              // mov bp, ax
+    PB(0x83); PB(0xE5); PB(0x3E);                    // and bp, 3Eh (col * 2)
+    PB(0xC1); PB(0xE8); PB(0x05);                    // shr ax, 5
+    PB(0x25); PW(0x00FE);                            // and ax, 00FEh (row * 2)
+    PB(0x89); PB(0xC7);                              // mov di, ax
+    PB(0x8B); PB(0x85); PW(rows + 2 * DRC_NT_ROWS);  // mov ax, [di + rows_2nd]
+    PB(0xA3); PW(arg);                               // mov [arg], ax (r1)
+    PB(0x8B); PB(0xBD); PW(rows);                    // mov di, [di + rows_1st] (r0)
+    uint8_t *wloop = p;
+    PB(0x26); PB(0x8B); PB(0x07);                    // wloop: mov ax, es:[bx]
+    PB(0x83); PB(0xC3); PB(0x02);                    // add bx, 2
+    PB(0x3B); PB(0x84); PW(env.vram_addr);           // cmp ax, [si + vram]
+    PB(0x74); uint8_t *same = p++;                   // je wnext (unchanged!)
+    PB(0x89); PB(0x84); PW(env.vram_addr);           // mov [si + vram], ax
+    PB(0x89); PB(0xC2);                              // mov dx, ax
+    PB(0x81); PB(0xE2); PW(0x01FF);                  // and dx, 1FFh (tile)
+    PB(0x53);                                        // push bx
+    PB(0x89); PB(0xC3);                              // mov bx, ax
+    PB(0xC1); PB(0xEB); PB(0x08);                    // shr bx, 8
+    PB(0x88); PB(0xDC);                              // mov ah, bl (bit 4: prio)
+    PB(0x83); PB(0xE3); PB(0x0E);                    // and bx, 0Eh
+    PB(0x0B); PB(0x97); PW(ntf);                     // or dx, [bx + nt_flags]
+    PB(0x5B);                                        // pop bx
+    PB(0x83); PB(0xFF); PB(0xFF);                    // cmp di, -1
+    PB(0x74); uint8_t *s_r0 = p++;                   // je chk_r1
+    PB(0x89); PB(0x93); PW(map1);                    // mov [bp + di + map1], dx
+    *s_r0 = (uint8_t) (p - (s_r0 + 1));
+    PB(0x83); PB(0x3E); PW(arg); PB(0xFF);           // chk_r1: cmp word [arg], -1
+    PB(0x74); uint8_t *s_r1 = p++;                   // je chk_prio
+    PB(0x57);                                        // push di
+    PB(0x8B); PB(0x3E); PW(arg);                     // mov di, [arg]
+    PB(0x89); PB(0x93); PW(map1);                    // mov [bp + di + map1], dx
+    PB(0x5F);                                        // pop di
+    *s_r1 = (uint8_t) (p - (s_r1 + 1));
+    PB(0x80); PB(0x3E); PW(prio); PB(0x00);          // chk_prio: cmp byte [prio_on], 0
+    PB(0x74); uint8_t *no_p = p++;                   // je wnext
+    PB(0xF6); PB(0xC4); PB(0x10);                    // test ah, 10h
+    PB(0xB8); PW(WS_PRIO_BLANK);                     // mov ax, WS_PRIO_BLANK
+    PB(0x74); PB(0x02);                              // jz +2
+    PB(0x89); PB(0xD0);                              // mov ax, dx
+    PB(0x83); PB(0xFF); PB(0xFF);                    // cmp di, -1
+    PB(0x74); uint8_t *p_r0 = p++;                   // je p_r1
+    PB(0x89); PB(0x83); PW(map2);                    // mov [bp + di + map2], ax
+    *p_r0 = (uint8_t) (p - (p_r0 + 1));
+    PB(0x83); PB(0x3E); PW(arg); PB(0xFF);           // p_r1: cmp word [arg], -1
+    PB(0x74); uint8_t *p_r1 = p++;                   // je wnext
+    PB(0x57);                                        // push di
+    PB(0x8B); PB(0x3E); PW(arg);                     // mov di, [arg]
+    PB(0x89); PB(0x83); PW(map2);                    // mov [bp + di + map2], ax
+    PB(0x5F);                                        // pop di
+#ifdef GGSWAN_HOST
+    if (p - (same + 1) > 127) { printf("NT_RUN short jump too far\n"); exit(1); }
+#endif
+    *same = (uint8_t) (p - (same + 1));
+    *no_p = (uint8_t) (p - (no_p + 1));
+    *p_r1 = (uint8_t) (p - (p_r1 + 1));
+    PB(0x83); PB(0xC6); PB(0x02);                    // wnext: add si, 2
+    PB(0x49);                                        // dec cx
+    PB(0x74); uint8_t *done = p++;                   // jz wdone
+    PB(0x83); PB(0xC5); PB(0x02);                    // add bp, 2
+    PB(0x83); PB(0xFD); PB(0x40);                    // cmp bp, 64
+    {
+        int16_t rw = (int16_t) (wloop - (p + 2));
+        if (rw >= -128) {
+            PB(0x72); PB((uint8_t) rw);              // jb wloop
+        } else {
+            PB(0x73); PB(3);                         // jae +3
+            PB(0xE9);
+            uint16_t rwn = (uint16_t) (wloop - (p + 2));
+            PW(rwn);                                 // jmp wloop
+        }
+        PB(0xE9);
+        uint16_t rrn = (uint16_t) (reload - (p + 2));
+        PW(rrn);                                     // jmp reload
+    }
+    *done = (uint8_t) (p - (done + 1));
+    PB(0x81); PB(0xE6); PW(0x3FFF);                  // wdone: and si, 3FFFh
+    PB(0x89); PB(0x36); PW(V_(addr));                // mov [addr], si
+    PB(0xC6); PB(0x06); PW(V_(latch_full)); PB(0);   // mov byte [latch_full], 0
+    PB(0x5D); PB(0x59); PB(0x58);                    // pop bp, cx, ax (AL restored!)
+    PB(0x26); PB(0x8A); PB(0x67); PB(0xFF);          // mov ah, es:[bx - 1] (last byte)
+    PB(0x88); PB(0x26); PW(V_(read_buffer));         // mov [read_buffer], ah
+    PB(0xF8); PB(0xC3);                              // clc; ret
+#undef PB
+#undef PW
+#undef V_
+#undef S_
+    return (uint16_t) (p - stub);
+}
+#endif
+
 /*
  * CRAM (at STUB_CRAM): a byte (in val) written to the VDP data port with
  * code 3, as vdp_write_data and gg_platform_cram_write: the even byte is
@@ -1169,6 +1308,18 @@ void drc_rt_init(uint16_t bank) {
 #ifdef GGSWAN_HOST
         if (end > CACHE_START) { printf("NT stub: no room (%X)\n", end); exit(1); }
 #endif
+#ifndef GGSWAN_SG1000
+        env.nt_run_off = drc_no_fast ? 0 : STUB_NT_RUN;
+        {
+            uint16_t nt_run_end = put_nt_run(stub, STUB_NT_RUN);
+#ifdef GGSWAN_HOST
+            if (nt_run_end > CACHE_START) { printf("NT_RUN stub: no room (%X)\n", nt_run_end); exit(1); }
+            if (getenv("GGSWAN_STUBS")) printf("NT_RUN end %X\n", nt_run_end);
+#else
+            (void) nt_run_end;
+#endif
+        }
+#endif
         uint16_t l6 = drc_emit_cls_stub(&env, stub + STUB_CLS, STUB_CLS);
 #ifdef GGSWAN_HOST
         if (STUB_CTL + l5 > STUB_MAP || end > STUB_CLS || STUB_CLS + l6 > STUB_TROW) { printf("CLS stub: no room\n"); exit(1); }
@@ -1248,9 +1399,15 @@ void drc_rt_init(uint16_t bank) {
         uint16_t l4 = drc_emit_ldi_stub(&env, stub + STUB_LDI + DRC_LDD_DELTA, STUB_LDI + DRC_LDD_DELTA, 1);
 #ifdef GGSWAN_HOST
         if (getenv("GGSWAN_STUBS")) printf("stubs: NT end %X, CRAM end %X, OUTI %X, OUTD %X, LDI %X, LDD %X\n", end, cram_end, l1, l2, l3, l4);
+#ifdef GGSWAN_SG1000
         if (cram_end > STUB_OUTI || STUB_OUTI + l1 > STUB_LDI || STUB_OUTI + DRC_OUTD_DELTA < STUB_TROW + 0xE0
             || STUB_OUTI + DRC_OUTD_DELTA + l2 > STUB_NTW
             || l3 > DRC_LDD_DELTA || STUB_LDI + DRC_LDD_DELTA + l4 > STUB_HCALL) { printf("stubs too long\n"); exit(1); }
+#else
+        if (cram_end > STUB_OUTI || STUB_OUTI + l1 > STUB_HCALL || STUB_OUTI + DRC_OUTD_DELTA < STUB_TROW + 0xE0
+            || STUB_OUTI + DRC_OUTD_DELTA + l2 > STUB_NTW
+            || l3 > DRC_LDD_DELTA || STUB_LDI + DRC_LDD_DELTA + l4 > STUB_NT_RUN) { printf("stubs too long\n"); exit(1); }
+#endif
 #else
         (void) end; (void) cram_end; (void) l1; (void) l2; (void) l3; (void) l4;
 #endif
@@ -1278,6 +1435,7 @@ void drc_rt_init(uint16_t bank) {
     env.cram_off = 0;
     env.cls_off = 0;
     env.nt_stub_off = 0;
+    env.nt_run_off = 0;
     env.vcnt_off = 0;
     env.vwait_off = 0;
     env.outi_off = 0;
