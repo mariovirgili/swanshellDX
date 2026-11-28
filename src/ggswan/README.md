@@ -393,7 +393,14 @@ built-in BIOS's code: TEST_SIGNAL, TIME_MGR, READ_REGISTER and RAND_GEN
 (Donkey Kong in play: 106,462 -> 99,349 V30MZ cycles a frame, -7%). A
 first version calling C code through the recompiler's helper was slower
 (115,330): the helper's way in and out costs more than the timers' Z80
-code.
+code. Patch 302 adds WR_SPR_NM_TBL (the sprite table copied to the VRAM
+in the records' order, when each record is inside the RAM and the VDP
+address is an ordinary one; otherwise the BIOS's code does that record
+and the rest), a faster TEST_SIGNAL, and, in the game's code, VBlank
+polling loops that find the status still clear skip their empty turns
+at once (cycles and R charged as the loop would). PUTOBJ in C was tried
+and left out: it gives up on too many objects, and the BIOS's code then
+runs anyway, so the game got slower.
 
 The machine is the SG-1000's video chip (TMS9918A, as sgswan's: the
 256x192 picture, a 224x144 view of it that the Y buttons move, the whole

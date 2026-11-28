@@ -170,8 +170,8 @@ enum {
 /// cvswan: the BIOS entries (public jump table) done natively (inline V30MZ
 /// x86 in drc.c or C helper in cv_hle.inc) instead of Z80 code: 0 for others
 static inline uint8_t cv_hle_entry(uint16_t pc) {
-    // TEST_SIGNAL, TIME_MGR, READ_REGISTER, RAND_GEN
-    return pc == 0x1FD0 || pc == 0x1FD3 || pc == 0x1FDC || pc == 0x1FFD;
+    // WR_SPR_NM_TBL, TEST_SIGNAL, TIME_MGR, READ_REGISTER, RAND_GEN
+    return pc == 0x1FC4 || pc == 0x1FD0 || pc == 0x1FD3 || pc == 0x1FDC || pc == 0x1FFD;
 }
 #endif
 
