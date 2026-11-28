@@ -988,7 +988,7 @@ void drc_rt_rom_banks(uint16_t b) {
             // drc_st.map_val instead of Sega's work RAM mirror (FFFE/FFFF)
             uint8_t *stub = (uint8_t*) IRAM(BUF_ADDR);
             uint16_t map_end = put_map(stub, STUB_MAP, &map2_at, 1);
-            for (uint8_t i = 0; i < DRC_CODE_BANKS; i++)
+            for (uint8_t i = 0; i < DRC_CACHE_BANKS; i++)
                 psram_write(i, STUB_MAP, stub + STUB_MAP, map_end - STUB_MAP);
         }
 #endif
@@ -1243,7 +1243,7 @@ void drc_rt_init(uint16_t bank) {
     sf_smc_count = 0;
 #endif
 
-    for (cache_bank = 0; cache_bank < DRC_CODE_BANKS; cache_bank++) {
+    for (cache_bank = 0; cache_bank < DRC_CACHE_BANKS; cache_bank++) {
         uint8_t *stub = (uint8_t*) IRAM(BUF_ADDR);   // (translation buffer)
         memset(stub, 0xCC, CACHE_START);
         env.dyn_off = put_dyn(stub, cache_bank);   // (the same in every bank)
@@ -1514,7 +1514,7 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
     drc_last_tr_pc = pc;
     if (cache_top > 0xFFF0 - BUF_SIZE) {
         // this bank is full: the next one, or start again
-        if (++cache_bank < DRC_CODE_BANKS)
+        if (++cache_bank < DRC_CACHE_BANKS)
             cache_top = CACHE_START;
         else
             flush();
@@ -1889,7 +1889,7 @@ uint8_t drc_rt_test_banks(void) {
         if (p[0] != 0x5A || p[1] != i)
             return i + 1;
         // (the EXIT stub starts with mov byte [reason], 0: C6h)
-        if (i < DRC_CODE_BANKS && *((const uint8_t __far*) MK_FP(DRC_CODE_SEG + ((uint16_t) i << 12), 0)) != 0xC6)
+        if (i < DRC_CACHE_BANKS && *((const uint8_t __far*) MK_FP(DRC_CODE_SEG + ((uint16_t) i << 12), 0)) != 0xC6)
             return i + 1;
     }
     return 0;

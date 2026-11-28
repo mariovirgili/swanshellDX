@@ -16,6 +16,13 @@
 /// (DRC_CODE_BANKS banks of 64 KiB)...
 #define DRC_CODE_SEG 0x4000u
 #define DRC_CODE_BANKS 6
+/// (the banks the cache fills: cvswan leaves the last one to the state
+/// kept, whose second part does not fit after the table: main.c)
+#ifdef GGSWAN_COLECO
+#define DRC_CACHE_BANKS (DRC_CODE_BANKS - 1)
+#else
+#define DRC_CACHE_BANKS DRC_CODE_BANKS
+#endif
 /// ... and the block table (the PSRAM bank after them; unsigned: past
 /// 0x7FFF on a 16-bit int)
 #define DRC_TABLE_SEG (DRC_CODE_SEG + DRC_CODE_BANKS * 0x1000u)

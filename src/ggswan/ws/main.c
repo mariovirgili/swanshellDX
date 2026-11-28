@@ -3510,6 +3510,20 @@ static void exit_check(uint16_t k) {
 #define ST_PARTS 2
 #endif
 #define ST_IRAM_SEG (DRC_TABLE_SEG + 0x1000u)
+// the PSRAM bank and linear segment of the state's part `p` (0: the
+// internal RAM). cvswan's plugin is over 192 KiB and reaches into linear
+// segment C000h, the second part's: saving a state wrote over the
+// plugin's own code there (patch 302: over psram_write while it ran, a
+// hang). Its second part is in the code cache's last bank instead
+// (segment 9000h, left out of the cache: DRC_CACHE_BANKS)
+#ifdef GGSWAN_COLECO
+#define ST_PART_BANK(p) ((p) ? (uint8_t) (DRC_CODE_BANKS - (p)) : ST_IRAM_BANK)
+#define ST_PART_SEG(p) ((p) ? DRC_TABLE_SEG - (p) * 0x1000u : ST_IRAM_SEG)
+_Static_assert(ST_PARTS == 2 && DRC_CACHE_BANKS == DRC_CODE_BANKS - 1, "cvswan: the state's second part in the last code bank");
+#else
+#define ST_PART_BANK(p) (ST_IRAM_BANK + (p))
+#define ST_PART_SEG(p) (ST_IRAM_SEG + (p) * 0x1000u)
+#endif
 #define ST_CHUNK 512                    // (a piece at a time through st_buf: no internal RAM is free of something,
 static uint8_t st_buf[ST_CHUNK];        // and sfswan's stack is 4 KiB: not there)
 #define buf st_buf
@@ -3567,7 +3581,7 @@ static uint8_t st_file_write(void) {
     if (!st_dot) return 1;
     if (f_open(&st_fp, rom_path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { st_path(0); return 1; }
     for (uint8_t part = 0; part < ST_PARTS && !bad; part++) {
-        uint16_t seg = ST_IRAM_SEG + part * 0x1000u;
+        uint16_t seg = ST_PART_SEG(part);
         uint16_t off = 0;
         do {
             _fmemcpy(buf, MK_FP(seg, off), ST_CHUNK);
@@ -3628,7 +3642,7 @@ static void st_file_read(void) {
                 memcpy(&m, buf, 4);
                 if (m != ST_MAGIC) { bad = 1; break; }
             }
-            drc_psram_put(ST_IRAM_BANK + part, off, buf, ST_CHUNK);
+            drc_psram_put(ST_PART_BANK(part), off, buf, ST_CHUNK);
             off += ST_CHUNK;
         } while (off);
     }
@@ -3671,7 +3685,7 @@ __attribute__((noinline)) static void state_save(void) {
         do {
             st_src(part, off);
             _fmemcpy(buf, MK_FP(0x1000, off), ST_CHUNK);
-            drc_psram_put(ST_IRAM_BANK + part, off, buf, ST_CHUNK);
+            drc_psram_put(ST_PART_BANK(part), off, buf, ST_CHUNK);
             off += ST_CHUNK;
         } while (off);
     }
@@ -3699,7 +3713,7 @@ __attribute__((noinline)) static void state_load(void) {
     for (uint8_t part = 1; part < ST_PARTS; part++) {
         uint16_t off = 0;
         do {
-            _fmemcpy(buf, MK_FP(ST_IRAM_SEG + part * 0x1000u, off), ST_CHUNK);
+            _fmemcpy(buf, MK_FP(ST_PART_SEG(part), off), ST_CHUNK);
             st_src(part, off);
             _fmemcpy(MK_FP(0x1000, off), buf, ST_CHUNK);
             off += ST_CHUNK;
