@@ -1511,8 +1511,10 @@ __attribute__((noinline)) static void translate_block(void) {
                     // (ADC and SBC take C from AH, which the test would
                     // lose: the usual way for those)
                     if (cart_sure) {
-                        sure_es();
+                        // (C first: sure_es ends with the ES: prefix,
+                        // which belongs to the operation, not to SHR)
                         if (y == 1 || y == 3) carry_in();
+                        sure_es();
                         E(alu_x86[y] | 2); E(0x06); EW(cur_cart);
                         alu_done(y);
                         continue;
