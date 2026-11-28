@@ -583,20 +583,25 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "cmpw %%bx, %%cx\n\t"
         "jne 9f\n\t"
 
-    "3:\n\t"                                  /* .scan_units: AX = pg << 9 */
+    "3:\n\t"                                  /* .scan_units */
         "pushw %%cx\n\t"                      /* save pg */
         "movw %%cx, %%si\n\t"
         "shlw $5, %%si\n\t"
-        "addw $0xFA00, %%si\n\t"              /* SI = &sg_dirty[pg << 5] */
-        "xorw %%dx, %%dx\n\t"                 /* DX = u (0..31) */
+        "addw $0xFA00, %%si\n\t"              /* SI = &sg_dirty[pg << 5] (32-byte aligned) */
     "4:\n\t"                                  /* .unit_loop */
-        "pushw %%ax\n\t"                       /* (Claude: LODSB overwrote AL, a's low byte) */
-        "lodsb\n\t"
-        "testb %%al, %%al\n\t"
-        "popw %%ax\n\t"                        /* AX = a = (pg << 9) + (u << 4) */
-        "jz 8f\n\t"                           /* .next_unit */
-        "pushw %%ax\n\t"                      /* [sp+4] = a */
-        "pushw %%dx\n\t"                      /* [sp+2] = u */
+        "cmpb $0, (%%si)\n\t"
+        "jne 40f\n\t"                         /* dirty unit */
+    "8:\n\t"                                  /* .next_unit */
+        "incw %%si\n\t"
+        "testw $0x1F, %%si\n\t"               /* the page's 32 units done */
+        "jnz 4b\n\t"
+        "popw %%cx\n\t"                       /* restore pg */
+        "jmp 9f\n\t"
+    "40:\n\t"
+        "movw %%si, %%ax\n\t"
+        "subw $0xFA00, %%ax\n\t"
+        "shlw $4, %%ax\n\t"                   /* AX = a = (pg << 9) + (u << 4) */
+        "pushw %%ax\n\t"                      /* [sp+2] = a */
         "pushw %%si\n\t"                      /* [sp+0] = dirty ptr */
 
         "cmpb $%c[mode_g2], %[sg_m]\n\t"
@@ -626,7 +631,7 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
 
     "5:\n\t"                                  /* .g2_check_ct */
         "movw %%sp, %%bx\n\t"
-        "movw 4(%%bx), %%dx\n\t"              /* DX = a */
+        "movw 2(%%bx), %%dx\n\t"              /* DX = a */
         "subw %[sg_ct], %%dx\n\t"
         "cmpw $0x1800, %%dx\n\t"
         "jae 7f\n\t"                          /* .unit_done */
@@ -662,7 +667,7 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "call 20f\n\t"                        /* key_dirty(ch + 1) */
     "12:\n\t"
         "movw %%sp, %%bx\n\t"
-        "movw 4(%%bx), %%ax\n\t"              /* AX = a */
+        "movw 2(%%bx), %%ax\n\t"              /* AX = a */
         "subw %[sg_ct], %%ax\n\t"
         "cmpw $32, %%ax\n\t"
         "jae 7f\n\t"
@@ -679,14 +684,8 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
 
     "7:\n\t"                                  /* .unit_done */
         "popw %%si\n\t"
-        "popw %%dx\n\t"
         "popw %%ax\n\t"
-    "8:\n\t"                                  /* .next_unit */
-        "addw $16, %%ax\n\t"
-        "incw %%dx\n\t"
-        "cmpw $32, %%dx\n\t"
-        "jb 4b\n\t"
-        "popw %%cx\n\t"                       /* restore pg */
+        "jmp 8b\n\t"
     "9:\n\t"                                  /* .next_page */
         "incw %%cx\n\t"
         "cmpw $32, %%cx\n\t"
@@ -778,39 +777,45 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "shlw $3, %%ax\n\t"
         "addw %[sg_ct], %%ax\n\t"
         "addw $0xC000, %%ax\n\t"
-        "subw %%si, %%ax\n\t"
-        "movw %%ax, %%bp\n\t"                 /* BP = ct_off - pg_off */
-        "movw $8, %%cx\n\t"
-    "22:\n\t"
-        "movb %%es:(%%bp,%%si), %%bl\n\t"
+        "movw %%ax, %%bx\n\t"                 /* BX = ct_off */
+        "movb %%es:(%%bx), %%al\n\t"          /* row 0's color byte */
+    "27:\n\t"                                 /* a new color byte in AL */
+        "movb %%al, %[conv_lk]\n\t"
+        "pushw %%bx\n\t"
+        "movw %%ax, %%bx\n\t"
+        "andw $0x000F, %%bx\n\t"
+        "shlw $2, %%bx\n\t"
+        "movw %c[plane4](%%bx), %%dx\n\t"     /* DX = bl */
+        "movw %c[plane4]+2(%%bx), %%bp\n\t"   /* BP = bh */
+        "andw $0x00F0, %%ax\n\t"
+        "shrw $2, %%ax\n\t"
+        "xchgw %%ax, %%bx\n\t"
+        "movw %c[plane4](%%bx), %%cx\n\t"     /* CX = fl */
+        "xorw %%dx, %%cx\n\t"                 /* CX = fl ^ bl */
+        "movw %c[plane4]+2(%%bx), %%ax\n\t"   /* AX = fh */
+        "xorw %%bp, %%ax\n\t"                 /* AX = fh ^ bh */
+        "movw %%ax, %[conv_xhi]\n\t"
+        "popw %%bx\n\t"
+    "22:\n\t"                                 /* a row: ((pat & (f ^ b)) ^ b) */
+        "incw %%bx\n\t"
         ".byte 0x26\n\t"
         "lodsb\n\t"
         "movb %%al, %%ah\n\t"
-        "movw %%ax, %%dx\n\t"
-        "notw %%dx\n\t"
-        "pushw %%bx\n\t"                       /* (Claude: the color kept: AND 000Fh cleared BH) */
-        "andw $0x000F, %%bx\n\t"
-        "shlw $2, %%bx\n\t"
-        "movw %c[plane4](%%bx), %%ax\n\t"
-        "andw %%dx, %%ax\n\t"
+        "pushw %%ax\n\t"
+        "andw %%cx, %%ax\n\t"
+        "xorw %%dx, %%ax\n\t"
         "movw %%ax, (%%di)\n\t"
-        "movw %c[plane4]+2(%%bx), %%ax\n\t"
-        "andw %%dx, %%ax\n\t"
+        "popw %%ax\n\t"
+        "andw %[conv_xhi], %%ax\n\t"
+        "xorw %%bp, %%ax\n\t"
         "movw %%ax, 2(%%di)\n\t"
-        "notw %%dx\n\t"
-        "popw %%bx\n\t"
-        "shrb $4, %%bl\n\t"
-        "xorb %%bh, %%bh\n\t"
-        "shlw $2, %%bx\n\t"
-        "movw %c[plane4](%%bx), %%ax\n\t"
-        "andw %%dx, %%ax\n\t"
-        "orw %%ax, (%%di)\n\t"
-        "movw %c[plane4]+2(%%bx), %%ax\n\t"
-        "andw %%dx, %%ax\n\t"
-        "orw %%ax, 2(%%di)\n\t"
         "addw $4, %%di\n\t"
-        "loop 22b\n\t"
-        "jmp 25f\n\t"
+        "testw $0x1F, %%di\n\t"               /* 8 rows done (DI starts 32-byte aligned) */
+        "jz 25f\n\t"
+        "movb %%es:(%%bx), %%al\n\t"
+        "cmpb %[conv_lk], %%al\n\t"
+        "je 22b\n\t"
+        "jmp 27b\n\t"
 
         /* G1 8-row converter */
     "23:\n\t"
@@ -823,42 +828,33 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "shrw $3, %%bx\n\t"
         "addw %[sg_ct], %%bx\n\t"
         "andw $0x3FFF, %%bx\n\t"
-        "movb %%es:0xC000(%%bx), %%dl\n\t"    /* DL = color byte */
-        "movb %%dl, %%bl\n\t"
+        "movb %%es:0xC000(%%bx), %%al\n\t"    /* AL = color byte */
+        "movw %%ax, %%bx\n\t"
         "andw $0x000F, %%bx\n\t"
         "shlw $2, %%bx\n\t"
-        "movw %c[plane4](%%bx), %%cx\n\t"     /* CX = bl */
+        "movw %c[plane4](%%bx), %%dx\n\t"     /* DX = bl */
         "movw %c[plane4]+2(%%bx), %%bp\n\t"   /* BP = bh */
-        "movb %%dl, %%bl\n\t"
-        "shrb $4, %%bl\n\t"
-        "xorb %%bh, %%bh\n\t"
-        "shlw $2, %%bx\n\t"
-        "movw %c[plane4]+2(%%bx), %%dx\n\t"   /* DX = fh */
-        "movw %c[plane4](%%bx), %%bx\n\t"     /* BX = fl */
-        "movw $8, %%ax\n\t"
-    "24:\n\t"
-        "pushw %%ax\n\t"
+        "andw $0x00F0, %%ax\n\t"
+        "shrw $2, %%ax\n\t"
+        "xchgw %%ax, %%bx\n\t"
+        "movw %c[plane4](%%bx), %%cx\n\t"     /* CX = fl */
+        "xorw %%dx, %%cx\n\t"                 /* CX = fl ^ bl */
+        "movw %c[plane4]+2(%%bx), %%bx\n\t"   /* BX = fh */
+        "xorw %%bp, %%bx\n\t"                 /* BX = fh ^ bh */
+    "24:\n\t"                                 /* a row: ((pat & (f ^ b)) ^ b) */
         ".byte 0x26\n\t"
         "lodsb\n\t"
         "movb %%al, %%ah\n\t"
         "pushw %%ax\n\t"
-        "andw %%bx, %%ax\n\t"
+        "andw %%cx, %%ax\n\t"
+        "xorw %%dx, %%ax\n\t"
         "movw %%ax, (%%di)\n\t"
         "popw %%ax\n\t"
-        "pushw %%ax\n\t"
-        "andw %%dx, %%ax\n\t"
+        "andw %%bx, %%ax\n\t"
+        "xorw %%bp, %%ax\n\t"
         "movw %%ax, 2(%%di)\n\t"
-        "popw %%ax\n\t"
-        "notw %%ax\n\t"
-        "pushw %%ax\n\t"
-        "andw %%cx, %%ax\n\t"
-        "orw %%ax, (%%di)\n\t"
-        "popw %%ax\n\t"
-        "andw %%bp, %%ax\n\t"
-        "orw %%ax, 2(%%di)\n\t"
         "addw $4, %%di\n\t"
-        "popw %%ax\n\t"
-        "decw %%ax\n\t"
+        "testw $0x1F, %%di\n\t"               /* 8 rows done (DI starts 32-byte aligned) */
         "jnz 24b\n\t"
 
     "25:\n\t"
@@ -895,7 +891,9 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "popw %%bx\n\t"
         "popw %%bp\n\t"
         : [sg_done_n] "+m" (sg_done_n),
-          [diag_commit] "+m" (diag_commit)
+          [diag_commit] "+m" (diag_commit),
+          [conv_lk] "+m" (sg_conv_lk),
+          [conv_xhi] "+m" (sg_conv_xhi)
         : [sg_m] "m" (sg_m),
           [sg_pg] "m" (sg_pg),
           [sg_ct] "m" (sg_ct),
