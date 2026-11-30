@@ -1136,7 +1136,7 @@ void drc_rt_known_starts(uint8_t on) {
 }
 
 #ifdef GGSWAN_SG1000
-static uint16_t sg_at[4];   // (the offsets of drc_emit_sg_stubs' routines)
+static uint16_t sg_at[6];   // (the offsets of drc_emit_sg_stubs' routines)
 #endif
 void drc_rt_init(uint16_t bank) {
     code_bank = bank;
@@ -1416,13 +1416,14 @@ void drc_rt_init(uint16_t bank) {
         (void) end; (void) cram_end; (void) l1; (void) l2; (void) l3; (void) l4;
 #endif
 #ifdef GGSWAN_SG1000
-        // sgswan: its own routines for the ports, where the Game Gear's
-        // control port routine is (not used: see below)
+        // sgswan: its own routines for the ports and bulk VRAM runs, in the
+        // unused GG/SMS stub space (STUB_VCNT..CACHE_START, 1576 bytes)
         {
             env.sg_vdp = env.vdp_addr;
-            uint16_t ls = drc_emit_sg_stubs(&env, stub + STUB_CTL, STUB_CTL, sg_at);
+            uint16_t ls = drc_emit_sg_stubs(&env, stub + STUB_VCNT, STUB_VCNT, sg_at);
 #ifdef GGSWAN_HOST
-            if (STUB_CTL + ls > STUB_MAP) { printf("SG stubs: no room (%X)\n", ls); exit(1); }
+            if (STUB_VCNT + ls > CACHE_START) { printf("SG stubs: no room (%X)\n", ls); exit(1); }
+            if (getenv("GGSWAN_STUBS")) printf("SG stubs %X bytes (end %X)\n", ls, STUB_VCNT + ls);
 #else
             (void) ls;
 #endif
@@ -1462,6 +1463,8 @@ void drc_rt_init(uint16_t bank) {
         env.sg_in_off = sg_at[1];
         env.sg_st_off = sg_at[2];
         env.sg_ctl_off = sg_at[3];
+        env.sg_out_run_off = sg_at[4];
+        env.sg_fill_run_off = sg_at[5];
     }
 #endif
     drc_st.segtab[6] = (uint16_t) (0x0800 - 0x0C00);

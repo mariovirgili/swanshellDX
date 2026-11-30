@@ -238,6 +238,8 @@ typedef struct {
     uint16_t sg_st_off;    // the status (AL)
     uint16_t sg_ctl_off;   // a byte to the control port (AL; CF = 1: a
                            // register, the caller uses the helper)
+    uint16_t sg_out_run_off;  // bulk VRAM copy (BX src, DI k 1..255; CF=1 fallback)
+    uint16_t sg_fill_run_off; // bulk VRAM fill (AL byte, DI k 1..255; CF=1 fallback)
 #endif
 #ifdef GGSWAN_SF7000
     // sfswan (the SF-7000: see FLAT in drc.c): all of the Z80's memory
@@ -305,8 +307,9 @@ uint16_t drc_emit_ctl_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off)
 #define SG_DIRTY_ADDR 0xFA00   // [1024]
 #define SG_PAGE_ADDR 0xD900    // [32]
 #define SG_ANY_ADDR 0xD920
-/// sgswan: the routines for the TMS9918A's ports (see drc_env_t), at[0..3]
-/// their offsets: data out, data in, status, control. Returns the length.
+/// sgswan: the routines for the TMS9918A's ports (see drc_env_t), at[0..5]
+/// their offsets: data out, data in, status, control, bulk copy, bulk fill.
+/// Returns the length.
 uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, uint16_t *at);
 #endif
 uint16_t drc_emit_vcnt_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off);

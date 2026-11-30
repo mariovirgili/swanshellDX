@@ -3515,11 +3515,12 @@ static void exit_check(uint16_t k) {
 // segment C000h, the second part's: saving a state wrote over the
 // plugin's own code there (patch 302: over psram_write while it ran, a
 // hang). Its second part is in the code cache's last bank instead
-// (segment 9000h, left out of the cache: DRC_CACHE_BANKS)
-#ifdef GGSWAN_COLECO
+// (segment 9000h, left out of the cache: DRC_CACHE_BANKS); sgswan the
+// same (patch 308: near 192 KiB too)
+#ifdef DRC_ST_PART_IN_CACHE
 #define ST_PART_BANK(p) ((p) ? (uint8_t) (DRC_CODE_BANKS - (p)) : ST_IRAM_BANK)
 #define ST_PART_SEG(p) ((p) ? DRC_TABLE_SEG - (p) * 0x1000u : ST_IRAM_SEG)
-_Static_assert(ST_PARTS == 2 && DRC_CACHE_BANKS == DRC_CODE_BANKS - 1, "cvswan: the state's second part in the last code bank");
+_Static_assert(ST_PARTS == 2 && DRC_CACHE_BANKS == DRC_CODE_BANKS - 1, "sgswan, cvswan: the state's second part in the last code bank");
 #else
 #define ST_PART_BANK(p) (ST_IRAM_BANK + (p))
 #define ST_PART_SEG(p) (ST_IRAM_SEG + (p) * 0x1000u)

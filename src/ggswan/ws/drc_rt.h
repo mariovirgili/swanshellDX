@@ -16,9 +16,10 @@
 /// (DRC_CODE_BANKS banks of 64 KiB)...
 #define DRC_CODE_SEG 0x4000u
 #define DRC_CODE_BANKS 6
-/// (the banks the cache fills: cvswan leaves the last one to the state
-/// kept, whose second part does not fit after the table: main.c)
-#ifdef GGSWAN_COLECO
+/// (the banks the cache fills: sgswan and cvswan leave the last one to the
+/// state kept, whose second part does not fit after the table: main.c)
+#if defined(GGSWAN_SG1000) && !defined(GGSWAN_SF7000)
+#define DRC_ST_PART_IN_CACHE 1
 #define DRC_CACHE_BANKS (DRC_CODE_BANKS - 1)
 #else
 #define DRC_CACHE_BANKS DRC_CODE_BANKS
