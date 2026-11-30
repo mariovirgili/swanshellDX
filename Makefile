@@ -111,7 +111,7 @@ DEPS		:= $(OBJS:.o=.d)
 # Targets
 # -------
 
-.PHONY: all clean dist distclean fonts athenaos-compatible athenaos-native libnile-bootfriend libnile-medium plugin-uxnws plugin-ggswan usage usage-symbols rotate-icons
+.PHONY: all clean dist distclean fonts athenaos-compatible athenaos-native libnile-bootfriend libnile-medium libnile-patches plugin-uxnws plugin-ggswan usage usage-symbols rotate-icons
 
 all: $(ROM) compile_commands.json plugin-ggswan
 
@@ -191,10 +191,18 @@ athenaos-compatible:
 athenaos-native:
 	@$(MAKE) -C $(ATHENAOS_PATH) VERSION=0.0.0 CONFIG=config/config.nileswan.mk
 
-libnile-bootfriend:
+# Fixes to libnile kept here until they are upstream (misc/patches/libnile):
+# each one applied to the submodule's files unless it already is.
+libnile-patches:
+	@for p in $(CURDIR)/misc/patches/libnile/*.patch; do \
+		git -C $(LIBNILE_PATH) apply --reverse --check "$$p" 2>/dev/null || \
+		git -C $(LIBNILE_PATH) apply "$$p" || exit 1; \
+	done
+
+libnile-bootfriend: libnile-patches
 	@$(MAKE) -C $(LIBNILE_PATH) TARGET=wswan/bootfriend DEFINES="-DLIBNILE_ENABLE_FAST_ALIGNED_READS" install
 
-libnile-medium:
+libnile-medium: libnile-patches
 	@$(MAKE) -C $(LIBNILE_PATH) TARGET=wswan/medium DEFINES="-DLIBNILE_ENABLE_FAST_ALIGNED_READS" install
 
 plugin-uxnws:

@@ -252,7 +252,7 @@ PCSYM = syms['z80'] + 22   # z80.pc
 WS_KEYS = dict((int(x.split(':')[0]), int(x.split(':')[1], 16)) for x in os.environ.get('WSRUN_WSKEYS', '').split(',') if x)
 ws_keys = [WS_KEYS.get(0, 0)]   # (frame 0: held while the plugin starts)
 def h_in(uc, port, size, ud):
-    if port == 0x02: return (st['cyc'] // 256) % 159
+    if port == 0x02: return int(st['cyc'] // 256) % 159
     if port == 0xB5:
         # the keypad, a group at a time (ws_keypad_scan): WSRUN_WSKEYS
         k, g = ws_keys[0], ports[0xB5]
@@ -675,8 +675,8 @@ cs, ip = syms['_start'] >> 4, syms['_start'] & 15   # (crt0: stack 0000:4000, da
 # WSRUN_STACK=hex address (the end of the C data, from the ELF's symbols):
 # how far down the stack went, at the end (the memory between is filled
 # with A5h before the start)
-STACK = int(os.environ['WSRUN_STACK'], 16) if os.environ.get('WSRUN_STACK') else 0
-if STACK: uc.mem_write(STACK, b'\xA5' * (0x3E00 - STACK))
+STACK_END = int(os.environ['WSRUN_STACK'], 16) if os.environ.get('WSRUN_STACK') else 0
+if STACK_END: uc.mem_write(STACK_END, b'\xA5' * (0x3E00 - STACK_END))
 uc.mem_write(0x3EFC, b'\0\0\0\0')
 uc.reg_write(UC_X86_REG_SS, 0); uc.reg_write(UC_X86_REG_SP, 0x3EFC)
 uc.reg_write(UC_X86_REG_DS, 0); uc.reg_write(UC_X86_REG_ES, 0)
@@ -736,7 +736,7 @@ while st['frame'] < FRAMES:
 import zlib as _z
 print('Z80: pc %04X  work RAM %08X  video RAM %08X  bank 0 from C000h %08X  bank 0 %08X  state file %s' % (int.from_bytes(uc.mem_read(PCSYM, 2), 'little'), _z.crc32(bytes(uc.mem_read(0x8000, 0x2000))), _z.crc32(bytes(uc.mem_read(0x4000, 0x4000))), _z.crc32(bytes(psram[0].raw[0xC000:])), _z.crc32(bytes(psram[0].raw)), len(state_file[0]) if state_file[0] is not None else 'none'))
 if STATE_F and state_file[0] is not None: open(STATE_F, 'wb').write(bytes(state_file[0]))
-if STACK:
-    m = bytes(uc.mem_read(STACK, 0x3E00 - STACK))
+if STACK_END:
+    m = bytes(uc.mem_read(STACK_END, 0x3E00 - STACK_END))
     low = next((i for i, v in enumerate(m) if v != 0xA5), len(m))
-    print('stack: down to %04X (%d bytes used of the %d between %04X and 4000h)' % (STACK + low, 0x4000 - STACK - low, 0x4000 - STACK, STACK))
+    print('stack: down to %04X (%d bytes used of the %d between %04X and 4000h)' % (STACK_END + low, 0x4000 - STACK_END - low, 0x4000 - STACK_END, STACK_END))

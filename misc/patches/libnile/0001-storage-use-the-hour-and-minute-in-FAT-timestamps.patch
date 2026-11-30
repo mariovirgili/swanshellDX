@@ -1,0 +1,33 @@
+From 3ef260ca5df8ed4d9ad9a028e7a164db8906e851 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 19:20:36 +0100
+Subject: [PATCH] storage: use the hour and minute in FAT timestamps
+
+nilefs_convert_rtc_datetime_to_fat put the month where the hour and the
+minute go, so every file got the month's number as its hour and minute.
+The casts keep hour << 11 from overflowing a 16-bit int.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01R5CB2hk9Rf6PdNxYVoJSMZ
+---
+ storage/diskio.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/storage/diskio.c b/storage/diskio.c
+index 3964aaf..0044199 100644
+--- a/storage/diskio.c
++++ b/storage/diskio.c
+@@ -714,8 +714,8 @@ uint32_t nilefs_convert_rtc_datetime_to_fat(ws_cart_rtc_datetime_t *datetime) {
+ 	if (year <= 99) stamp |= ((uint32_t)(year + 20) << 25);
+ 	if (month <= 12) stamp |= ((uint32_t)month << 21);
+ 	if (day <= 31) stamp |= ((uint32_t)day << 16);
+-	if (hour <= 23) stamp |= (month << 11);
+-	if (minute <= 59) stamp |= (month << 5);
++	if (hour <= 23) stamp |= ((uint32_t)hour << 11);
++	if (minute <= 59) stamp |= ((uint32_t)minute << 5);
+ 	if (second <= 59) stamp |= (second >> 1);
+ 	return stamp;
+ }
+-- 
+2.43.0
+

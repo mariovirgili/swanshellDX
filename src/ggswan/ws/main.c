@@ -4522,12 +4522,23 @@ int main(void) {
     // SRAM, the IPC bank and the SPI buffers can all be reached.
     nile_io_unlock();
     uint16_t old_mask = inportw(IO_NILE_SEG_MASK);
-    // (the MCU left running as the bootstub left it: the files' dates come
-    // from its RTC, FatFs's get_fattime; held in reset, FatFs falls back to
-    // a fixed date, 31 October 2025)
+    // (the MCU's reset line left as it was)
     outportb(IO_NILE_POW_CNT, (inportb(IO_NILE_POW_CNT) & NILE_POW_MCU_RESET)
         | NILE_POW_CLOCK | NILE_POW_IO_NILE | NILE_POW_IO_2001
         | NILE_POW_IO_2003 | NILE_POW_SRAM);
+    // The files' dates and times come from the MCU's RTC (FatFs's
+    // get_fattime asks it with a native command). The menu shuts the MCU
+    // down before starting a program with neither EEPROM nor RTC (mode
+    // command FFh), which the plugins are: restarted here into its native
+    // mode, or every file written would get FatFs's fixed date, 31 October
+    // 2025 00:00. (Its RTC keeps the time across the restart.)
+    nile_spi_set_control(NILE_SPI_CLOCK_CART | NILE_SPI_DEV_NONE);
+    if (nile_mcu_reset(false)) {
+        ws_delay_us(NILE_MCU_NATIVE_RESET_TIME_US);
+        nile_spi_set_control(NILE_SPI_CLOCK_CART | NILE_SPI_DEV_MCU);
+        nile_mcu_native_mcu_spi_set_speed_sync(0);   // (as the menu: the first command may fail)
+    }
+    nile_spi_set_control(NILE_SPI_CLOCK_FAST | NILE_SPI_DEV_NONE);
     outportw(IO_NILE_SEG_MASK, (old_mask & NILE_SEG_MASK_ROM_MASK) | (0xF << NILE_SEG_MASK_RAM_SHIFT));
 
     ws_system_set_mode(WS_MODE_COLOR_4BPP);
