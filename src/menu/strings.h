@@ -76,6 +76,8 @@ DEFINE_STRING(s_file_ext_sav, ".sav");
 DEFINE_STRING(s_file_ext_state, ".st0");
 // the plugins' menu settings for one game (the plugin's are in /NILESWAN)
 DEFINE_STRING(s_file_ext_cfg, ".cfg");
+// the plugins' list of a game's translated code blocks (ggswan main.c dyn_save)
+DEFINE_STRING(s_file_ext_dyn, ".dyn");
 
 DEFINE_STRING(s_path_save_ini, "/NILESWAN/SAVE.INI");
 // the last file opened from the file browser, its whole path ("Last

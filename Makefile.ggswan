@@ -89,8 +89,14 @@ ASFLAGS		:= -x assembler-with-cpp $(DEFINES) $(WF_ARCH_CFLAGS) \
 # measured on the WS build in Unicorn (wsprof.py, Shinobi's 1457 blocks):
 # 7812 -> 7304 cycles a block, the same code generated
 DRC_OPT		?= -O3 -fno-tree-vrp -fno-tree-pre
+# -falign-functions=2: a function starting at an odd address costs about a
+# cycle more at each call on the console (BUSTEST: a taken jump to an odd
+# address 64 cycles a turn instead of 55 for 9 jumps; nileswan-medem and
+# wsrun.py do not show it). gcc-ia16 6.3 does not pad loops and jump
+# targets (.p2align 1,,0).
 CFLAGS		:= -std=gnu11 $(WARNFLAGS) $(DEFINES) $(WF_ARCH_CFLAGS) \
-		   $(INCLUDEFLAGS) -ffunction-sections -fdata-sections -fno-common -O2
+		   $(INCLUDEFLAGS) -ffunction-sections -fdata-sections -fno-common -O2 \
+		   -falign-functions=2
 LDFLAGS		:= -T$(WF_LDSCRIPT) $(LIBDIRSFLAGS) \
 		   $(WF_ARCH_LDFLAGS) $(LIBS)
 BUILDROMFLAGS	:= -c src/ggswan/wfconfig.toml --trim
