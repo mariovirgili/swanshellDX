@@ -21,6 +21,17 @@ const uint16_t sg_palette[16] = {
     0xF55, 0xF77, 0xCB5, 0xEC8, 0x2A3, 0xC5B, 0xCCC, 0xFFF
 };
 
+static const uint16_t bit16[16] = {
+    0x0001u, 0x0002u, 0x0004u, 0x0008u, 0x0010u, 0x0020u, 0x0040u, 0x0080u,
+    0x0100u, 0x0200u, 0x0400u, 0x0800u, 0x1000u, 0x2000u, 0x4000u, 0x8000u
+};
+
+static const uint16_t mask16[17] = {
+    0x0000u, 0x0001u, 0x0003u, 0x0007u, 0x000Fu, 0x001Fu, 0x003Fu, 0x007Fu,
+    0x00FFu, 0x01FFu, 0x03FFu, 0x07FFu, 0x0FFFu, 0x1FFFu, 0x3FFFu, 0x7FFFu,
+    0xFFFFu
+};
+
 uint8_t sg_sprite(uint8_t i, sg_sprite_t *s) {
     const uint8_t GGFAR *e = gg_vram + ((gg_sat_base() + i * 4) & 0x3FFF);
     uint8_t y = e[0];
@@ -66,22 +77,57 @@ static uint32_t row_bits(uint16_t v, uint8_t mag) {
  *   - the table copied once (the VRAM may be far);
  *   - up to four sprites: no fifth, all of them drawn. More: how many
  *     are on each line (a count up where each starts, down where it ends,
- *     then the sum line after line); the first line with five has the
- *     chip's fifth sprite, the fifth of the table on that line;
- *   - every pair of sprites whose rectangles meet: the rows of their
- *     patterns, on the lines both are drawn on (a line with more than
- *     four: only the first four of the table are). A sprite's rows are
- *     read once, when the first pair needs them, and one with nothing in
- *     its pattern meets nobody. "Is it one of the four on this line" is
- *     a count of the sprites before it, asked a few times; after that,
- *     worked out for every sprite and line at once (The Castle keeps its
- *     32 sprites on top of each other for a while: 496 pairs of 16 rows,
- *     each row a count, was 85,000 cycles a frame).
+ *     then sparse prefix sum skipping zero-delta lines); the first line
+ *     with five has the chip's fifth sprite, the fifth of the table on
+ *     that line, and the crowded span [sp_cr_top, sp_cr_bot) is recorded;
+ *   - every pair of sprites whose rectangles meet: crowded visibility is
+ *     resolved into a 16-bit visible-row mask first (never starving the
+ *     hid[] cutoff), patterns are kept per-sprite in rows[32][16] and
+ *     reused across frames when the sprite pattern generator is untouched,
+ *     and visible rows are tested in one compact pass.
  */
 // (sprites on each line: a count up where each starts, down where it
 // ends, then summed; both routines below use it, one at a time)
 static int8_t cnt[GG_ACTIVE_LINES + 2];
 static uint8_t sp_y_valid;
+
+static uint8_t sat[128];
+static int16_t sx[32], sy[32];
+static uint8_t sp_idx[32];   // (their numbers in the table)
+static uint16_t rows[32][16];
+static uint8_t rows_pat[32]; // pattern byte currently loaded in rows[k]
+static uint8_t have[32];     // (rows: 0 not read yet, 1 read, 2 all empty)
+// (with more than four on a line: the lines of each sprite, from its
+// first, where it is not one of the four; u16 for mag == 1, u32 for mag == 2)
+static union { uint32_t u32[32]; uint16_t u16[32]; } hid;
+static uint8_t dead[32];
+// vertical bands of width `side` (8 -> 25, 16 -> 13, 32 -> 7); entries store j*2 (FFh = end)
+static uint8_t bhead[25], bnxt2[64];
+static uint8_t sp_n, sp_status, sp_crowded, sp_scans, sp_hid_done;
+static uint8_t sp_mag, sp_big, sp_top, sp_bottom, sp_cr_top, sp_cr_bot;
+static uint8_t sp_shift, sp_nband, sp_pmask, sp_pat_dirty;
+static int16_t sp_side;
+static uint16_t sp_side2;
+static uint8_t prev_y[32];
+static int16_t prev_side;
+static uint8_t prev_mag;
+static uint8_t pat_r6 = 0xFF, pat_big = 0xFF;
+static uint32_t pat_clean_frame = 0xFFFFFFFFul;
+#ifdef __ia16__
+static uint8_t cand[32], sp_cur_i, sp_cur_b, sp_b1;
+static int16_t sp_xlo;
+#endif
+
+__attribute__((weak)) uint8_t gg_platform_spg_written(void) {
+    return 1;
+}
+
+void sg_sprite_pat_invalidate(void) {
+    if (pat_clean_frame != gg.frame)
+        pat_r6 = 0xFF;
+}
+
+static void sg_build_hid(void);
 
 /*
  * What the chip does not draw: on a line with more than four sprites, the
@@ -92,23 +138,52 @@ static uint8_t sp_y_valid;
  * the picture only). Returns 0, hid not written, when no line has more
  * than four: most frames.
  */
-uint8_t sg_sprite_hidden(const uint8_t *sat, uint32_t *hid) {
-    int16_t sy[32];
+uint8_t sg_sprite_hidden(const uint8_t *sat_in, uint32_t *out_hid) {
+    uint8_t mag = sg_sprite_mag();
+    int16_t side = sg_sprite_size() * mag;
+    if (sp_y_valid && prev_side == side && prev_mag == mag) {
+        uint8_t match = 1;
+        for (uint8_t i = 0; i < 32; i++) {
+            uint8_t y = sat_in[i * 4];
+            if (y != prev_y[i]) {
+                match = 0;
+                break;
+            }
+            if (y == 0xD0)
+                break;
+        }
+        if (match) {
+            if (!sp_crowded)
+                return 0;
+            if (!sp_hid_done)
+                sg_build_hid();
+            memset(out_hid, 0, 32 * sizeof(uint32_t));
+            if (mag == 1) {
+                for (uint8_t q = 0; q < sp_n; q++)
+                    out_hid[sp_idx[q]] = hid.u16[q];
+            } else {
+                for (uint8_t q = 0; q < sp_n; q++)
+                    out_hid[sp_idx[q]] = hid.u32[q];
+            }
+            return 1;
+        }
+    }
+    int16_t hsy[32];
     uint8_t n = 0, any = 0;
-    int16_t side = sg_sprite_size() * sg_sprite_mag();
     for (; n < 32; n++) {
-        uint8_t y = sat[n * 4];
+        uint8_t y = sat_in[n * 4];
         if (y == 0xD0)
             break;
-        sy[n] = (y > 0xE0 ? (int16_t) y - 256 : y) + 1;
+        hsy[n] = (y > 0xE0 ? (int16_t) y - 256 : y) + 1;
     }
     if (n <= 4)
         return 0;
     sp_y_valid = 0;
+    sp_hid_done = 0;
     memset(cnt, 0, sizeof(cnt));
     uint8_t top = GG_ACTIVE_LINES, bottom = 0;
     for (uint8_t i = 0; i < n; i++) {
-        int16_t y0 = sy[i], y1 = y0 + side;
+        int16_t y0 = hsy[i], y1 = y0 + side;
         if (y0 < 0) y0 = 0;
         if (y1 > GG_ACTIVE_LINES) y1 = GG_ACTIVE_LINES;
         if (y0 < y1) {
@@ -119,18 +194,25 @@ uint8_t sg_sprite_hidden(const uint8_t *sat, uint32_t *hid) {
         }
     }
     int8_t c = 0;
+    uint16_t uside = (uint16_t) side;
     for (uint8_t y = top; y < bottom; y++) {
         c += cnt[y];
         if (c <= 4)
             continue;
         if (!any) {
-            memset(hid, 0, 32 * sizeof(uint32_t));
+            memset(out_hid, 0, 32 * sizeof(uint32_t));
             any = 1;
         }
         uint8_t k = 0;
-        for (uint8_t i = 0; i < n; i++)
-            if (y >= sy[i] && y < sy[i] + side && ++k > 4)
-                hid[i] |= (uint32_t) 1 << (y - sy[i]);
+        for (uint8_t i = 0; i < n; i++) {
+            uint16_t r = (uint16_t) (y - hsy[i]);
+            if (r < uside) {
+                if (++k > 4)
+                    out_hid[i] |= (uint32_t) 1 << r;
+                if (k == (uint8_t) c)
+                    break;
+            }
+        }
     }
     return any;
 }
@@ -147,8 +229,10 @@ uint8_t sg_sprite_status(void) {
         static uint8_t last, r0, r1, r5, r6, valid;
         const uint8_t *reg = gg.vdp.reg;
         uint8_t same = valid && reg[0] == r0 && reg[1] == r1 && reg[5] == r5 && reg[6] == r6;
-        if (!gg_platform_sprites_written() && same)
+        if (!gg_platform_sprites_written() && same) {
+            pat_clean_frame = gg.frame;
             return last;
+        }
         r0 = reg[0]; r1 = reg[1]; r5 = reg[5]; r6 = reg[6];
         valid = 1;
         last = sg_sprite_status_now();
@@ -156,94 +240,272 @@ uint8_t sg_sprite_status(void) {
     }
 }
 
-static uint8_t sat[128];
-static int16_t sx[32], sy[32];
-static uint8_t sp_idx[32];   // (their numbers in the table)
-static uint16_t rows[32][16];
-static uint8_t have[32];     // (rows: 0 not read yet, 1 read, 2 all empty)
-// (with more than four on a line: the lines of each sprite, from its
-// first, where it is not one of the four; u16 for mag == 1, u32 for mag == 2)
-static union { uint32_t u32[32]; uint16_t u16[32]; } hid;
-static uint8_t dead[32];
-// vertical bands of width `side` (8 -> 25, 16 -> 13, 32 -> 7); entries store j*2 (FFh = end)
-static uint8_t bhead[25], bnxt2[64];
-static uint8_t sp_n, sp_status, sp_crowded, sp_scans, sp_hid_done;
-static uint8_t sp_mag, sp_big, sp_top, sp_bottom, sp_shift, sp_nband;
-static int16_t sp_side;
-static uint16_t sp_side2;
-static uint8_t prev_y[32];
-static int16_t prev_side;
 #ifdef __ia16__
-static uint8_t cand[32], sp_cur_i, sp_cur_b, sp_b1;
-static int16_t sp_xlo;
+// V30MZ: load 8x8 or 16x16 sprite pattern directly from far gg_vram into
+// rows[k] using 16-bit word reads, returning bitwise OR of all rows.
+static __attribute__((noinline)) uint16_t sg_load_pat_asm(uint16_t *dst, uint16_t p) {
+    uint16_t any;
+    __asm__ volatile (
+        "pushw %%ds\n\t"
+        "pushw %%es\n\t"
+        "pushw %%ds\n\t"
+        "popw %%es\n\t"
+        "cld\n\t"
+        "movb %c[big], %%cl\n\t"
+        "ldsw %c[vram], %%si\n\t"
+        "addw %%ax, %%si\n\t"
+        "xorw %%dx, %%dx\n\t"
+        "testb %%cl, %%cl\n\t"
+        "jz 1f\n\t"
+        "movw $8, %%cx\n\t"
+    "2:\n\t"
+        "movw (%%si), %%bx\n\t"
+        "movw 16(%%si), %%ax\n\t"
+        "xchgb %%bl, %%ah\n\t"
+        "orw %%ax, %%dx\n\t"
+        "stosw\n\t"
+        "movw %%bx, %%ax\n\t"
+        "orw %%ax, %%dx\n\t"
+        "stosw\n\t"
+        "addw $2, %%si\n\t"
+        "loop 2b\n\t"
+        "jmp 3f\n\t"
+    "1:\n\t"
+        "movw $4, %%cx\n\t"
+    "4:\n\t"
+        "lodsw\n\t"
+        "movb %%ah, %%bh\n\t"
+        "xorb %%bl, %%bl\n\t"
+        "movb %%al, %%ah\n\t"
+        "xorb %%al, %%al\n\t"
+        "orw %%ax, %%dx\n\t"
+        "stosw\n\t"
+        "movw %%bx, %%ax\n\t"
+        "orw %%ax, %%dx\n\t"
+        "stosw\n\t"
+        "loop 4b\n\t"
+    "3:\n\t"
+        "popw %%es\n\t"
+        "popw %%ds\n\t"
+        : "=d" (any), "+a" (p), "+D" (dst)
+        : [big] "i" (&sp_big),
+          [vram] "i" (&gg_vram)
+        : "bx", "cx", "si", "cc", "memory"
+    );
+    return any;
+}
+
+// V30MZ: test unmagnified 16-pixel rows (*ra & (*rb >> sh) & clip) for every
+// row whose bit is set in vmask (must be non-zero). Returns 1 on hit, 0 else.
+static __attribute__((noinline)) uint8_t sg_pair_rows16_asm(
+    const uint16_t *ra, const uint16_t *rb, uint8_t sh, uint16_t clip, uint16_t vmask
+) {
+    uint16_t res = vmask;
+    uint16_t sh16 = sh;
+    __asm__ volatile (
+        "pushw %%bp\n\t"
+        "movw %%ax, %%bp\n\t"
+    "1:\n\t"
+        "shrw $1, %%bp\n\t"
+        "jnc 2f\n\t"
+        "movw (%%si), %%ax\n\t"
+        "andw %%dx, %%ax\n\t"
+        "jz 2f\n\t"
+        "movw (%%bx), %%di\n\t"
+        "shrw %%cl, %%di\n\t"
+        "testw %%di, %%ax\n\t"
+        "jnz 3f\n\t"
+    "2:\n\t"
+        "addw $2, %%si\n\t"
+        "addw $2, %%bx\n\t"
+        "testw %%bp, %%bp\n\t"
+        "jnz 1b\n\t"
+        "xorw %%ax, %%ax\n\t"
+        "jmp 4f\n\t"
+    "3:\n\t"
+        "movw $1, %%ax\n\t"
+    "4:\n\t"
+        "popw %%bp\n\t"
+        : "+a" (res), "+S" (ra), "+b" (rb), "+c" (sh16)
+        : "d" (clip)
+        : "di", "cc", "memory"
+    );
+    return (uint8_t) res;
+}
+
+// V30MZ: populate hid.u16[0..sp_n-1] over crowded span [sp_cr_top, sp_cr_bot)
+static __attribute__((noinline)) void sg_build_hid16_asm(void) {
+    __asm__ volatile (
+        "pushw %%bp\n\t"
+        "pushw %%es\n\t"
+        "pushw %%ds\n\t"
+        "popw %%es\n\t"
+        "cld\n\t"
+        "movw $%c[hid], %%di\n\t"
+        "movb %c[sp_n], %%cl\n\t"
+        "xorb %%ch, %%ch\n\t"
+        "xorw %%ax, %%ax\n\t"
+        "rep stosw\n\t"
+        "movw %c[side], %%bp\n\t"
+        "movb %c[cr_top], %%al\n\t"
+        "xorb %%ah, %%ah\n\t"
+        "movw %%ax, %%si\n\t"
+    "1:\n\t"
+        "movb %c[cr_bot], %%al\n\t"
+        "xorb %%ah, %%ah\n\t"
+        "cmpw %%ax, %%si\n\t"
+        "jae 9f\n\t"
+        "movb %c[cnt](%%si), %%dh\n\t"
+        "cmpb $4, %%dh\n\t"
+        "jle 8f\n\t"
+        "xorb %%dl, %%dl\n\t"
+        "xorw %%bx, %%bx\n\t"
+        "movb %c[sp_n], %%cl\n\t"
+        "xorb %%ch, %%ch\n\t"
+    "2:\n\t"
+        "movw %%si, %%ax\n\t"
+        "subw %c[sy](%%bx), %%ax\n\t"
+        "cmpw %%bp, %%ax\n\t"
+        "jae 4f\n\t"
+        "incb %%dl\n\t"
+        "cmpb $4, %%dl\n\t"
+        "jbe 3f\n\t"
+        "movw %%ax, %%di\n\t"
+        "shlw $1, %%di\n\t"
+        "movw %c[bit16](%%di), %%ax\n\t"
+        "orw %%ax, %c[hid](%%bx)\n\t"
+    "3:\n\t"
+        "cmpb %%dh, %%dl\n\t"
+        "je 8f\n\t"
+    "4:\n\t"
+        "addw $2, %%bx\n\t"
+        "loop 2b\n\t"
+    "8:\n\t"
+        "incw %%si\n\t"
+        "jmp 1b\n\t"
+    "9:\n\t"
+        "popw %%es\n\t"
+        "popw %%bp\n\t"
+        :
+        : [hid] "i" (hid.u16),
+          [sp_n] "i" (&sp_n),
+          [side] "i" (&sp_side),
+          [cr_top] "i" (&sp_cr_top),
+          [cr_bot] "i" (&sp_cr_bot),
+          [cnt] "i" (cnt),
+          [sy] "i" (sy),
+          [bit16] "i" (bit16)
+        : "ax", "bx", "cx", "dx", "si", "di", "cc", "memory"
+    );
+}
 #endif
 
 static void sg_load_pat(uint8_t k) {
-    uint8_t pat[32];
+    uint8_t pbyte = sat[sp_idx[k] * 4 + 2] & sp_pmask;
     uint8_t len = sp_big ? 32 : 8;
-    uint16_t p = (((gg.vdp.reg[6] & 0x07) << 11)
-        + (uint16_t) (sp_big ? (sat[sp_idx[k] * 4 + 2] & 0xFC) : sat[sp_idx[k] * 4 + 2]) * 8) & 0x3FFF;
-    if (p > (uint16_t) (0x4000u - len)) {
-        // (the last patterns of the VRAM: it goes on at 0000h)
-        for (uint8_t r = 0; r < len; r++)
-            pat[r] = gg_vram[(p + r) & 0x3FFF];
-    } else {
-#ifdef __ia16__
-        _fmemcpy(pat, gg_vram + p, len);
-#else
-        memcpy(pat, gg_vram + p, len);
-#endif
-    }
+    uint16_t p = (((gg.vdp.reg[6] & 0x07) << 11) + (uint16_t) pbyte * 8) & 0x3FFF;
     uint16_t any = 0;
-    if (sp_big) {
-        for (uint8_t r = 0; r < 16; r++) {
-            uint16_t v = ((uint16_t) pat[r] << 8) | pat[r + 16];
-            rows[k][r] = v;
-            any |= v;
+#ifdef __ia16__
+    if (p <= (uint16_t) (0x4000u - len)) {
+        any = sg_load_pat_asm(rows[k], p);
+    } else
+#endif
+    {
+        uint8_t pat[32];
+#ifndef __ia16__
+        if (p <= (uint16_t) (0x4000u - len)) {
+            memcpy(pat, gg_vram + p, len);
+        } else
+#endif
+        {
+            // (the last patterns of the VRAM: it goes on at 0000h)
+            for (uint8_t r = 0; r < len; r++)
+                pat[r] = gg_vram[(p + r) & 0x3FFF];
         }
-    } else {
-        for (uint8_t r = 0; r < 8; r++) {
-            uint16_t v = (uint16_t) pat[r] << 8;
-            rows[k][r] = v;
-            any |= v;
+        if (sp_big) {
+            for (uint8_t r = 0; r < 16; r++) {
+                uint16_t v = ((uint16_t) pat[r] << 8) | pat[r + 16];
+                rows[k][r] = v;
+                any |= v;
+            }
+        } else {
+            for (uint8_t r = 0; r < 8; r++) {
+                uint16_t v = (uint16_t) pat[r] << 8;
+                rows[k][r] = v;
+                any |= v;
+            }
         }
     }
+    rows_pat[k] = pbyte;
     have[k] = any ? 1 : 2;
 }
 
 static void sg_build_hid(void) {
     uint8_t n = sp_n;
     int16_t side = sp_side;
+    uint16_t uside = (uint16_t) side;
     if (sp_mag == 1) {
+#ifdef __ia16__
+        sg_build_hid16_asm();
+#else
         for (uint8_t q = 0; q < n; q++)
             hid.u16[q] = 0;
-        for (uint8_t l = sp_top; l < sp_bottom; l++) {
-            if (cnt[l] <= 4)
+        for (uint8_t l = sp_cr_top; l < sp_cr_bot; l++) {
+            int8_t c = cnt[l];
+            if (c <= 4)
                 continue;
             uint8_t k = 0;
-            for (uint8_t q = 0; q < n; q++)
-                if (l >= sy[q] && l < sy[q] + side && ++k > 4)
-                    hid.u16[q] |= (uint16_t) 1u << (uint8_t) (l - sy[q]);
+            for (uint8_t q = 0; q < n; q++) {
+                uint16_t r = (uint16_t) (l - sy[q]);
+                if (r < uside) {
+                    if (++k > 4)
+                        hid.u16[q] |= bit16[r];
+                    if (k == (uint8_t) c)
+                        break;
+                }
+            }
         }
+#endif
+        uint16_t full = mask16[side];
         for (uint8_t q = 0; q < n; q++) {
-            int16_t lo = sy[q] < 0 ? -sy[q] : 0;
-            int16_t hi = sy[q] + side > GG_ACTIVE_LINES ? GG_ACTIVE_LINES - sy[q] : side;
-            uint16_t on = (uint16_t) ((hi >= 16 ? 0xFFFFu : (((uint16_t) 1u << hi) - 1u))
-                & ~(((uint16_t) 1u << lo) - 1u));
-            dead[q] = (hid.u16[q] & on) == on;
+            uint16_t h = hid.u16[q];
+            if (!h) {
+                dead[q] = 0;
+                continue;
+            }
+            int16_t y = sy[q];
+            if (y >= 0 && y + side <= GG_ACTIVE_LINES) {
+                dead[q] = (h == full);
+            } else {
+                uint8_t lo = y < 0 ? (uint8_t) (-y) : 0;
+                uint8_t hi = y + side > GG_ACTIVE_LINES ? (uint8_t) (GG_ACTIVE_LINES - y) : (uint8_t) side;
+                uint16_t on = (uint16_t) (mask16[hi] & ~mask16[lo]);
+                dead[q] = (h & on) == on;
+            }
         }
     } else {
         for (uint8_t q = 0; q < n; q++)
             hid.u32[q] = 0;
-        for (uint8_t l = sp_top; l < sp_bottom; l++) {
-            if (cnt[l] <= 4)
+        for (uint8_t l = sp_cr_top; l < sp_cr_bot; l++) {
+            int8_t c = cnt[l];
+            if (c <= 4)
                 continue;
             uint8_t k = 0;
-            for (uint8_t q = 0; q < n; q++)
-                if (l >= sy[q] && l < sy[q] + side && ++k > 4)
-                    hid.u32[q] |= (uint32_t) 1 << (l - sy[q]);
+            for (uint8_t q = 0; q < n; q++) {
+                uint16_t r = (uint16_t) (l - sy[q]);
+                if (r < uside) {
+                    if (++k > 4)
+                        hid.u32[q] |= (uint32_t) 1 << r;
+                    if (k == (uint8_t) c)
+                        break;
+                }
+            }
         }
         for (uint8_t q = 0; q < n; q++) {
+            if (!hid.u32[q]) {
+                dead[q] = 0;
+                continue;
+            }
             int16_t lo = sy[q] < 0 ? -sy[q] : 0;
             int16_t hi = sy[q] + side > GG_ACTIVE_LINES ? GG_ACTIVE_LINES - sy[q] : side;
             uint32_t on = (hi >= 32 ? 0xFFFFFFFFul : ((uint32_t) 1 << hi) - 1)
@@ -259,14 +521,8 @@ static void sg_build_hid(void) {
 static uint8_t sg_check_pair(uint8_t i, uint8_t j) {
     if (have[j] == 2 || (sp_hid_done && dead[j]))
         return 0;
-    if (!have[i])
-        sg_load_pat(i);
-    if (have[i] == 2)
+    if (have[i] == 2 || (sp_hid_done && dead[i]))
         return 2;
-    if (!have[j])
-        sg_load_pat(j);
-    if (have[j] == 2)
-        return 0;
     int16_t yi = sy[i], yj = sy[j];
     int16_t y0 = yi > yj ? yi : yj;
     int16_t y1 = (yi < yj ? yi : yj) + sp_side;
@@ -285,6 +541,23 @@ static uint8_t sg_check_pair(uint8_t i, uint8_t j) {
     if (sp_mag == 1) {
         if (ax + 16 <= 0)
             return 0;
+        uint8_t n_rows = (uint8_t) (y1 - y0);
+        uint16_t vmask = 0;
+        if (!sp_crowded || i < 4 || y1 <= sp_cr_top || y0 >= sp_cr_bot) {
+            vmask = mask16[n_rows];
+        } else if (sp_hid_done) {
+            vmask = (uint16_t) (~(hid.u16[i] >> (uint8_t) (y0 - yi))) & mask16[n_rows];
+            if (!vmask)
+                return 0;
+        }
+        if (!have[i])
+            sg_load_pat(i);
+        if (have[i] == 2)
+            return 2;
+        if (!have[j])
+            sg_load_pat(j);
+        if (have[j] == 2)
+            return 0;
         uint16_t clip16 = 0xFFFFu;
         if (ax < 0)
             clip16 >>= -ax;
@@ -293,30 +566,37 @@ static uint8_t sg_check_pair(uint8_t i, uint8_t j) {
         const uint16_t *ra = rows[ia] + (y0 - sy[ia]);
         const uint16_t *rb = rows[ib] + (y0 - sy[ib]);
         uint8_t sh = (uint8_t) dx;
-        if (!sp_crowded) {
-            for (uint8_t n_rows = (uint8_t) (y1 - y0); n_rows; n_rows--)
-                if ((*ra++ & (*rb++ >> sh)) & clip16)
+        if (vmask) {
+        run_mask:
+#ifdef __ia16__
+            return sg_pair_rows16_asm(ra, rb, sh, clip16, vmask);
+#else
+            for (; vmask; vmask >>= 1, ra++, rb++)
+                if ((vmask & 1) && ((*ra & (*rb >> sh)) & clip16))
                     return 1;
             return 0;
+#endif
         }
+        uint16_t uside = (uint16_t) sp_side;
         for (int16_t y = y0; y < y1; y++, ra++, rb++) {
             if (cnt[y] > 4) {
                 // j < i, so both are drawn on line y iff i is among the first four
-                if (!sp_hid_done && ++sp_scans > 16)
+                if (++sp_scans > 16) {
                     sg_build_hid();
-                if (sp_hid_done) {
                     if (dead[i])
                         return 2;
                     if (dead[j])
                         return 0;
-                    if ((hid.u16[i] >> (uint8_t) (y - yi)) & 1)
-                        continue;
-                } else {
-                    uint8_t k = 0;
-                    for (uint8_t q = 0; q < i; q++)
-                        if (y >= sy[q] && y < sy[q] + sp_side && ++k == 4)
-                            goto skip16;
+                    vmask = (uint16_t) (~(hid.u16[i] >> (uint8_t) (y - yi)))
+                        & mask16[(uint8_t) (y1 - y)];
+                    if (!vmask)
+                        return 0;
+                    goto run_mask;
                 }
+                uint8_t k = 0;
+                for (uint8_t q = 0; q < i; q++)
+                    if ((uint16_t) (y - sy[q]) < uside && ++k == 4)
+                        goto skip16;
             }
             if ((*ra & (*rb >> sh)) & clip16)
                 return 1;
@@ -326,13 +606,22 @@ static uint8_t sg_check_pair(uint8_t i, uint8_t j) {
     }
     if (ax + 32 <= 0)
         return 0;
+    if (!have[i])
+        sg_load_pat(i);
+    if (have[i] == 2)
+        return 2;
+    if (!have[j])
+        sg_load_pat(j);
+    if (have[j] == 2)
+        return 0;
     uint32_t clip32 = 0xFFFFFFFFul;
     if (ax < 0)
         clip32 >>= -ax;
     if (ax > 224)
         clip32 &= 0xFFFFFFFFul << (ax - 224);
+    uint16_t uside = (uint16_t) sp_side;
     for (int16_t y = y0; y < y1; y++) {
-        if (sp_crowded && cnt[y] > 4) {
+        if (sp_crowded && i >= 4 && y >= sp_cr_top && y < sp_cr_bot && cnt[y] > 4) {
             if (!sp_hid_done && ++sp_scans > 16)
                 sg_build_hid();
             if (sp_hid_done) {
@@ -345,7 +634,7 @@ static uint8_t sg_check_pair(uint8_t i, uint8_t j) {
             } else {
                 uint8_t k = 0;
                 for (uint8_t q = 0; q < i; q++)
-                    if (y >= sy[q] && y < sy[q] + sp_side && ++k == 4)
+                    if ((uint16_t) (y - sy[q]) < uside && ++k == 4)
                         goto skip32;
             }
         }
@@ -358,8 +647,10 @@ static uint8_t sg_check_pair(uint8_t i, uint8_t j) {
 }
 
 #ifdef __ia16__
-// V30MZ: parse SAT into sy/sx/sp_idx, clear have[], and (when n > 4) build
-// line counts cnt[top..bottom-1] and the 5th-sprite status byte.
+// V30MZ: parse SAT into sy/sx/sp_idx, validate per-sprite cached rows[] when
+// SPG is untouched, preserve sp_hid_done on y_same, and (when n > 4) build
+// sparse line counts cnt[top..bottom-1] (REPE SCASB), [sp_cr_top, sp_cr_bot),
+// and the 5th-sprite status byte.
 static __attribute__((noinline)) void sg_prep_asm(void) {
     __asm__ volatile (
         "pushw %%bp\n\t"
@@ -371,6 +662,9 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "je 30f\n\t"
         "movw %c[side], %%ax\n\t"
         "cmpw %c[pside], %%ax\n\t"
+        "jne 30f\n\t"
+        "movb %c[mag], %%al\n\t"
+        "cmpb %c[pmag], %%al\n\t"
         "jne 30f\n\t"
         "movw $%c[sat], %%si\n\t"
         "xorw %%di, %%di\n\t"
@@ -388,14 +682,14 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "movb %c[sp_n], %%bl\n\t"
         "xorb %%bh, %%bh\n\t"
         "cmpw $2, %%bx\n\t"
-        "jb 99f\n\t"
-        "movw %%bx, %%cx\n\t"
-        "movw $%c[have], %%di\n\t"
-        "xorb %%al, %%al\n\t"
-        "rep stosb\n\t"
+        "jae 33f\n\t"
+        "jmp 99f\n\t"
+    "33:\n\t"
         "movw %%bx, %%cx\n\t"
         "xorw %%di, %%di\n\t"
         "xorw %%bx, %%bx\n\t"
+        "movb %c[pdirty], %%dl\n\t"
+        "movb %c[pmask], %%dh\n\t"
     "20:\n\t"
         "movb %c[idx](%%di), %%al\n\t"
         "xorb %%ah, %%ah\n\t"
@@ -408,11 +702,20 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "subw $32, %%ax\n\t"
     "21:\n\t"
         "movw %%ax, %c[sx](%%bx)\n\t"
+        "testb %%dl, %%dl\n\t"
+        "jnz 22f\n\t"
+        "movb %c[sat]+2(%%si), %%al\n\t"
+        "andb %%dh, %%al\n\t"
+        "cmpb %c[rpat](%%di), %%al\n\t"
+        "je 22f\n\t"
+        "movb $0, %c[have](%%di)\n\t"
+    "22:\n\t"
         "incw %%di\n\t"
         "addw $2, %%bx\n\t"
         "loop 20b\n\t"
         "jmp 99f\n\t"
     "30:\n\t"
+        "movb $0, %c[hdone]\n\t"
         "movw $%c[sat], %%si\n\t"
         "movw %c[side], %%bp\n\t"
         "xorw %%bx, %%bx\n\t"
@@ -446,6 +749,14 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "movw %%bx, %%di\n\t"
         "shrw $1, %%di\n\t"
         "movb %%cl, %c[idx](%%di)\n\t"
+        "cmpb $0, %c[pdirty]\n\t"
+        "jne 51f\n\t"
+        "movb 2(%%si), %%al\n\t"
+        "andb %c[pmask], %%al\n\t"
+        "cmpb %c[rpat](%%di), %%al\n\t"
+        "je 51f\n\t"
+        "movb $0, %c[have](%%di)\n\t"
+    "51:\n\t"
         "addw $2, %%bx\n\t"
     "4:\n\t"
         "addw $4, %%si\n\t"
@@ -454,19 +765,17 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "jb 1b\n\t"
     "3:\n\t"
         "movw %%bp, %c[pside]\n\t"
+        "movb %c[mag], %%al\n\t"
+        "movb %%al, %c[pmag]\n\t"
         "movb $1, %c[yval]\n\t"
         "shrw $1, %%bx\n\t"
         "movb %%bl, %c[sp_n]\n\t"
         "movb $0, %c[sp_st]\n\t"
         "movb $0, %c[sp_cr]\n\t"
-        "cmpw $2, %%bx\n\t"
-        "jb 99f\n\t"
-        "movw %%bx, %%cx\n\t"
-        "movw $%c[have], %%di\n\t"
-        "xorb %%al, %%al\n\t"
-        "rep stosb\n\t"
         "cmpw $4, %%bx\n\t"
-        "jbe 99f\n\t"
+        "ja 35f\n\t"
+        "jmp 99f\n\t"
+    "35:\n\t"
         "movw $%c[cnt], %%di\n\t"
         "movw $97, %%cx\n\t"
         "xorw %%ax, %%ax\n\t"
@@ -511,35 +820,43 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "movb %%al, %c[sp_bot]\n\t"
         "cmpw %%di, %%si\n\t"
         "jae 99f\n\t"
+        "movw %%di, %%cx\n\t"
+        "subw %%si, %%cx\n\t"
+        "addw $%c[cnt], %%si\n\t"
+        "movw %%si, %%di\n\t"
         "xorb %%dl, %%dl\n\t"
         "xorb %%dh, %%dh\n\t"
+        "xorb %%al, %%al\n\t"
     "12:\n\t"
-        "addb %c[cnt](%%si), %%dl\n\t"
-        "movb %%dl, %c[cnt](%%si)\n\t"
+        "repe scasb\n\t"
+        "je 99f\n\t"
+        "addb -1(%%di), %%dl\n\t"
+        "movb %%dl, -1(%%di)\n\t"
         "cmpb $4, %%dl\n\t"
         "jg 17f\n\t"
-    "16:\n\t"
-        "incw %%si\n\t"
-        "cmpw %%di, %%si\n\t"
-        "jb 12b\n\t"
-        "jmp 99f\n\t"
+        "jcxz 99f\n\t"
+        "jmp 12b\n\t"
     "17:\n\t"
         "testb %%dh, %%dh\n\t"
-        "jnz 16b\n\t"
+        "jnz 18f\n\t"
         "movb $1, %%dh\n\t"
         "movb $1, %c[sp_cr]\n\t"
+        "pushw %%cx\n\t"
         "pushw %%dx\n\t"
+        "pushw %%di\n\t"
+        "movw %%di, %%si\n\t"
+        "subw $(%c[cnt]+1), %%si\n\t"
+        "movw %%si, %%ax\n\t"
+        "movb %%al, %c[cr_top]\n\t"
         "xorb %%dl, %%dl\n\t"
         "xorw %%bx, %%bx\n\t"
         "movb %c[sp_n], %%cl\n\t"
         "xorb %%ch, %%ch\n\t"
     "13:\n\t"
-        "movw %c[sy](%%bx), %%ax\n\t"
-        "cmpw %%ax, %%si\n\t"
-        "jl 14f\n\t"
-        "addw %%bp, %%ax\n\t"
-        "cmpw %%ax, %%si\n\t"
-        "jge 14f\n\t"
+        "movw %%si, %%ax\n\t"
+        "subw %c[sy](%%bx), %%ax\n\t"
+        "cmpw %%bp, %%ax\n\t"
+        "jae 14f\n\t"
         "incb %%dl\n\t"
         "cmpb $5, %%dl\n\t"
         "jne 14f\n\t"
@@ -552,26 +869,53 @@ static __attribute__((noinline)) void sg_prep_asm(void) {
         "addw $2, %%bx\n\t"
         "loop 13b\n\t"
     "15:\n\t"
+        "popw %%di\n\t"
         "popw %%dx\n\t"
-        "jmp 16b\n\t"
+        "popw %%cx\n\t"
+    "18:\n\t"
+        "jcxz 19f\n\t"
+        "addb (%%di), %%dl\n\t"
+        "movb %%dl, (%%di)\n\t"
+        "incw %%di\n\t"
+        "decw %%cx\n\t"
+        "cmpb $4, %%dl\n\t"
+        "jg 18b\n\t"
+        "movw %%di, %%ax\n\t"
+        "subw $(%c[cnt]+1), %%ax\n\t"
+        "movb %%al, %c[cr_bot]\n\t"
+        "xorb %%al, %%al\n\t"
+        "jcxz 99f\n\t"
+        "jmp 12b\n\t"
+    "19:\n\t"
+        "movw %%di, %%ax\n\t"
+        "subw $%c[cnt], %%ax\n\t"
+        "movb %%al, %c[cr_bot]\n\t"
     "99:\n\t"
         "popw %%es\n\t"
         "popw %%bp\n\t"
         :
         : [sat] "i" (sat),
           [side] "i" (&sp_side),
+          [mag] "i" (&sp_mag),
           [sy] "i" (sy),
           [sx] "i" (sx),
           [idx] "i" (sp_idx),
           [sp_n] "i" (&sp_n),
           [sp_st] "i" (&sp_status),
           [sp_cr] "i" (&sp_crowded),
+          [hdone] "i" (&sp_hid_done),
           [have] "i" (have),
+          [rpat] "i" (rows_pat),
+          [pdirty] "i" (&sp_pat_dirty),
+          [pmask] "i" (&sp_pmask),
           [cnt] "i" (cnt),
           [sp_top] "i" (&sp_top),
           [sp_bot] "i" (&sp_bottom),
+          [cr_top] "i" (&sp_cr_top),
+          [cr_bot] "i" (&sp_cr_bot),
           [yval] "i" (&sp_y_valid),
           [pside] "i" (&prev_side),
+          [pmag] "i" (&prev_mag),
           [py] "i" (prev_y)
         : "ax", "bx", "cx", "dx", "si", "di", "cc", "memory"
     );
@@ -707,8 +1051,20 @@ static uint8_t sg_sprite_status_now(void) {
     sp_side2 = (uint16_t) (2 * sp_side - 2);
     sp_shift = sp_side == 8 ? 3 : sp_side == 16 ? 4 : 5;
     sp_nband = sp_side == 8 ? 25 : sp_side == 16 ? 13 : 7;
+    sp_pmask = sp_big ? 0xFC : 0xFF;
     sp_scans = 0;
-    sp_hid_done = 0;
+    {
+        uint8_t cur_r6 = gg.vdp.reg[6] & 0x07;
+        if (cur_r6 != pat_r6 || sp_big != pat_big || gg_platform_spg_written()) {
+            memset(have, 0, sizeof(have));
+            sp_pat_dirty = 1;
+            pat_r6 = cur_r6;
+            pat_big = sp_big;
+        } else {
+            sp_pat_dirty = 0;
+        }
+        pat_clean_frame = gg.frame;
+    }
 #ifdef __ia16__
     _fmemcpy(sat, gg_vram + (gg_sat_base() & 0x3FFF), 128);
     sg_prep_asm();
@@ -742,7 +1098,7 @@ static uint8_t sg_sprite_status_now(void) {
     return sp_status;
 #else
     memcpy(sat, gg_vram + (gg_sat_base() & 0x3FFF), 128);
-    uint8_t y_same = sp_y_valid && prev_side == sp_side;
+    uint8_t y_same = sp_y_valid && prev_side == sp_side && prev_mag == sp_mag;
     if (y_same) {
         for (uint8_t i = 0; i < 32; i++) {
             uint8_t y = sat[i * 4];
@@ -759,12 +1115,14 @@ static uint8_t sg_sprite_status_now(void) {
         n = sp_n;
         if (n < 2)
             return 0;
-        memset(have, 0, n);
         for (uint8_t i = 0; i < n; i++) {
             const uint8_t *e = sat + sp_idx[i] * 4;
             sx[i] = (int16_t) e[1] - ((e[3] & 0x80) ? 32 : 0);
+            if (!sp_pat_dirty && (e[2] & sp_pmask) != rows_pat[i])
+                have[i] = 0;
         }
     } else {
+        sp_hid_done = 0;
         n = 0;
         sp_status = 0;
         sp_crowded = 0;
@@ -778,14 +1136,17 @@ static uint8_t sg_sprite_status_now(void) {
                 continue;
             sy[n] = y;
             sx[n] = (int16_t) e[1] - ((e[3] & 0x80) ? 32 : 0);
-            sp_idx[n++] = i;
+            sp_idx[n] = i;
+            if (!sp_pat_dirty && (e[2] & sp_pmask) != rows_pat[n])
+                have[n] = 0;
+            n++;
         }
         sp_n = n;
         prev_side = sp_side;
+        prev_mag = sp_mag;
         sp_y_valid = 1;
         if (n < 2)
             return 0;
-        memset(have, 0, n);
         sp_top = GG_ACTIVE_LINES;
         sp_bottom = 0;
         if (n > 4) {
@@ -802,17 +1163,22 @@ static uint8_t sg_sprite_status_now(void) {
                 }
             }
             int8_t c = 0;
+            uint16_t uside = (uint16_t) sp_side;
             for (uint8_t y = sp_top; y < sp_bottom; y++) {
                 c += cnt[y];
                 cnt[y] = c;
-                if (c > 4 && !sp_crowded) {
-                    uint8_t k = 0;
-                    sp_crowded = 1;
-                    for (uint8_t i = 0; i < n; i++)
-                        if (y >= sy[i] && y < sy[i] + sp_side && ++k == 5) {
-                            sp_status = 0x40 | sp_idx[i];
-                            break;
-                        }
+                if (c > 4) {
+                    if (!sp_crowded) {
+                        uint8_t k = 0;
+                        sp_crowded = 1;
+                        sp_cr_top = y;
+                        for (uint8_t i = 0; i < n; i++)
+                            if ((uint16_t) (y - sy[i]) < uside && ++k == 5) {
+                                sp_status = 0x40 | sp_idx[i];
+                                break;
+                            }
+                    }
+                    sp_cr_bot = y + 1;
                 }
             }
         }

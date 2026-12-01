@@ -261,6 +261,13 @@ uint8_t gg_platform_sprites_written(void) {
     return 0;
 }
 
+uint8_t gg_platform_spg_written(void) {
+    if (!sg_any)
+        return 0;
+    const uint8_t *d = sg_page + ((gg.vdp.reg[6] & 7) << 2);
+    return (d[0] | d[1] | d[2] | d[3]) != 0;
+}
+
 void gg_platform_vdp_reg(uint8_t r, uint8_t v) {
     (void) r; (void) v;   // (looked at when the frame is presented: sg_tables)
 }
@@ -1086,10 +1093,11 @@ static void sg_kind_convert(uint8_t kind, uint16_t key, uint32_t mask) {
         sg_conv_cnt = pieces;
         uint16_t empty = sg_kind_conv_asm((uint16_t) t, (uint16_t) (0xC000u + (((key & 0x7FF) << 3) & 0x3FFF)));
         if (mask) {
-            empty = 0;
             uint16_t bit = 1;
             for (uint8_t q = 0; q < pieces; q++, t0 += 16, bit <<= 1) {
                 uint8_t m = (uint8_t) (mask >> ((q & 1) * 8));
+                if (!m || (empty & bit))
+                    continue;
                 for (uint8_t r = 0; m; r++, m >>= 1)
                     if (m & 1) {
                         t0[r * 2] = 0;
@@ -1654,6 +1662,7 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     vp_lap(VP_MAP);
 
     if (sg_any) {
+        sg_sprite_pat_invalidate();
         // the sprite table, the sprites' patterns
         const uint8_t *d = sg_dirty + (sg_sat >> 4);
         for (uint8_t i = 0; i < 8; i++)
