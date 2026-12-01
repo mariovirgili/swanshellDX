@@ -401,52 +401,80 @@ static void exit_const(uint16_t target, uint16_t extra) {
     }
 }
 
+// ways of exit_reg's inline cache (2 where a short jump goes over it)
+static uint8_t pic_ways = 4;
 static void exit_reg(uint8_t reg16, uint16_t extra) {
     materialize();
-    if (env->dyn_off && !env->no_fast && !force_nolink) {
+    // 4-way PIC worst case (after materialize()):
+    //   sub_cycles (6) + jle X_CYC (2)
+    //   + 4 * way (4 * 18 lform = 72; 4 * 11 non-lform = 44)
+    //   + path D (mov si,reg 2 + jmp near 3 = 5)
+    //   + X_CYC (8) + X_0..X_3 (8 + 8 + 8 + 6 = 30) + X_IC (5) + X_EXIT (7)
+    //   = 135 bytes max (107 non-lform); guard >= 144 (9 B spare).
+    // Fallback below: sub_cycles (6) + mov [pc],reg (4) + set_link (6) + jmp (3) = 19 bytes max.
+    if (env->dyn_off && !env->no_fast && !force_nolink && o_limit - o >= 144) {
         /*
-         * Inline cache: the first target this exit goes to (RET to the
-         * same caller, JP (HL) to the same routine: about half to two
-         * thirds of the DYN lookups in Shinobi and Sonic Spinball) gets a
-         * compare and a link here, like an exit to a constant address;
-         * any other goes through DYN as before. The first time the
-         * compare is CMP reg, reg (equal) and the jump unlinked: X exits
-         * to the runtime, which (drc_rt.c, ic_link) writes the target
-         * into the compare and links the jump, or writes FFFFh (never
-         * equal) for a target that can not be linked from here. The
-         * layout is fixed: the runtime finds the compare at L - 14 and
-         * (or L - 21 for slot 0, which leaves 7 bytes at L - 15 for an
-         * optional slot 1 bank check) and recognizes these exits by the
-         * MOV BYTE [ic] at X + 10 (after MOV [pc], reg).
+         * 4-way polymorphic inline cache (PIC):
+         * sub_cycles + jle X_CYC is hoisted once at the top so monomorphic
+         * hits pay 0 extra cycles and cycle-exhausted exits skip all ways
+         * with link = 0. Each unlinked way starts as:
+         *   cmp reg, reg; nop x4 [; jmp +5; nop x5 (lform)] ; L_k: jmp X_k
+         * (note L_k - 2 is 0x90 != 0x75, so drc_fast_reentry never clears
+         * link on an unlinked PIC slot). On first hit, X_k sets link = L_k
+         * and ic = slot + 1; ic_link() follows L_k -> X_k -> X_IC and
+         * patches cmp reg, target; jne W_{k+1} [; bank check] + jmp target
+         * (or EB skip on !ok). Misses past W3 jump to STUB_DYN_FAST with
+         * SI = target PC and [cycles] > 0 already checked.
          */
 #ifdef GGSWAN_COLECO
-        // MegaCart: fixed ROM / BIOS returning into banked C000h-FFFFh needs
-        // the 7-byte bank-check slot (ic_link patches it with keys[0])
         uint8_t lform = c_cv_megacart && block_pc < 0xC000;
 #else
         uint8_t lform = !FLAT && (block_pc >> 14) == 0;
 #endif
-        B(0x39); B(0xC0 | (reg16 << 3) | reg16);             // cmp reg, reg (later: cmp reg, target)
-        B(0x90); B(0x90);
-        uint8_t *d = jcc8(0x75);                             // jne D
-        if (lform) {
-            // 7-byte slot for "cmp byte [keys + 2], bank; jne D" when
-            // returning from slot 0 into slot 1; skipped otherwise
-            B(0xEB); B(0x05);
-            B(0x90); B(0x90); B(0x90); B(0x90); B(0x90);
+        sub_cycles(cyc + extra);                             // sub word [cycles], n
+        uint8_t *j_cyc = jcc8(0x7E);                         // jle X_CYC
+        uint16_t l_off[4];
+        uint8_t *j_l[4];
+        uint8_t nw = pic_ways;
+        for (uint8_t k = 0; k < nw; k++) {
+            // 6B compare+branch slot (patched by ic_link to cmp reg,imm; jne W_{k+1})
+            B(0x39); B(0xC0 | (reg16 << 3) | reg16);         // cmp reg, reg
+            B(0x90); B(0x90); B(0x90); B(0x90);
+            if (lform) {
+                // 7B slot for bank check (or direct jmp target if no bank check)
+                B(0xEB); B(0x05);
+                B(0x90); B(0x90); B(0x90); B(0x90); B(0x90);
+            }
+            l_off[k] = here();
+            j_l[k] = jcc8(0xEB);                             // L_k: jmp X_k
+            B(0x90); B(0x90); B(0x90);
         }
-        B(0x81); B(0x2E); W(SA(cycles)); W(cyc + extra);     // sub word [cycles], n
-        B(0x7E); B(5);                                       // jle X
-        uint16_t l = here();
-        B(0xEB); B(3); B(0x90); B(0x90); B(0x90);            // L: jmp X until linked
-        B(0x89); B(0x06 | (reg16 << 3)); W(ZA(pc));          // X: mov [pc], reg
-        B(0xC7); B(0x06); W(SA(link)); W(l);                 // mov [link], L
+        // Path D (4-way miss; [cycles] > 0 already checked)
+        if (env->dyn_fast_off) {
+            if (reg16 != X_SI) {
+                B(0x89); B(0xC6 | (reg16 << 3));             // mov si, reg16
+            }
+            jmp_near(env->dyn_fast_off);
+        } else {
+            B(0x89); B(0x06 | (reg16 << 3)); W(ZA(pc));      // mov [pc], reg16
+            jmp_near(env->dyn_off);
+        }
+        land8(j_cyc);                                        // X_CYC:
+        set_link(0);
+        uint8_t *j_cyc_exit = jcc8(0xEB);                    // jmp X_EXIT
+        uint8_t *j_x[3];
+        for (uint8_t k = 0; k < nw; k++) {
+            land8(j_l[k]);                                   // X_k:
+            set_link(l_off[k]);                              // mov word [link], L_k
+            if (k < nw - 1)
+                j_x[k] = jcc8(0xEB);                         // jmp X_IC
+        }
+        for (uint8_t k = 0; k < nw - 1; k++)
+            land8(j_x[k]);                                   // X_IC:
         B(0xC6); B(0x06); W(SA(ic)); B(1 + (block_pc >> 14));   // mov byte [ic], slot + 1
+        land8(j_cyc_exit);                                   // X_EXIT:
+        B(0x89); B(0x06 | (reg16 << 3)); W(ZA(pc));          // mov [pc], reg16
         jmp_near(env->exit_off);
-        land8(d);
-        B(0x89); B(0x06 | (reg16 << 3)); W(ZA(pc));          // D: mov [pc], reg
-        sub_cycles(cyc + extra);                             // D:
-        jmp_near(env->dyn_off);                              // look the next block up
         return;
     }
     sub_cycles(cyc + extra);
@@ -4434,7 +4462,11 @@ static int emit1(int i) {
         B(0x8D); B(0x6E); B(0x02);                 // lea bp, [bp+2]
         B(0x81); B(0xFE); W(I->nn);                // cmp si, return address
         uint8_t *same = jcc8(0x74);                // je: inline
+        // (2 ways: the je goes over it, 83 bytes at most with the slot 0
+        // form; 4 are 135)
+        pic_ways = 2;
         exit_reg(X_SI, 10);                        // (the stack was changed)
+        pic_ways = 4;
         land8(same);
         fkind = K_AH;
         cyc += 10;
@@ -9470,7 +9502,8 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
 // routines, DRC_H_CV_HLE C helper for long ones). Returns 0 to fall back to
 // normal Z80 translation.
 static int emit_cv_hle(uint16_t pc, uint8_t *out, uint16_t out_off, uint16_t out_max, drc_result_t *res) {
-    if (out_max < 420 || rd(pc) != 0xC3)
+    // worst case (TIME_MGR ~310B + 4-way exit_reg 135B = 445B)
+    if (out_max < 512 || rd(pc) != 0xC3)
         return 0;
     if (pc == 0x1FDC && !env->sg_st_off)
         return 0;
@@ -9478,7 +9511,8 @@ static int emit_cv_hle(uint16_t pc, uint8_t *out, uint16_t out_off, uint16_t out
                                        | ((uint16_t) rd((uint16_t) (pc + 2)) << 8));
     uint16_t order = 0, local = 0;
     if (pc == 0x1FC4) {
-        if (out_max < 512 || !env->sg_ctl_off || ENV_RAM_MASK != 0x03FFu || FLAT)
+        // worst case (WR_SPR ~445B + 4-way exit_reg 135B = 580B)
+        if (out_max < 608 || !env->sg_ctl_off || ENV_RAM_MASK != 0x03FFu || FLAT)
             return 0;
         // Fixed cartridge header (including MegaCart's fixed slot).
         local = (uint16_t) (rd(0x8002) | ((uint16_t) rd(0x8003) << 8));

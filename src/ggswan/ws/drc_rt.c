@@ -215,64 +215,89 @@ static void link_patch(uint16_t seg, uint16_t link, uint16_t target_seg, uint16_
 #endif
 }
 
-// a DYN exit with an inline cache (drc.c, exit_reg) whose link is at
-// link: if it is one, write target into its compare and link it to
-// target_seg:target (or, a target that can not be linked from its slot,
-// FFFFh into the compare: DYN every time); returns 0 if it is not one
+// a DYN exit with a 4-way PIC (drc.c, exit_reg) whose unlinked way jump is
+// at link: follow L_k (EB rel8) -> X_k (mov [link], L_k) -> X_IC (mov [ic]),
+// patch cmp reg, pc; jne W_{k+1} [and optional bank check] + link_patch (or
+// EB skip to W_{k+1} on !ok); returns 0 if link is not a PIC way
 static uint8_t ic_link(uint16_t seg, uint16_t link, uint16_t pc, uint16_t target_seg,
                        uint16_t target, uint8_t bank) {
-    const uint8_t __far *x = MK_FP(seg, link + 15);
-    uint16_t ic = env.state_addr + offsetof(drc_state_t, ic);
-    if (x[0] != 0xC6 || x[1] != 0x06 || x[2] != (uint8_t) ic || x[3] != (uint8_t) (ic >> 8))
+    const uint8_t __far *p = MK_FP(seg, link);
+    if (p[0] != 0xEB || p[1] >= 0x80)
         return 0;
-    __attribute__((unused)) uint8_t slot = x[4] - 1;
+    uint16_t xoff = (uint16_t) (link + 2 + p[1]);
+    const uint8_t __far *x = MK_FP(seg, xoff);
+    uint16_t lk = env.state_addr + offsetof(drc_state_t, link);
+    if (x[0] != 0xC7 || x[1] != 0x06 || x[2] != (uint8_t) lk || x[3] != (uint8_t) (lk >> 8))
+        return 0;
+    uint16_t ic_off = (x[6] == 0xEB && x[7] < 0x80)
+        ? (uint16_t) (xoff + 8 + x[7]) : (uint16_t) (xoff + 6);
+    const uint8_t __far *icp = MK_FP(seg, ic_off);
+    uint16_t ic = env.state_addr + offsetof(drc_state_t, ic);
+    if (icp[0] != 0xC6 || icp[1] != 0x06 || icp[2] != (uint8_t) ic || icp[3] != (uint8_t) (ic >> 8))
+        return 0;
+    __attribute__((unused)) uint8_t slot = icp[4] - 1;
 #ifdef GGSWAN_SF7000
     uint8_t lform = 0;
     uint8_t ok = 1;
+    uint8_t needs_bank = 0;
     (void) bank;
 #elif defined(GGSWAN_COLECO)
     uint8_t lform = env.cv_megacart && slot < 3;
     uint8_t ok = (pc < 0x2000 || pc >= 0x8000);
+    uint8_t needs_bank = lform && ok && pc >= 0xC000;
 #else
     uint8_t lform = (slot == 0);
     uint8_t ok = lform ? (pc < 0x8000) : (pc < 0xC000 && ((pc >> 14) == 0 || (pc >> 14) == slot));
+    uint8_t needs_bank = lform && ok && pc >= 0x4000;
 #endif
-    uint16_t cmp_off = lform ? (uint16_t) (link - 21) : (uint16_t) (link - 14);
+    uint16_t cmp_off = lform ? (uint16_t) (link - 13) : (uint16_t) (link - 6);
     const uint8_t __far *c = MK_FP(seg, cmp_off);
-    uint16_t v = ok ? pc : 0xFFFF;
-    uint8_t cmp[4] = { 0x81, (uint8_t) (0xF8 | (c[1] & 7)), (uint8_t) v, (uint8_t) (v >> 8) };
+    if (c[0] != 0x39)
+        return 0;
+    uint8_t reg16 = c[1] & 7;
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, code_bank + ((seg - DRC_CODE_SEG) >> 12));
     uint8_t __far *dst = MK_FP(0x1000, cmp_off);
-    for (uint8_t i = 0; i < 4; i++)
-        dst[i] = cmp[i];
+    if (ok) {
+        uint8_t cmp[6] = {
+            0x81, (uint8_t) (0xF8 | reg16), (uint8_t) pc, (uint8_t) (pc >> 8),
+            0x75, (uint8_t) (lform ? 12 : 5)             // jne W_{k+1}
+        };
+        for (uint8_t i = 0; i < 6; i++)
+            dst[i] = cmp[i];
 #ifdef GGSWAN_COLECO
-    if (lform && ok && pc >= 0xC000) {
-        // MegaCart: check C000h-FFFFh bank (drc_st.keys[0]) before following
-        // the link (D is at link + 23, jne ends at link - 8 -> rel8 = 31)
-        uint16_t k0 = env.state_addr + offsetof(drc_state_t, keys);
-        uint8_t chk[7] = { 0x80, 0x3E, (uint8_t) k0, (uint8_t) (k0 >> 8), bank, 0x75, 31 };
-        uint8_t __far *gd = MK_FP(0x1000, link - 15);
-        for (uint8_t i = 0; i < 7; i++)
-            gd[i] = chk[i];
-    }
+        if (needs_bank) {
+            // MegaCart: check C000h-FFFFh bank (keys[0]); jne +5 skips 5B L_k to W_{k+1}
+            uint16_t k0 = env.state_addr + offsetof(drc_state_t, keys);
+            uint8_t chk[7] = { 0x80, 0x3E, (uint8_t) k0, (uint8_t) (k0 >> 8), bank, 0x75, 5 };
+            uint8_t __far *gd = MK_FP(0x1000, link - 7);
+            for (uint8_t i = 0; i < 7; i++)
+                gd[i] = chk[i];
+        }
 #elif !defined(GGSWAN_SF7000)
-    if (lform && ok && pc >= 0x4000) {
-        // check slot 1's bank before following the link (D is at link + 23,
-        // jne ends at link - 8 -> rel8 = 31)
-        uint16_t k2 = env.state_addr + offsetof(drc_state_t, keys) + 2;
-        uint8_t chk[7] = { 0x80, 0x3E, (uint8_t) k2, (uint8_t) (k2 >> 8), bank, 0x75, 31 };
-        uint8_t __far *gd = MK_FP(0x1000, link - 15);
-        for (uint8_t i = 0; i < 7; i++)
-            gd[i] = chk[i];
-    }
+        if (needs_bank) {
+            // slot 0 -> slot 1: check keys[2]; jne +5 skips 5B L_k to W_{k+1}
+            uint16_t k2 = env.state_addr + offsetof(drc_state_t, keys) + 2;
+            uint8_t chk[7] = { 0x80, 0x3E, (uint8_t) k2, (uint8_t) (k2 >> 8), bank, 0x75, 5 };
+            uint8_t __far *gd = MK_FP(0x1000, link - 7);
+            for (uint8_t i = 0; i < 7; i++)
+                gd[i] = chk[i];
+        }
 #endif
+    } else {
+        // Unlinkable target: skip this way to W_{k+1} (leaves later ways open)
+        dst[0] = 0xEB;
+        dst[1] = lform ? 16 : 9;
+    }
     ws_ram_window_restore();
 #ifdef GGSWAN_HOST
     host_code_changed();
 #endif
-    if (ok)
-        link_patch(seg, link, target_seg, target, 0, 0);
+    if (ok) {
+        // When lform needs no bank check, patch directly at link - 7 (eliminates EB 05)
+        uint16_t patch_at = (lform && !needs_bank) ? (uint16_t) (link - 7) : link;
+        link_patch(seg, patch_at, target_seg, target, 0, 0);
+    }
     return 1;
 }
 
@@ -520,6 +545,7 @@ static uint16_t put_dyn(uint8_t *stub, uint8_t bank_index) {
     // stubs are made again when it is set, drc_rt_set_no_links)
     if (drc_no_links) { PB(0xEB); PREL(exit0); }     // jmp EXIT0
     (void) nolink;
+    uint8_t *after_cyc = p;
     PB(0x50); PB(0x53);                              // push ax; push bx
     PB(0xA1); PW(pc);                                // mov ax, [pc]
 #ifdef GGSWAN_SF7000
@@ -618,6 +644,69 @@ static uint16_t put_dyn(uint8_t *stub, uint8_t bank_index) {
 #endif
     PB(0x5B); PB(0x58);                              // pop bx; pop ax
     PB(0xFF); PB(0x2E); PW(far_off);                 // jmp far [far_off]
+
+    // Fast L0-only entry (SI = target PC, [cycles] > 0 already checked):
+    // worst-case total put_dyn size: SF 284B, CV 309B, GG/SMS/SG 360B <= 416B (STUB_CRAM - STUB_DYN)
+    uint16_t fast_entry = (uint16_t) (p - stub);
+    if (drc_no_links) {
+        PB(0x89); PB(0x36); PW(pc);                  // mov [z80.pc], si
+        PB(0xE9); PW((uint16_t) (exit0 - stub) - ((uint16_t) (p - stub) + 2));
+    } else {
+        uint8_t *fmiss[5];
+        uint8_t nf = 0;
+        PB(0x89); PB(0xF7);                          // mov di, si
+        PB(0x01); PB(0xFF);                          // add di, di
+        PB(0x01); PB(0xFF);                          // add di, di
+        PB(0x01); PB(0xFF);                          // add di, di
+        PB(0x81); PB(0xE7); PW(L0_MASK);             // and di, L0_MASK
+        PB(0x3B); PB(0xB5); PW(L0_ADDR);             // cmp si, [di + L0]
+        PB(0x75); fmiss[nf++] = p++;                 // jne fast_miss
+#ifdef GGSWAN_SF7000
+        PB(0x80); PB(0xBD); PW(L0_ADDR + 2); PB(0);  // cmp byte [di + L0 + 2], 0 (rejects empty FFh)
+        PB(0x75); fmiss[nf++] = p++;                 // jne fast_miss
+        PB(0xFF); PB(0xAD); PW(L0_ADDR + 4);         // jmp far [di + L0 + 4]
+#elif defined(GGSWAN_COLECO)
+        // BIOS (0000-1FFF) and fixed ROM (8000-BFFF) never change bank and cannot match 2000-7FFF/FFFF
+        PB(0x81); PB(0xFE); PW(0xC000);              // cmp si, C000h
+        PB(0x72); uint8_t *fgo = p++;                // jb fast_go
+        PB(0x50);                                    // push ax
+        PB(0xA0); PW(keys);                          // mov al, [keys] (0 for 32K, cv_bank+1 MegaCart)
+        PB(0x3A); PB(0x85); PW(L0_ADDR + 2);         // cmp al, [di + L0 + 2] (rejects empty FFh)
+        PB(0x58);                                    // pop ax (preserves flags)
+        PB(0x75); fmiss[nf++] = p++;                 // jne fast_miss
+        *fgo = (uint8_t) (p - fgo - 1);
+        PB(0xFF); PB(0xAD); PW(L0_ADDR + 4);         // jmp far [di + L0 + 4]
+#else
+        // Slot 0 (<4000h) never changes bank without flush() -> l0_clear()
+        PB(0x81); PB(0xFE); PW(0x4000);              // cmp si, 4000h
+        PB(0x72); uint8_t *fgo = p++;                // jb fast_go
+        PB(0x81); PB(0xFE); PW(0x8000);              // cmp si, 8000h
+        PB(0x73); uint8_t *fhi = p++;                // jae fast_hi
+        PB(0x50);                                    // push ax
+        PB(0xA0); PW(keys + 2);                      // mov al, [keys + 2] (slot 1 bank)
+        PB(0x3A); PB(0x85); PW(L0_ADDR + 2);         // cmp al, [di + L0 + 2]
+        PB(0x58);                                    // pop ax
+        PB(0x75); fmiss[nf++] = p++;                 // jne fast_miss
+        *fgo = (uint8_t) (p - fgo - 1);
+        PB(0xFF); PB(0xAD); PW(L0_ADDR + 4);         // jmp far [di + L0 + 4]
+        *fhi = (uint8_t) (p - fhi - 1);
+        PB(0x81); PB(0xFE); PW(0xC000);              // cmp si, C000h
+        PB(0x73); fmiss[nf++] = p++;                 // jae fast_miss (work RAM -> slow path)
+        PB(0xF6); PB(0x06); PW(keys); PB(0x08);      // test byte [keys], 8 (cart RAM)
+        PB(0x75); fmiss[nf++] = p++;                 // jnz fast_miss
+        PB(0x50);                                    // push ax
+        PB(0xA0); PW(keys + 3);                      // mov al, [keys + 3] (slot 2 bank)
+        PB(0x3A); PB(0x85); PW(L0_ADDR + 2);         // cmp al, [di + L0 + 2]
+        PB(0x58);                                    // pop ax
+        PB(0x75); fmiss[nf++] = p++;                 // jne fast_miss
+        PB(0xFF); PB(0xAD); PW(L0_ADDR + 4);         // jmp far [di + L0 + 4]
+#endif
+        for (uint8_t i = 0; i < nf; i++)
+            *fmiss[i] = (uint8_t) (p - fmiss[i] - 1);
+        PB(0x89); PB(0x36); PW(pc);                  // fast_miss: mov [z80.pc], si
+        PB(0xE9); PW((uint16_t) (after_cyc - stub) - ((uint16_t) (p - stub) + 2));
+    }
+    env.dyn_fast_off = fast_entry;
 #undef PB
 #undef PW
 #undef REL8
@@ -2517,6 +2606,8 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
         "movb %%es:-2(%%bx), %%al\n\t"
         "cmpb $0x75, %%al\n\t"
         "je 11f\n\t"
+        "cmpb $0x90, %%al\n\t"          /* (a way of an inline cache: C links it) */
+        "je 11f\n\t"
         "cmpb $0x7E, %%al\n\t"
         "jne 15f\n\t"
         "cmpb $0xEB, %%es:(%%bx)\n\t"
@@ -3044,13 +3135,18 @@ int32_t drc_z80_run(int32_t cycles) {
         if (pending_link && !drc_no_links) {
             // (a guarded exit has "cmp byte [key], bank; jne X" just before
             // L; any other has "jle X" there, or "jg target" once linked
-            // short; an unlinked one has "jmp X" (EBh) at L)
+            // short; an unlinked one has "jmp X" (EBh) at L; a way of an
+            // inline cache has NOPs before L)
             const uint8_t __far *g = MK_FP(pending_seg, pending_link - 2);
             if (g[0] == 0x7E) {
                 if (g[2] == 0xEB && !ic_link(pending_seg, pending_link, pc, drc_entry[1], off, bank))
                     link_patch(pending_seg, pending_link, drc_entry[1], off, 0, bank);
             } else if (g[0] == 0x75) {
                 link_patch(pending_seg, pending_link, drc_entry[1], off, 1, bank);
+            } else if (g[2] == 0xEB) {
+                // (a way of a RET / JP (HL) exit's inline cache, drc.c
+                // exit_reg: NOPs before its jump; ic_link checks the rest)
+                ic_link(pending_seg, pending_link, pc, drc_entry[1], off, bank);
             }
         }
         pending_link = 0;

@@ -183,6 +183,7 @@ typedef struct {
     int16_t ram_delta;     // IRAM address - Z80 address, for C000-DFFF
     uint16_t dyn_off;      // offset of the routine that looks up the block
                            // at z80.pc itself (0: exits go to exit_off)
+    uint16_t dyn_fast_off; // fast L0-only entry in put_dyn (SI = pc, cycles > 0)
     uint16_t vdp_addr;     // IRAM address of gg.vdp (gg_vdp_t), for the fast
                            // VRAM write path (0: always the helper)
     uint16_t vram_addr;    // IRAM address of the Game Gear VRAM
