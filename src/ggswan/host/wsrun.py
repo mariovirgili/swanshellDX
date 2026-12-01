@@ -305,6 +305,11 @@ cv_bios = open(os.environ['WSRUN_BIOS'], 'rb').read() if os.environ.get('WSRUN_B
 cur = [rom]
 STATE_F = os.environ.get('WSRUN_STATE')
 state_file = [bytearray(open(STATE_F, 'rb').read()) if STATE_F and os.path.exists(STATE_F) else None]
+# (WSRUN_DYN=file: the game's .dyn, read at the start and written back when
+# the plugin writes it; wr_to: the file f_write goes to)
+DYN_F = os.environ.get('WSRUN_DYN')
+dyn_file = [bytearray(open(DYN_F, 'rb').read()) if DYN_F and os.path.exists(DYN_F) else None]
+wr_to = [state_file]
 def sd(name):
     ax = uc.reg_read(UC_X86_REG_AX)
     if name == 'f_open':
@@ -312,10 +317,18 @@ def sd(name):
         # system disk; anything else opened is the ROM or disk given)
         path = bytes(uc.mem_read(uc.reg_read(UC_X86_REG_DX), 64)).split(b'\0')[0]
         if os.environ.get('WSRUN_STDBG'): print('f_open', path, uc.reg_read(UC_X86_REG_CX) & 255)
+        if path.upper().endswith(b'.DYN'):
+            if uc.reg_read(UC_X86_REG_CX) & 2:
+                dyn_file[0] = bytearray(); cur[0] = None; wr_to[0] = dyn_file
+            elif dyn_file[0] is None:
+                uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
+            else:
+                cur[0] = bytes(dyn_file[0]); rom_pos[0] = 0
+            uc.reg_write(UC_X86_REG_AX, 0); retf(); return
         if path.upper().endswith(b'.ST0'):
             # (a state's file: kept here, and in WSRUN_STATE=file from one run to the next)
             if uc.reg_read(UC_X86_REG_CX) & 2:
-                state_file[0] = bytearray(); cur[0] = None
+                state_file[0] = bytearray(); cur[0] = None; wr_to[0] = state_file
             elif state_file[0] is None:
                 uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
             else:
@@ -346,7 +359,9 @@ def sd(name):
         sp = uc.reg_read(UC_X86_REG_SP)
         n = int.from_bytes(uc.mem_read(sp + 4, 2), 'little')
         bwp = int.from_bytes(uc.mem_read(sp + 6, 2), 'little')
-        state_file[0] += bytes(uc.mem_read(buf & 0xFFFFF, n))
+        wr_to[0][0] += bytes(uc.mem_read(buf & 0xFFFFF, n))
+        if wr_to[0] is dyn_file and DYN_F:
+            open(DYN_F, 'wb').write(dyn_file[0])
         uc.mem_write(bwp, n.to_bytes(2, 'little'))
         uc.reg_write(UC_X86_REG_AX, 0); retf(4); return
     uc.reg_write(UC_X86_REG_AX, 0); retf()

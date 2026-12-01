@@ -3462,6 +3462,9 @@ static uint16_t step_pressed(uint16_t k) {
 // reset: the menu starts again and writes the cartridge RAM, in SRAM, to
 // the game's .sav; the Game Gear has no Y buttons)
 static uint8_t exit_held;
+#if !defined(GGSWAN_HOST) && !defined(GGSWAN_SF7000)
+static void dyn_save(void);
+#endif
 static void exit_check(uint16_t k) {
     if ((k & (WS_KEY_START | WS_KEY_Y1)) != (WS_KEY_START | WS_KEY_Y1)) {
         exit_held = 0;
@@ -3469,6 +3472,10 @@ static void exit_check(uint16_t k) {
     }
     if (++exit_held < 60)
         return;
+#ifdef ST_STATES
+    outportb(WS_SOUND_CH_CTRL_PORT, 0);
+    dyn_save();
+#endif
     ia16_disable_irq();
     outportb(WS_SDMA_CTRL_PORT, 0);
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
@@ -3651,6 +3658,86 @@ static void st_file_read(void) {
     st_path(0);
     if (bad) st_mark(0);
 }
+/*
+ * .dyn (patch 311): the blocks the game has had translated, in a file
+ * next to the ROM, "<name>.dyn" ("DYN", the kind as the state's, then 3
+ * bytes a block: drc_rt.c drc_dyn_list), translated again at the start
+ * (drc_dyn_pre): the first time the game gets to a place it does not stop
+ * to translate it. Written when a state is kept and when START + Y1 goes
+ * back to the menu, if more blocks were translated than the file has
+ * (after a flush the table has fewer: the file is kept).
+ */
+#define DYN_CHUNK 510                   // (170 blocks a piece, in st_buf)
+static uint16_t dyn_dot, dyn_file_n;
+static uint32_t dyn_blocks;             // drc_stat_blocks when the file was read or written
+static char dyn_ext[4];
+static uint8_t dyn_path(uint8_t on) {
+    if (on) {
+        uint16_t n = 0, dot = 0;
+        while (rom_path[n]) {
+            if (rom_path[n] == '.') dot = n;
+            if (rom_path[n] == '/') dot = 0;
+            n++;
+        }
+        dyn_dot = 0;
+        if (!dot || dot + 4 >= ROM_PATH_SIZE) return 0;
+        dyn_dot = dot;
+        for (uint8_t i = 0; i < 4; i++) dyn_ext[i] = rom_path[dot + 1 + i];
+        rom_path[dot + 1] = 'd'; rom_path[dot + 2] = 'y'; rom_path[dot + 3] = 'n'; rom_path[dot + 4] = 0;
+        return 1;
+    }
+    if (dyn_dot)
+        for (uint8_t i = 0; i < 4; i++) rom_path[dyn_dot + 1 + i] = dyn_ext[i];
+    return 0;
+}
+static void dyn_load(void) {
+    UINT br;
+    if (gg_cpu_run != drc_z80_run || !dyn_path(1)) return;
+    if (f_open(&st_fp, rom_path, FA_READ) == FR_OK) {
+        if (f_read(&st_fp, buf, 4, &br) == FR_OK && br == 4
+                && buf[0] == 'D' && buf[1] == 'Y' && buf[2] == 'N' && buf[3] == ST_KIND) {
+            while (f_read(&st_fp, buf, DYN_CHUNK, &br) == FR_OK && br >= 3) {
+                // (the card's driver moves the windows; the translator
+                // reads the game's code through them)
+                st_windows_restore();
+                for (uint16_t i = 0; i + 3 <= br; i += 3) {
+                    dyn_file_n++;
+                    drc_dyn_pre((uint16_t) (buf[i] | (buf[i + 1] << 8)), buf[i + 2]);
+                }
+            }
+        }
+        f_close(&st_fp);
+    }
+    dyn_path(0);
+    st_windows_restore();
+    dyn_blocks = drc_stat_blocks;
+}
+static void dyn_save(void) {
+    uint16_t pos = 0, n = 0, k;
+    if (gg_cpu_run != drc_z80_run || drc_stat_blocks == dyn_blocks) return;
+    while ((k = drc_dyn_list(&pos, buf, DYN_CHUNK / 3)) != 0) n += k;
+    if (n <= dyn_file_n || !dyn_path(1)) return;
+    if (f_open(&st_fp, rom_path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
+        UINT bw;
+        uint8_t bad = 0;
+        buf[0] = 'D'; buf[1] = 'Y'; buf[2] = 'N'; buf[3] = ST_KIND;
+        if (f_write(&st_fp, buf, 4, &bw) != FR_OK || bw != 4) bad = 1;
+        pos = 0;
+        while (!bad) {
+            st_windows_restore();               // (the table is read through them)
+            if (!(k = drc_dyn_list(&pos, buf, DYN_CHUNK / 3))) break;
+            if (f_write(&st_fp, buf, k * 3, &bw) != FR_OK || bw != k * 3) bad = 1;
+        }
+        f_close(&st_fp);
+        if (!bad) {
+            dyn_file_n = n;
+            dyn_blocks = drc_stat_blocks;
+        }
+    }
+    dyn_path(0);
+    st_windows_restore();
+}
+
 // what is kept outside the internal RAM, 64 KiB of it, by its place in
 // the state's second bank: the RAM window there (st_src). ggswan,
 // smsswan: the SRAM (the cartridge's RAM). sgswan has nothing in the
@@ -3699,6 +3786,7 @@ __attribute__((noinline)) static void state_save(void) {
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
     if (st_file_write()) st_show("FILE");           // (kept in memory, not on the card)
     st_windows_restore();
+    dyn_save();
     outportb(WS_SOUND_CH_CTRL_PORT, snd);
 }
 // (the internal RAM from a to b as it was kept)
@@ -4799,6 +4887,7 @@ int main(void) {
 #ifdef ST_STATES
     st_file_read();
     st_windows_restore();
+    dyn_load();
 #endif
     ia16_disable_irq();
     ws_int_set_handler(WS_INT_VBLANK, (ia16_int_handler_t) vblank_irq_entry);

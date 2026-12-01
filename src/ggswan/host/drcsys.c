@@ -273,6 +273,22 @@ void video_init(void);
 void video_present(void);
 void sound_init(void);
 
+#ifndef GGSWAN_SF7000
+// .dyn (main.c dyn_load): the blocks in the file translated now, as the
+// plugin does at the start; how many were there
+int sys_dyn(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    uint8_t h[4], e[3];
+    int n = 0;
+    if (fread(h, 1, 4, f) == 4 && h[0] == 'D' && h[1] == 'Y' && h[2] == 'N')
+        while (fread(e, 1, 3, f) == 3)
+            n += drc_dyn_pre((uint16_t) (e[0] | (e[1] << 8)), e[2]);
+    fclose(f);
+    return n;
+}
+#endif
+
 int sys_init(const char *path, int use_drc, int every_line) {
     gg_every_line = every_line;
     FILE *f = fopen(path, "rb");

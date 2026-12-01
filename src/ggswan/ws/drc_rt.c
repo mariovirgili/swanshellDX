@@ -1548,6 +1548,66 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
     return off;
 }
 
+#ifndef GGSWAN_SF7000
+/*
+ * .dyn (main.c): the blocks a game has had translated, by their start and
+ * bank, kept in a file next to the ROM and translated again when it
+ * starts: the first time the game gets to a place (a level's start), it
+ * does not stop for them (Donkey Kong: about 1/3 s at 5-10 times a frame's
+ * cycles). The translation is the same as when the game gets there.
+ *
+ * drc_dyn_pre: the block at pc translated now, when its bank is the one
+ * mapped (bank: its key), it is not code in RAM, not there already, its
+ * set of the table has room (none put out) and the cache's last bank is
+ * not reached (left to the game). 1: there now.
+ */
+uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
+    if (drc_flush_request) {
+        drc_flush_request = 0;
+        flush();
+    }
+#ifdef GGSWAN_COLECO
+    if (pc >= 0x2000 && pc < 0x8000)
+        return 0;
+#else
+    if (pc >= 0xC000 || (pc >= 0x8000 && (drc_st.keys[0] & 0x08)))
+        return 0;
+#endif
+    if (bank_key(pc) != bank || cache_bank >= DRC_CACHE_BANKS - 1)
+        return 0;
+    const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
+    const uint8_t __far *tb = (const uint8_t __far*) tw;
+    uint16_t h0 = hash(pc, bank) & ~3, h;
+    for (h = h0; h < h0 + 4; h++)
+        if (tw[(T_OFF / 2) + h] && tw[(T_PC / 2) + h] == pc && tb[T_BANK + h] == bank)
+            return 1;
+    for (h = h0; h < h0 + 4 && tw[(T_OFF / 2) + h]; h++) {}
+    if (h == h0 + 4)
+        return 0;
+    return translate(pc, bank, h) != DRC_NOT_TRANSLATED;
+}
+
+// drc_dyn_list: the translated blocks of the table from entry *pos on,
+// 3 bytes each (start low, high, bank) into out, up to max; how many
+uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max) {
+    const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
+    const uint8_t __far *tb = (const uint8_t __far*) tw;
+    uint16_t n = 0, h = *pos;
+    for (; h < HASH_SIZE && n < max; h++) {
+        uint16_t off = tw[(T_OFF / 2) + h];
+        if (!off || off == DRC_NOT_TRANSLATED || tb[T_BANK + h] == RAM_KEY)
+            continue;
+        uint16_t pc = tw[(T_PC / 2) + h];
+        *out++ = (uint8_t) pc;
+        *out++ = (uint8_t) (pc >> 8);
+        *out++ = tb[T_BANK + h];
+        n++;
+    }
+    *pos = h;
+    return n;
+}
+#endif
+
 // one instruction (or an interrupt) with the interpreter
 static void interp_one(void) {
     prof_phase = PROF_INTERP;

@@ -102,6 +102,12 @@ int32_t drc_cycles_left(void);
 uint8_t drc_fast_reentry(void);
 /// z80_run() equivalent using the recompiler
 int32_t drc_z80_run(int32_t cycles);
+#ifndef GGSWAN_SF7000
+/// .dyn (main.c): translate the block at pc of bank now (1: it is there)
+uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank);
+/// .dyn: the translated blocks from table entry *pos on (3 bytes each)
+uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max);
+#endif
 #ifdef GGSWAN_SF7000
 /// sfswan: the PSRAM banks before the code's (main.c has the whole list):
 /// the SF-7000's RAM, the screen's tables with the VRAM in the last 16 KiB,

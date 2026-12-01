@@ -166,6 +166,9 @@ def main():
     ref_drc = "--ref-drc" in sys.argv or REF_LIB is not None
     assert ref.sys_init(ROM.encode(), 1 if ref_drc else 0, 0 if ref_drc else 1)
     assert drc.sys_init(ROM.encode(), 0 if "--interp" in sys.argv else 1, every)
+    if "--dyn" in sys.argv:
+        # (a .dyn's blocks translated before the first frame, as the plugin does)
+        print("dyn: %d blocks translated before the start" % drc.sys_dyn(sys.argv[sys.argv.index("--dyn") + 1].encode()))
     if ref_drc:
         # reference: the recompiler too, without links (and dynamic lookups)
         # (--same-code: with them, as the tested one: at the end the two
