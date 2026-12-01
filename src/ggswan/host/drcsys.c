@@ -287,6 +287,31 @@ int sys_dyn(const char *path) {
     fclose(f);
     return n;
 }
+// a .dyn written from the blocks translated so far, as main.c dyn_save:
+// the blocks an existing file of this kind has are kept, the others added
+// at its end (kind: the plugin's, ST_KIND); how many added
+int sys_dyn_save(const char *path, int kind) {
+    uint8_t b[510], h[4];
+    uint16_t pos = 0, k;
+    int n = 0;
+    drc_dyn_sort();
+    FILE *f = fopen(path, "r+b");
+    if (f && fread(h, 1, 4, f) == 4 && h[0] == 'D' && h[1] == 'Y' && h[2] == 'N' && h[3] == kind) {
+        while (fread(b, 1, 3, f) == 3)
+            drc_dyn_mark((uint16_t) (b[0] | (b[1] << 8)), b[2]);
+        fseek(f, 0, SEEK_END);
+    } else {
+        if (f) fclose(f);
+        if (!(f = fopen(path, "wb"))) return -1;
+        fputc('D', f); fputc('Y', f); fputc('N', f); fputc(kind, f);
+    }
+    while ((k = drc_dyn_list(&pos, b, sizeof(b) / 3)) != 0) {
+        fwrite(b, 3, k, f);
+        n += k;
+    }
+    fclose(f);
+    return n;
+}
 #endif
 
 int sys_init(const char *path, int use_drc, int every_line) {

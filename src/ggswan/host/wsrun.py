@@ -318,12 +318,16 @@ def sd(name):
         path = bytes(uc.mem_read(uc.reg_read(UC_X86_REG_DX), 64)).split(b'\0')[0]
         if os.environ.get('WSRUN_STDBG'): print('f_open', path, uc.reg_read(UC_X86_REG_CX) & 255)
         if path.upper().endswith(b'.DYN'):
-            if uc.reg_read(UC_X86_REG_CX) & 2:
-                dyn_file[0] = bytearray(); cur[0] = None; wr_to[0] = dyn_file
+            # (FA_CREATE_ALWAYS: empty; FA_OPEN_ALWAYS: made if not there.
+            # Read from its start; written at its end, where the plugin
+            # writes after reading it all)
+            mode = uc.reg_read(UC_X86_REG_CX) & 255
+            if mode & 8 or (dyn_file[0] is None and mode & 0x10):
+                dyn_file[0] = bytearray()
             elif dyn_file[0] is None:
                 uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
-            else:
-                cur[0] = bytes(dyn_file[0]); rom_pos[0] = 0
+            cur[0] = bytes(dyn_file[0]); rom_pos[0] = 0
+            if mode & 2: wr_to[0] = dyn_file
             uc.reg_write(UC_X86_REG_AX, 0); retf(); return
         if path.upper().endswith(b'.ST0'):
             # (a state's file: kept here, and in WSRUN_STATE=file from one run to the next)

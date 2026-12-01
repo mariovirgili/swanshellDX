@@ -3662,13 +3662,15 @@ static void st_file_read(void) {
  * .dyn (patch 311): the blocks the game has had translated, in a file
  * next to the ROM, "<name>.dyn" ("DYN", the kind as the state's, then 3
  * bytes a block: drc_rt.c drc_dyn_list), translated again at the start
- * (drc_dyn_pre): the first time the game gets to a place it does not stop
- * to translate it. Written when a state is kept and when START + Y1 goes
- * back to the menu, if more blocks were translated than the file has
- * (after a flush the table has fewer: the file is kept).
+ * (drc_dyn_pre), in the order they were translated (drc_dyn_sort): the
+ * first time the game gets to a place it does not stop to translate it.
+ * When a state is kept and when START + Y1 goes back to the menu, the
+ * blocks translated that the file does not have are added at its end
+ * (patch 312: the file only grows, also after a flush, and keeps the
+ * blocks that could not be translated at the start).
  */
 #define DYN_CHUNK 510                   // (170 blocks a piece, in st_buf)
-static uint16_t dyn_dot, dyn_file_n;
+static uint16_t dyn_dot;
 static uint32_t dyn_blocks;             // drc_stat_blocks when the file was read or written
 static char dyn_ext[4];
 static uint8_t dyn_path(uint8_t on) {
@@ -3701,7 +3703,6 @@ static void dyn_load(void) {
                 // reads the game's code through them)
                 st_windows_restore();
                 for (uint16_t i = 0; i + 3 <= br; i += 3) {
-                    dyn_file_n++;
                     drc_dyn_pre((uint16_t) (buf[i] | (buf[i + 1] << 8)), buf[i + 2]);
                 }
             }
@@ -3713,26 +3714,42 @@ static void dyn_load(void) {
     dyn_blocks = drc_stat_blocks;
 }
 static void dyn_save(void) {
-    uint16_t pos = 0, n = 0, k;
+    uint16_t pos = 0, k;
+    UINT br;
+    uint8_t bad = 0;
     if (gg_cpu_run != drc_z80_run || drc_stat_blocks == dyn_blocks) return;
-    while ((k = drc_dyn_list(&pos, buf, DYN_CHUNK / 3)) != 0) n += k;
-    if (n <= dyn_file_n || !dyn_path(1)) return;
-    if (f_open(&st_fp, rom_path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
-        UINT bw;
-        uint8_t bad = 0;
-        buf[0] = 'D'; buf[1] = 'Y'; buf[2] = 'N'; buf[3] = ST_KIND;
-        if (f_write(&st_fp, buf, 4, &bw) != FR_OK || bw != 4) bad = 1;
-        pos = 0;
+    st_windows_restore();
+    if (!drc_dyn_sort() || !dyn_path(1)) return;   // (in the order they were translated)
+    if (f_open(&st_fp, rom_path, FA_READ | FA_WRITE | FA_OPEN_ALWAYS) == FR_OK) {
+        // the blocks the file has already marked, read to its end, where
+        // the others are added (a file that is not one of this plugin's
+        // .dyn: written again)
+        uint8_t ok = f_read(&st_fp, buf, 4, &br) == FR_OK && br == 4
+            && buf[0] == 'D' && buf[1] == 'Y' && buf[2] == 'N' && buf[3] == ST_KIND;
+        if (ok) {
+            while (f_read(&st_fp, buf, DYN_CHUNK, &br) == FR_OK && br >= 3) {
+                st_windows_restore();
+                for (uint16_t i = 0; i + 3 <= br; i += 3)
+                    drc_dyn_mark((uint16_t) (buf[i] | (buf[i + 1] << 8)), buf[i + 2]);
+            }
+        } else {
+            f_close(&st_fp);
+            if (f_open(&st_fp, rom_path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+                dyn_path(0);
+                st_windows_restore();
+                return;
+            }
+            buf[0] = 'D'; buf[1] = 'Y'; buf[2] = 'N'; buf[3] = ST_KIND;
+            if (f_write(&st_fp, buf, 4, &br) != FR_OK || br != 4) bad = 1;
+        }
         while (!bad) {
             st_windows_restore();               // (the table is read through them)
             if (!(k = drc_dyn_list(&pos, buf, DYN_CHUNK / 3))) break;
-            if (f_write(&st_fp, buf, k * 3, &bw) != FR_OK || bw != k * 3) bad = 1;
+            if (f_write(&st_fp, buf, k * 3, &br) != FR_OK || br != k * 3) bad = 1;
         }
         f_close(&st_fp);
-        if (!bad) {
-            dyn_file_n = n;
+        if (!bad)
             dyn_blocks = drc_stat_blocks;
-        }
     }
     dyn_path(0);
     st_windows_restore();

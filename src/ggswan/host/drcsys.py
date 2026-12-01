@@ -6,6 +6,7 @@ in Unicorn, 16-bit x86) and, separately, with the interpreter; writes
 screenshots side by side (interpreter | recompiler) and prints statistics.
 
 usage: drcsys.py libdrcsys.so rom.gg frames out_prefix [keyscript] [every]
+  [--dyn file: its blocks translated first] [--dyn-save file: a .dyn at the end, or its new blocks added]
 keyscript: "frame:hexkeys,..." (GG_KEY_* bits, e.g. 80 = Start)
 """
 import ctypes, sys, time
@@ -267,5 +268,9 @@ def main():
     sys.stdout.flush(); drc.sys_ram_report()
     sys.stdout.flush()
     open(PREFIX + '_ram.bin', 'wb').write(drc.ram())
+    if "--dyn-save" in sys.argv:
+        # (the .dyn the plugin would write now: its kind by the library)
+        kind = 'C' if '_cv' in LIB else '1' if '_sg' in LIB else 'S' if '_sms' in LIB else 'G'
+        print("dyn: %d blocks added" % drc.sys_dyn_save(sys.argv[sys.argv.index("--dyn-save") + 1].encode(), ord(kind)))
 
 main()

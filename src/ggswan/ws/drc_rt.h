@@ -105,7 +105,11 @@ int32_t drc_z80_run(int32_t cycles);
 #ifndef GGSWAN_SF7000
 /// .dyn (main.c): translate the block at pc of bank now (1: it is there)
 uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank);
-/// .dyn: the translated blocks from table entry *pos on (3 bytes each)
+/// .dyn: the translated blocks put in the order they were translated (how
+/// many), those the file has marked, then the others listed from *pos on
+/// (3 bytes each)
+uint16_t drc_dyn_sort(void);
+void drc_dyn_mark(uint16_t pc, uint8_t bank);
 uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max);
 #endif
 #ifdef GGSWAN_SF7000

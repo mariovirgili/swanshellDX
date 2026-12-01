@@ -1557,7 +1557,8 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
  * cycles). The translation is the same as when the game gets there.
  *
  * drc_dyn_pre: the block at pc translated now, when its bank is the one
- * mapped (bank: its key), it is not code in RAM, not there already, its
+ * mapped (bank: its key; ggswan, smsswan: or it can be mapped for the
+ * time, slots 1 and 2), it is not code in RAM, not there already, its
  * set of the table has room (none put out) and the cache's last bank is
  * not reached (left to the game). 1: there now.
  */
@@ -1573,34 +1574,143 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
     if (pc >= 0xC000 || (pc >= 0x8000 && (drc_st.keys[0] & 0x08)))
         return 0;
 #endif
-    if (bank_key(pc) != bank || cache_bank >= DRC_CACHE_BANKS - 1)
+    if (cache_bank >= DRC_CACHE_BANKS - 1)
         return 0;
+    uint8_t slot = (uint8_t) (pc >> 14), moved = 0, r;
+    if (bank_key(pc) != bank) {
+#if defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
+        return 0;
+#else
+        // Game Gear / Master System: a block of a bank not mapped now, in
+        // slot 1 or 2, translated with its bank mapped there for the time
+        // (slot 0: a change empties the cache, main.c gg_platform_bank)
+        if (slot == 0 || bank >= gg.rom_banks)
+            return 0;
+        gg_slot[slot] = gg_platform_bank(slot, bank);
+        moved = 1;
+#endif
+    }
     const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
     const uint8_t __far *tb = (const uint8_t __far*) tw;
     uint16_t h0 = hash(pc, bank) & ~3, h;
     for (h = h0; h < h0 + 4; h++)
         if (tw[(T_OFF / 2) + h] && tw[(T_PC / 2) + h] == pc && tb[T_BANK + h] == bank)
-            return 1;
-    for (h = h0; h < h0 + 4 && tw[(T_OFF / 2) + h]; h++) {}
-    if (h == h0 + 4)
-        return 0;
-    return translate(pc, bank, h) != DRC_NOT_TRANSLATED;
+            break;
+    if (h < h0 + 4) {
+        r = 1;
+    } else {
+        for (h = h0; h < h0 + 4 && tw[(T_OFF / 2) + h]; h++) {}
+        r = h < h0 + 4 && translate(pc, bank, h) != DRC_NOT_TRANSLATED;
+    }
+#if !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
+    if (moved) {
+        // the game's bank back (as gg.c map_slot)
+        uint16_t b = gg.mapper[1 + slot];
+        if (gg.rom_banks)
+            b %= gg.rom_banks;
+        gg_slot[slot] = gg_platform_bank(slot, b);
+    }
+#else
+    (void) slot; (void) moved;
+#endif
+    return r;
 }
 
-// drc_dyn_list: the translated blocks of the table from entry *pos on,
-// 3 bytes each (start low, high, bank) into out, up to max; how many
+/*
+ * drc_dyn_sort: the translated blocks put in the order they were
+ * translated (code bank, offset in it: the cache is filled in order), so
+ * that at the next start they are translated in the same order: a long
+ * block stops where one already translated starts (drc.c known_start),
+ * and in another order some would end elsewhere. Their table entries in
+ * the translation buffer's IRAM (no translation while a file is written):
+ * a count for each KiB of each code bank, then the entries placed by it
+ * and sorted inside it. How many blocks; dyn_sorted = 0 if they do not
+ * fit (drc_dyn_list then goes in the table's order). Then a bit for each
+ * table entry, all 0: drc_dyn_mark sets those of the blocks the file has
+ * already, which drc_dyn_list leaves out (main.c dyn_save: only the new
+ * ones are added to it).
+ */
+#define DYN_BUCKETS (DRC_CODE_BANKS * 64)
+#define DYN_HEAD (HASH_SIZE / 8)   // (the counts, then a bit a table entry)
+#define DYN_MAX ((BUF_SIZE - DYN_HEAD) / 2)
+_Static_assert(DYN_BUCKETS * 2 <= DYN_HEAD, ".dyn: counts");
+static uint16_t dyn_sorted;
+static uint8_t dyn_entry(const uint16_t __far *tw, uint16_t h) {
+    uint16_t off = tw[(T_OFF / 2) + h];
+    return off && off != DRC_NOT_TRANSLATED
+        && ((const uint8_t __far*) tw)[T_BANK + h] != RAM_KEY;
+}
+static uint32_t dyn_key(const uint16_t __far *tw, uint16_t h) {
+    return ((uint32_t) ((const uint8_t __far*) tw)[T_CODE + h] << 16) | tw[(T_OFF / 2) + h];
+}
+uint16_t drc_dyn_sort(void) {
+    const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
+    const uint8_t __far *tb = (const uint8_t __far*) tw;
+    uint16_t *cnt = (uint16_t*) IRAM(BUF_ADDR);
+    uint16_t *ix = cnt + DYN_HEAD / 2;
+    uint16_t n = 0, h, i;
+    dyn_sorted = 0;
+    memset(cnt, 0, DYN_HEAD);
+    for (h = 0; h < HASH_SIZE; h++)
+        if (dyn_entry(tw, h)) {
+            n++;
+            cnt[tb[T_CODE + h] * 64 + (tw[(T_OFF / 2) + h] >> 10)]++;
+        }
+    if (!n || n > DYN_MAX) {
+        memset(cnt, 0, DYN_HEAD);
+        return n;
+    }
+    for (i = 0, h = 0; i < DYN_BUCKETS; i++) {   // (counts -> first place)
+        uint16_t c = cnt[i];
+        cnt[i] = h;
+        h += c;
+    }
+    for (h = 0; h < HASH_SIZE; h++)
+        if (dyn_entry(tw, h))
+            ix[cnt[tb[T_CODE + h] * 64 + (tw[(T_OFF / 2) + h] >> 10)]++] = h;
+    for (i = 1; i < n; i++) {   // (only inside a KiB: a few each)
+        uint16_t e = ix[i], j = i;
+        uint32_t k = dyn_key(tw, e);
+        while (j && dyn_key(tw, ix[j - 1]) > k) {
+            ix[j] = ix[j - 1];
+            j--;
+        }
+        ix[j] = e;
+    }
+    dyn_sorted = n;
+    memset(cnt, 0, DYN_HEAD);
+    return n;
+}
+#undef DYN_BUCKETS
+
+// drc_dyn_mark: the block at pc of bank is in the file already
+void drc_dyn_mark(uint16_t pc, uint8_t bank) {
+    const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
+    const uint8_t __far *tb = (const uint8_t __far*) tw;
+    uint8_t *bits = (uint8_t*) IRAM(BUF_ADDR);
+    uint16_t h0 = hash(pc, bank) & ~3;
+    for (uint16_t h = h0; h < h0 + 4; h++)
+        if (tw[(T_PC / 2) + h] == pc && tb[T_BANK + h] == bank && dyn_entry(tw, h))
+            bits[h >> 3] |= (uint8_t) (1 << (h & 7));
+}
+
+// drc_dyn_list: the translated blocks from *pos on (drc_dyn_sort's order,
+// else the table's) that are not marked, 3 bytes each (start low, high,
+// bank) into out, up to max; how many
 uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max) {
     const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
     const uint8_t __far *tb = (const uint8_t __far*) tw;
+    const uint8_t *bits = (const uint8_t*) IRAM(BUF_ADDR);
+    const uint16_t *ix = (const uint16_t*) IRAM(BUF_ADDR) + DYN_HEAD / 2;
     uint16_t n = 0, h = *pos;
-    for (; h < HASH_SIZE && n < max; h++) {
-        uint16_t off = tw[(T_OFF / 2) + h];
-        if (!off || off == DRC_NOT_TRANSLATED || tb[T_BANK + h] == RAM_KEY)
+    for (; (dyn_sorted ? h < dyn_sorted : h < HASH_SIZE) && n < max; h++) {
+        uint16_t e = dyn_sorted ? ix[h] : h;
+        if (!dyn_entry(tw, e) || (bits[e >> 3] & (1 << (e & 7))))
             continue;
-        uint16_t pc = tw[(T_PC / 2) + h];
+        uint16_t pc = tw[(T_PC / 2) + e];
         *out++ = (uint8_t) pc;
         *out++ = (uint8_t) (pc >> 8);
-        *out++ = tb[T_BANK + h];
+        *out++ = tb[T_BANK + e];
         n++;
     }
     *pos = h;
