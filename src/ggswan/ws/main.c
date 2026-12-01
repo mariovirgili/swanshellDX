@@ -3152,13 +3152,21 @@ static void read_keys(uint16_t k) {
             // START reaches the game after 8 frames of it alone (pressed
             // with A or B a moment later it would have paused the game
             // first); let go sooner, it is pressed for the game for 6
-            // frames then (as gbswan)
+            // frames then (as gbswan). Held, it is pressed for the game
+            // for 6 frames too (from the 9th), not until it is let go:
+            // Andre Agassi Tennis begins a match 5 frames after its menu
+            // takes Start, and a Start still pressed then pauses it before
+            // the court is loaded; its next Start loads the court with
+            // interrupts on, and its line interrupt moves the VDP address
+            // in the middle: the court's tiles mixed up
             static uint8_t start_n, start_tap;
             if (k & WS_KEY_START) {
-                if (start_n < 8) start_n++;
-                else g |= GG_KEY_START;
+                if (start_n < 8 + 6 + 1) start_n++;
+                if (start_n > 8 && start_n <= 8 + 6) g |= GG_KEY_START;
             } else {
-                if (start_n && start_n < 8 && !st_used) start_tap = 6;
+                // (let go during those 6 frames: the rest of them)
+                if (start_n && !st_used)
+                    start_tap = start_n <= 8 ? 6 : start_n < 8 + 6 ? 8 + 6 - start_n : 0;
                 if (!(raw_k & WS_KEY_START)) { start_n = 0; st_used = 0; }
                 if (start_tap) {
                     start_tap--;
