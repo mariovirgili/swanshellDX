@@ -3498,9 +3498,10 @@ static void exit_check(uint16_t k) {
  * held half a second keeps it, START + B brings it back. What is kept is
  * the whole internal RAM (the Z80's memory, the video memory, the screens,
  * every variable of the machine and of the plugin) and the 64 KiB of SRAM
- * behind the RAM window (the cartridge's RAM), in the two PSRAM banks
- * after the block table's (linear segments B000h and C000h: read there,
- * written through the RAM window), and in a file next to the ROM,
+ * behind the RAM window (the cartridge's RAM), in the PSRAM banks just
+ * below the code cache's (patch 314: outside the linear area, both read
+ * and written through the RAM window, which leaves linear segments B000h
+ * and C000h to the plugin's code), and in a file next to the ROM,
  * ".st0", read at the start if it is this build's. Coming back: the
  * memory but the stack (main's, which is where this is called from,
  * between two frames), the ROM's banks as they were, everything
@@ -3509,29 +3510,41 @@ static void exit_check(uint16_t k) {
  * ROM's bank from 8000h, where its RAM and video memory are; sfswan: a
  * bank more, its 64 KiB of RAM (st_src).
  */
-#define ST_IRAM_BANK (DRC_CODE_BANKS + 1)
 // (the banks after it, one for ggswan, smsswan and sgswan, two for sfswan: st_src)
 #ifdef GGSWAN_SF7000
 #define ST_PARTS 3
 #else
 #define ST_PARTS 2
 #endif
-#define ST_IRAM_SEG (DRC_TABLE_SEG + 0x1000u)
-// the PSRAM bank and linear segment of the state's part `p` (0: the
-// internal RAM). cvswan's plugin is over 192 KiB and reaches into linear
-// segment C000h, the second part's: saving a state wrote over the
-// plugin's own code there (patch 302: over psram_write while it ran, a
-// hang). Its second part is in the code cache's last bank instead
-// (segment 9000h, left out of the cache: DRC_CACHE_BANKS); sgswan the
-// same (patch 308: near 192 KiB too)
-#ifdef DRC_ST_PART_IN_CACHE
-#define ST_PART_BANK(p) ((p) ? (uint8_t) (DRC_CODE_BANKS - (p)) : ST_IRAM_BANK)
-#define ST_PART_SEG(p) ((p) ? DRC_TABLE_SEG - (p) * 0x1000u : ST_IRAM_SEG)
-_Static_assert(ST_PARTS == 2 && DRC_CACHE_BANKS == DRC_CODE_BANKS - 1, "sgswan, cvswan: the state's second part in the last code bank");
-#else
-#define ST_PART_BANK(p) (ST_IRAM_BANK + (p))
-#define ST_PART_SEG(p) (ST_IRAM_SEG + (p) * 0x1000u)
-#endif
+// the PSRAM bank of the state's part `p` (0: the internal RAM): the banks
+// just below the code cache's first, which the linear area does not show
+// (it starts with the cache), reached through the RAM window. Before
+// patch 314 they were the banks after the block table's, linear segments
+// B000h and C000h: a plugin over 192 KiB reached into C000h and a state
+// kept wrote over its code (patch 302: a hang), so cvswan and sgswan had
+// their second part in the code cache's last bank, one bank less for the
+// cache. main() checks that the game's banks end below them.
+#define ST_BANK(p) (drc_code_bank() - 1u - (p))
+static void st_window(uint8_t p) {
+    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+    outportw(WS_CART_EXTBANK_RAM_PORT, ST_BANK(p));
+}
+// bytes of part p at off to dst (the RAM window is left on it), and from
+// src to part p at off (the RAM window put back)
+static void st_get(uint8_t p, uint16_t off, void __far *dst, uint16_t len) {
+    st_window(p);
+    _fmemcpy(dst, MK_FP(0x1000, off), len);
+}
+static void st_put(uint8_t p, uint16_t off, const uint8_t *src, uint16_t len) {
+    st_window(p);
+    uint8_t __far *d = MK_FP(0x1000, off);
+    while (len > 256) {                 // (in pieces: as drc_rt.c psram_write)
+        _fmemcpy(d, src, 256);
+        d += 256; src += 256; len -= 256;
+    }
+    _fmemcpy(d, src, len);
+    ws_ram_window_restore();
+}
 #define ST_CHUNK 512                    // (a piece at a time through st_buf: no internal RAM is free of something,
 static uint8_t st_buf[ST_CHUNK];        // and sfswan's stack is 4 KiB: not there)
 #define buf st_buf
@@ -3547,12 +3560,17 @@ static uint8_t st_buf[ST_CHUNK];        // and sfswan's stack is 4 KiB: not ther
 #else
 #define ST_KIND 'G'
 #endif
-#define ST_MARK ((const uint32_t __far*) MK_FP(ST_IRAM_SEG, 0))
+static uint32_t st_mark_get(void) {
+    uint32_t m;
+    st_get(0, 0, &m, 4);
+    ws_ram_window_restore();
+    return m;
+}
 extern char __wf_heap_start[];          // (the end of the C data: the stack is from there to 4000h)
 static void put_text(uint8_t row, uint8_t col, const char __far *t);
 
 static void st_mark(uint32_t v) {
-    drc_psram_put(ST_IRAM_BANK, 0, (const uint8_t*) &v, 4);
+    st_put(0, 0, (const uint8_t*) &v, 4);
 }
 // (with the numbers off nothing is written on the borders or over the picture:
 // the sound stopping for the file's second is then the only sign)
@@ -3589,10 +3607,9 @@ static uint8_t st_file_write(void) {
     if (!st_dot) return 1;
     if (f_open(&st_fp, rom_path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { st_path(0); return 1; }
     for (uint8_t part = 0; part < ST_PARTS && !bad; part++) {
-        uint16_t seg = ST_PART_SEG(part);
         uint16_t off = 0;
         do {
-            _fmemcpy(buf, MK_FP(seg, off), ST_CHUNK);
+            st_get(part, off, buf, ST_CHUNK);   // (the card's driver moves the window)
             if (f_write(&st_fp, buf, ST_CHUNK, &bw) != FR_OK || bw != ST_CHUNK) bad = 1;
             off += ST_CHUNK;
         } while (off && !bad);
@@ -3650,7 +3667,7 @@ static void st_file_read(void) {
                 memcpy(&m, buf, 4);
                 if (m != ST_MAGIC) { bad = 1; break; }
             }
-            drc_psram_put(ST_PART_BANK(part), off, buf, ST_CHUNK);
+            st_put(part, off, buf, ST_CHUNK);
             off += ST_CHUNK;
         } while (off);
     }
@@ -3782,7 +3799,7 @@ static void st_src(uint8_t part, uint16_t off) {
 static void psg_output(void);
 __attribute__((noinline)) static void state_save(void) {
     ia16_disable_irq();
-    drc_psram_put(ST_IRAM_BANK, 0x0040, (const uint8_t*) 0x0040, 0xFFC0);
+    st_put(0, 0x0040, (const uint8_t*) 0x0040, 0xFFC0);
     // the SRAM and the PSRAM are both reached through the RAM window: 2 KiB
     // at a time through the internal RAM
     for (uint8_t part = 1; part < ST_PARTS; part++) {
@@ -3790,7 +3807,7 @@ __attribute__((noinline)) static void state_save(void) {
         do {
             st_src(part, off);
             _fmemcpy(buf, MK_FP(0x1000, off), ST_CHUNK);
-            drc_psram_put(ST_PART_BANK(part), off, buf, ST_CHUNK);
+            st_put(part, off, buf, ST_CHUNK);
             off += ST_CHUNK;
         } while (off);
     }
@@ -3808,10 +3825,10 @@ __attribute__((noinline)) static void state_save(void) {
 }
 // (the internal RAM from a to b as it was kept)
 static void st_back(uint16_t a, uint16_t b) {
-    if (b > a) _fmemcpy(MK_FP(0x0000, a), MK_FP(ST_IRAM_SEG, a), b - a);
+    if (b > a) st_get(0, a, MK_FP(0x0000, a), b - a);
 }
 __attribute__((noinline)) static void state_load(void) {
-    if (*ST_MARK != ST_MAGIC) {
+    if (st_mark_get() != ST_MAGIC) {
         st_show("NONE");
         return;
     }
@@ -3819,7 +3836,7 @@ __attribute__((noinline)) static void state_load(void) {
     for (uint8_t part = 1; part < ST_PARTS; part++) {
         uint16_t off = 0;
         do {
-            _fmemcpy(buf, MK_FP(ST_PART_SEG(part), off), ST_CHUNK);
+            st_get(part, off, buf, ST_CHUNK);
             st_src(part, off);
             _fmemcpy(MK_FP(0x1000, off), buf, ST_CHUNK);
             off += ST_CHUNK;
@@ -3835,7 +3852,7 @@ __attribute__((noinline)) static void state_load(void) {
         st_back(a + an, b);
         st_back(b + bn, (uint16_t) __wf_heap_start);
     }
-    _fmemcpy(MK_FP(0x0000, 0x4000), MK_FP(ST_IRAM_SEG, 0x4000), 0xC000);
+    st_get(0, 0x4000, MK_FP(0x0000, 0x4000), 0xC000);
     // (the ROM's windows by the mapper's registers; the RAM window as it
     // was when the state was kept - sgswan's is on the video memory, which
     // the mapper knows nothing of)
@@ -4777,21 +4794,27 @@ int main(void) {
             | (DRC_CODE_SEG >> 12)) & (old_mask & NILE_SEG_MASK_ROM_MASK);
         text_hex("CODE BANK", code_bank);
         // the ROM takes 64 KiB banks from GG_PSRAM_FIRST_BANK up: the code
-        // cache (segments 4000h-A000h) must start above them
+        // cache (segments 4000h-A000h) must start above them, and the
+        // state kept, in the banks just below the cache's (ST_BANK)
+#ifdef ST_STATES
+        uint16_t low = code_bank - ST_PARTS;
+#else
+        uint16_t low = code_bank;
+#endif
 #ifdef GGSWAN_SF7000
-        if (code_bank < GG_PSRAM_FIRST_BANK + SF_BANKS)
+        if (low < GG_PSRAM_FIRST_BANK + SF_BANKS)
             fail("CODE BANK", code_bank);
 #else
-        if (code_bank < GG_PSRAM_FIRST_BANK + ((banks + 3) >> 2))
+        if (low < GG_PSRAM_FIRST_BANK + ((banks + 3) >> 2))
             fail("CODE BANK", code_bank);
 #endif
 #ifdef GGSWAN_SG1000
         // (and above the bank of the screen's tables: sg_video.inc)
-        if (code_bank <= SG_TABLE_BANK)
+        if (low <= SG_TABLE_BANK)
             fail("CODE BANK", code_bank);
 #ifdef GGSWAN_COLECO
         // (and above the MegaCart's banks)
-        if (banks > 2 && code_bank < CV_MEGA_BANK + ((banks + 3) >> 2))
+        if (banks > 2 && low < CV_MEGA_BANK + ((banks + 3) >> 2))
             fail("CODE BANK", code_bank);
 #endif
 #endif

@@ -107,6 +107,15 @@ $(ROM) $(ELF): $(ELF_STAGE1)
 	@echo "  ROM     $@"
 	@$(MKDIR) -p $(@D)
 	$(_V)$(BUILDROM) -o $(ROM) --output-elf $(ELF) $(BUILDROMFLAGS) $<
+ifneq ($(GB),1)
+# ggswan, smsswan, sgswan, cvswan, sfswan: the plugin ends the linear area
+# and must start in segment C000h or above (256 KiB): below are the code
+# cache (4000h-9FFFh), the block table (A000h) and the check copy (B000h,
+# drc_rt.c CHECK_SEG). The state kept is below the cache's banks since
+# patch 314, outside the linear area.
+	$(_V)size=$$(stat -c %s $(ROM)); if [ $$size -gt 262144 ]; then \
+		echo "$(ROM): $$size bytes, over 256 KiB"; rm -f $(ROM); exit 1; fi
+endif
 ifeq ($(GB),1)
 # gbswan: the C data must end below 0FC0h (the sound's waves are at 0FC0h,
 # two of the picture's maps at 1000h-1FFFh and the Game Boy's video memory

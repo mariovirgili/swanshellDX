@@ -16,14 +16,10 @@
 /// (DRC_CODE_BANKS banks of 64 KiB)...
 #define DRC_CODE_SEG 0x4000u
 #define DRC_CODE_BANKS 6
-/// (the banks the cache fills: sgswan and cvswan leave the last one to the
-/// state kept, whose second part does not fit after the table: main.c)
-#if defined(GGSWAN_SG1000) && !defined(GGSWAN_SF7000)
-#define DRC_ST_PART_IN_CACHE 1
-#define DRC_CACHE_BANKS (DRC_CODE_BANKS - 1)
-#else
+/// (the banks the cache fills: all of them since patch 314, the state kept
+/// is below the cache's banks, main.c ST_BANK; before, sgswan and cvswan
+/// left the last one to it)
 #define DRC_CACHE_BANKS DRC_CODE_BANKS
-#endif
 /// ... and the block table (the PSRAM bank after them; unsigned: past
 /// 0x7FFF on a 16-bit int)
 #define DRC_TABLE_SEG (DRC_CODE_SEG + DRC_CODE_BANKS * 0x1000u)
@@ -90,7 +86,8 @@ uint16_t ws_map2_iram(void);
 /// main.c: put the RAM window back as Game Gear slot 2 needs it
 void ws_ram_window_restore(void);
 /// bytes of the internal RAM to the PSRAM bank `which` after the code cache's first (a state kept: main.c)
-void drc_psram_put(uint8_t which, uint16_t off, const uint8_t *src, uint16_t len);
+/// the PSRAM bank behind linear segment DRC_CODE_SEG (the code cache's first)
+uint16_t drc_code_bank(void);
 /// check the PSRAM banks of the recompiler (0: all right)
 uint8_t drc_rt_test_banks(void);
 /// Diagnostics: the same code timed in IRAM and in PSRAM (see drc_rt.c)
