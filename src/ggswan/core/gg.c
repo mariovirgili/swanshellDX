@@ -11,6 +11,9 @@
 #ifdef GGSWAN_SF7000
 #include "sf7000.h"
 #endif
+#ifdef GGSWAN_MSX
+#include "msx.h"
+#endif
 #include "z80.h"
 
 gg_t gg;
@@ -26,7 +29,9 @@ uint8_t gg_view_x = 16, gg_view_y = 24;
 // the CPU core: the interpreter, or the recompiler's z80_run equivalent
 int32_t (*gg_cpu_run)(int32_t cycles) = z80_run;
 const uint8_t GGFAR *gg_slot[3];
+#ifndef GGSWAN_MSX
 static uint8_t GGFAR *cart_ram;   // at $8000 when enabled, else NULL
+#endif
 // the first KiB of the ROM (always visible at $0000: interrupt vectors)
 #ifdef __ia16__
 // (WonderSwan: in the free internal RAM, see ws/main.c "IRAM layout")
@@ -43,6 +48,7 @@ static uint8_t rom_first_kb[0x400] __attribute__((unused));
 static uint8_t GGFAR *sg_low_ram __attribute__((unused));
 #endif
 
+#ifndef GGSWAN_MSX
 static void map_slot(uint8_t slot) {
     // on some platforms slot 2 and the cartridge RAM share one window: while
     // the cartridge RAM is enabled, slot 2 is not mapped
@@ -94,6 +100,7 @@ static void map_cart_ram(void) {
         map_slot(2);
     }
 }
+#endif
 
 #ifdef GGSWAN_SF7000
 /*
@@ -136,6 +143,8 @@ void z80_write(uint16_t a, uint8_t v) {
     if (sf_cmap && sf_cmap[a >> 4])
         gg_platform_code_write(a);
 }
+#elif defined(GGSWAN_MSX)
+/* MSX1 memory bus (z80_read, z80_read_span, z80_write) lives in core/msx.c */
 #elif defined(GGSWAN_COLECO)
 /*
  * ColecoVision memory map (standard 32 KiB cartridge):
@@ -272,9 +281,13 @@ void z80_write(uint16_t a, uint8_t v) {
 /// Recompute the slot pointers from the mapper registers (after a
 /// restore, or when the platform needs the mapping again).
 void gg_remap(void) {
+#ifdef GGSWAN_MSX
+    msx_remap_after_load();
+#else
     for (uint8_t s = 0; s < 3; s++)
         map_slot(s);
     map_cart_ram();
+#endif
 }
 
 /* === VDP === */
@@ -590,6 +603,13 @@ static uint8_t vdp_vcounter(void) {
 /* === I/O ports === */
 
 uint8_t z80_in(uint8_t port) {
+#ifdef GGSWAN_MSX
+    // MSX1: 98h/99h TMS9918A VDP (even: data, odd: status); A0h-A2h AY-3-8910
+    // PSG + joystick; A8h-ABh 8255 PPI (primary slots + keyboard matrix)
+    if ((port & 0xFE) == 0x98)
+        return (port & 1) ? vdp_read_status() : vdp_read_data();
+    return msx_in(port);
+#endif
 #ifdef GGSWAN_COLECO
     // ColecoVision: A0h-BFh VDP (even: data, odd: status); E0h-FFh
     // controllers (A1 = 0: controller 1, e.g. FCh; A1 = 1: controller 2,
@@ -690,6 +710,17 @@ uint8_t z80_in(uint8_t port) {
 }
 
 void z80_out(uint8_t port, uint8_t v) {
+#ifdef GGSWAN_MSX
+    if ((port & 0xFE) == 0x98) {
+        if (port & 1)
+            vdp_write_control(v);
+        else
+            vdp_write_data(v);
+        return;
+    }
+    msx_out(port, v);
+    return;
+#endif
 #ifdef GGSWAN_COLECO
     // ColecoVision: 80h-9Fh keypad mode, A0h-BFh VDP (even: data,
     // odd: control), C0h-DFh joystick mode, E0h-FFh SN76489 PSG
@@ -747,6 +778,9 @@ void z80_out(uint8_t port, uint8_t v) {
 
 void gg_init(uint16_t rom_banks) {
     gg.rom_banks = rom_banks;
+#ifdef GGSWAN_MSX
+    msx_init((uint8_t) rom_banks);
+#endif
     z80_init();
     gg_reset();
 }
@@ -778,6 +812,8 @@ void gg_reset(void) {
 #ifdef GGSWAN_SF7000
     sf_reset();
     sf_frame_base = 0;
+#elif defined(GGSWAN_MSX)
+    msx_reset();
 #else
     {
         const uint8_t GGFAR *b0 = gg_platform_bank(0, 0);
@@ -788,7 +824,7 @@ void gg_reset(void) {
         map_slot(s);
     map_cart_ram();
 #endif
-#if defined(GGSWAN_SG1000) && !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO)
+#if defined(GGSWAN_SG1000) && !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_MSX)
     {
         // 2000h-3FFFh of the ROM all FFh: RAM there (TwinBee, Bomberman
         // Special and the others made for the adapter have nothing else
@@ -855,8 +891,12 @@ static void vdp_line(uint16_t line) {
     }
 
     update_irq();
-    if (line == GG_PRESENT_LINE)
+    if (line == GG_PRESENT_LINE) {
+#ifdef GGSWAN_MSX
+        gg_platform_msx_psg_frame();
+#endif
         gg_platform_frame_end();
+    }
 }
 
 // start lines from .. to - 1 at once (the same as vdp_line on each, in

@@ -26,6 +26,10 @@
 #define IRAM(a) ((uint8_t*) (a))
 #endif
 #include "gg.h"
+#ifdef GGSWAN_MSX
+#include "msx.h"
+#include "../drc/msx_link_fast.h"
+#endif
 #include "z80.h"
 #include "../drc/drc.h"
 #include "drc_rt.h"
@@ -237,6 +241,10 @@ static uint8_t ic_link(uint16_t seg, uint16_t link, uint16_t pc, uint16_t target
     uint8_t ok = 1;
     uint8_t needs_bank = 0;
     (void) bank;
+#elif defined(GGSWAN_MSX)
+    uint8_t lform = 1;
+    uint8_t ok = (pc < 0xC000 && bank < 0xFD);
+    uint8_t needs_bank = ok;
 #elif defined(GGSWAN_COLECO)
     uint8_t lform = env.cv_megacart && slot < 3;
     uint8_t ok = (pc < 0x2000 || pc >= 0x8000);
@@ -261,7 +269,17 @@ static uint8_t ic_link(uint16_t seg, uint16_t link, uint16_t pc, uint16_t target
         };
         for (uint8_t i = 0; i < 6; i++)
             dst[i] = cmp[i];
-#ifdef GGSWAN_COLECO
+#ifdef GGSWAN_MSX
+        if (needs_bank) {
+            // msxswan: check the target's 8 KiB page key (msx_keys[pc >> 13]);
+            // jne +5 skips 5B L_k to W_{k+1}
+            uint16_t km = env.state_addr + offsetof(drc_state_t, msx_keys) + (pc >> 13);
+            uint8_t chk[7] = { 0x80, 0x3E, (uint8_t) km, (uint8_t) (km >> 8), bank, 0x75, 5 };
+            uint8_t __far *gd = MK_FP(0x1000, link - 7);
+            for (uint8_t i = 0; i < 7; i++)
+                gd[i] = chk[i];
+        }
+#elif defined(GGSWAN_COLECO)
         if (needs_bank) {
             // MegaCart: check C000h-FFFFh bank (keys[0]); jne +5 skips 5B L_k to W_{k+1}
             uint16_t k0 = env.state_addr + offsetof(drc_state_t, keys);
@@ -544,7 +562,29 @@ static uint16_t put_dyn(uint8_t *stub, uint8_t bank_index) {
     uint8_t *after_cyc = p;
     PB(0x50); PB(0x53);                              // push ax; push bx
     PB(0xA1); PW(pc);                                // mov ax, [pc]
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_MSX
+    // MSX1: ROM/cartridge code in 0000h-BFFFh uses msx_keys[pc >> 13] (< FDh);
+    // work RAM in E000h-FFBFh uses RAM_KEY (FEh); C000h-DFFFh, FFC0h-FFFFh,
+    // empty (FDh) and low RAM (FFh) miss to the interpreter
+    (void) keys;
+    uint16_t mkeys = env.state_addr + offsetof(drc_state_t, msx_keys);
+    PB(0x3D); PW(0xC000);                            // cmp ax, C000h
+    PB(0x72); uint8_t *m_rom = p++;                  // jb m_rom
+    PB(0x3D); PW(0xE000);                            // cmp ax, E000h
+    PB(0x72); PREL(miss);                            // jb MISS (C000h-DFFFh)
+    PB(0x3D); PW(0xFFC0);                            // cmp ax, FFC0h
+    PB(0x73); PREL(miss);                            // jae MISS (FFC0h-FFFFh)
+    PB(0xB3); PB(RAM_KEY);                           // mov bl, RAM_KEY
+    PB(0xEB); uint8_t *m_have = p++;                 // jmp m_have
+    *m_rom = (uint8_t) (p - m_rom - 1);
+    PB(0x89); PB(0xC6);                              // mov si, ax
+    PB(0xC1); PB(0xC6); PB(0x03);                    // rol si, 3
+    PB(0x83); PB(0xE6); PB(0x07);                    // and si, 7
+    PB(0x8A); PB(0x9C); PW(mkeys);                   // mov bl, [si + msx_keys]
+    PB(0x80); PB(0xFB); PB(0xFD);                    // cmp bl, FDh
+    PB(0x73); PREL(miss);                            // jae MISS
+    *m_have = (uint8_t) (p - m_have - 1);
+#elif defined(GGSWAN_SF7000)
     // (sfswan: any address, one key)
     (void) keys; (void) miss;
     PB(0x30); PB(0xDB);                              // xor bl, bl
@@ -1263,6 +1303,33 @@ void drc_rt_init(uint16_t bank) {
     env.psg_hi = 0x7F;
     env.vdp_pmask = 0xC0;
     env.vdp_pval = 0x80;
+#ifdef GGSWAN_MSX
+    // MSX1: E000h-FFFFh of Slot 3 RAM in IRAM 8000h-9FFFh; VDP on 98h/99h
+    env.ram_delta = (int16_t) (0x8000 - 0xE000);
+    env.ram_base = 0xE000;
+    env.ram_win_size = 0x2000;
+    env.ram_read_win = 0x2000;
+    env.ram_mask = 0x1FFF;
+    env.ram_iram = 0x8000;
+    env.pad_in = 0;
+    env.psg_queue = 0;
+    env.psg_lo = 0;
+    env.psg_hi = 0;
+    env.vdp_pmask = 0xFE;
+    env.vdp_pval = 0x98;
+#ifdef GGSWAN_HOST
+    env.msx_vseg = 0x2000;
+    env.msx_vbank = 0xFFFF;
+    env.msx_rbank = MSX_RAM_BANK;
+    env.msx_tmp_addr = 0;
+#else
+    env.msx_vseg = 0x2000;
+    env.msx_vbank = MSX_BIOS_BANK;
+    env.msx_rbank = MSX_RAM_BANK;
+    env.msx_tmp_addr = MSX_TMP_ADDR;
+#endif
+    env.msx_hle = 0;
+#endif
 #ifdef GGSWAN_COLECO
     // ColecoVision: 1 KiB RAM mirrored across 6000h-7FFFh (IRAM 8000h-83FFh),
     // 1 KiB open bus FFh at 8400h-87FFh, 64x1 KiB segtab at 8800h-887Fh
@@ -1535,7 +1602,7 @@ void drc_rt_init(uint16_t bank) {
     env.ntwa_off = 0;
     env.trow_off = 0;
 #ifdef GGSWAN_COLECO
-    env.ram_blocks = 0;   // work RAM (6000h-7FFFh) stays interpreted
+    env.ram_blocks = 0;   // work RAM stays interpreted
 #endif
     // (GGSWAN_SG_NOSTUBS: a build for the tests, every port by the helper)
 #ifndef GGSWAN_SG_NOSTUBS
@@ -1558,6 +1625,8 @@ void drc_rt_init(uint16_t bank) {
     for (uint8_t i = 0; i < 8; i++)
         drc_st.segtab[i] = 0x1000;
     memset(drc_st.keys, 0, sizeof(drc_st.keys));
+#elif defined(GGSWAN_MSX)
+    gg_platform_msx_map();
 #endif
     flush();
 }
@@ -1617,7 +1686,9 @@ void drc_rt_set_no_links(uint8_t on) {
 }
 
 static inline uint8_t bank_key(uint16_t pc) {
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_MSX
+    return (pc >= 0xE000 && pc < 0xFFC0) ? RAM_KEY : drc_st.msx_keys[pc >> 13];
+#elif defined(GGSWAN_SF7000)
     (void) pc;
     return 0;   // (one memory)
 #elif defined(GGSWAN_COLECO)
@@ -1635,6 +1706,10 @@ static inline uint16_t hash(uint16_t pc, uint8_t bank) {
 // block, the same table lookup as drc_z80_run)
 static uint8_t known_start(uint16_t pc) {
     uint8_t bank = bank_key(pc);
+#if defined(GGSWAN_MSX) && defined(MSX_KNOWN_L0)
+    if (msx_known_l0((const uint16_t*) IRAM(L0_ENTRY(pc)), pc, bank))
+        return 1;
+#endif
     uint16_t h = hash(pc, bank) & ~3;
     const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
     const uint8_t __far *tb = (const uint8_t __far*) tw;
@@ -1658,6 +1733,13 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
     }
     drc_result_t r;
     uint8_t *buf = (uint8_t*) IRAM(BUF_ADDR);
+#ifdef GGSWAN_MSX
+#ifdef MSX_HLE_EXPERIMENTAL
+    env.msx_hle = (drc_msx_hle && !drc_msx_bios_own && bank == 0) ? 1 : 0;
+#else
+    env.msx_hle = 0;
+#endif
+#endif
     if (!drc_translate(&env, pc, buf, cache_top, BUF_SIZE, &r)) {
         // remember that this one is left to the interpreter
         table_put(h, pc, DRC_NOT_TRANSLATED, bank, 0xFF);
@@ -1852,10 +1934,88 @@ uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max) {
 }
 #endif
 
+#ifdef GGSWAN_MSX
+static inline void msx_drc_sync_out(void) {
+    msx.ppi_c = drc_st.msx_ppi_c;
+    msx.psg_idx = drc_st.msx_psg_idx & 0x0F;
+}
+static inline uint8_t msx_joy1_byte(void) {
+    uint8_t v = 0xFF;
+    if (gg.keys & GG_KEY_UP)    v &= ~0x01;
+    if (gg.keys & GG_KEY_DOWN)  v &= ~0x02;
+    if (gg.keys & GG_KEY_LEFT)  v &= ~0x04;
+    if (gg.keys & GG_KEY_RIGHT) v &= ~0x08;
+    if (gg.keys & GG_KEY_1)     v &= ~0x10;
+    if (gg.keys & GG_KEY_2)     v &= ~0x20;
+    return v;
+}
+static inline void msx_drc_sync_in(void) {
+    drc_st.msx_ppi_a = msx.ppi_a;
+    drc_st.msx_ppi_c = msx.ppi_c;
+    drc_st.msx_psg_idx = msx.psg_idx;
+    memcpy(drc_st.msx_key_row, msx.key_row, MSX_KEY_ROWS);
+    memcpy(drc_st.msx_psg_reg, msx.psg_reg, 14);
+    drc_st.msx_joy_in = msx_joy1_byte();
+    drc_st.msx_psg_r15 = msx.psg_reg[15];
+}
+static inline void msx_drc_sync_helper_in(uint16_t psg_before) {
+    drc_st.msx_ppi_a = msx.ppi_a;
+    drc_st.msx_ppi_c = msx.ppi_c;
+    drc_st.msx_psg_idx = msx.psg_idx;
+    if (drc_st.op == DRC_H_OUT && (uint8_t) drc_st.arg == 0xA1) {
+        uint8_t r = msx.psg_idx & 0x0F;
+        if (r < 14)
+            drc_st.msx_psg_reg[r] = msx.psg_reg[r];
+        else if (r == 15)
+            drc_st.msx_psg_r15 = msx.psg_reg[15];
+    } else if (psg_before != msx_psg_revision || drc_st.op == DRC_H_MSX_HLE) {
+        /* OUTI_RUN/OUTD_RUN can write A1 repeatedly, too. Never leave a
+         * stale PSG mirror just because the operation is not DRC_H_STEP. */
+        memcpy(drc_st.msx_psg_reg, msx.psg_reg, 14);
+        drc_st.msx_psg_r15 = msx.psg_reg[15];
+    }
+}
+#endif
+
+#if defined(GGSWAN_MSX) && defined(MSX_RAM_COPY_SLICE)
+#include "msx_ram_slice.inc"
+#endif
+#if defined(GGSWAN_MSX) && (defined(MSX_COUNT_LOOP_SLICE) || defined(MSX_RAM_SCAN_SLICE))
+#include "msx_loop_slice.inc"
+#endif
 // one instruction (or an interrupt) with the interpreter
 static void interp_one(void) {
     prof_phase = PROF_INTERP;
+#ifdef GGSWAN_MSX
+    msx_drc_sync_out();
+    uint16_t psg_before = msx_psg_revision;
+#ifdef MSX_RAM_SCAN_SLICE
+    if (!drc_no_fast && !drc_check && !drc_flush_request && !drc_msx_hle && msx_ram_scan_slice()) {
+        prof_phase = PROF_DISPATCH;
+        drc_stat_interp++;
+        return;
+    }
+#endif
+#ifdef MSX_RAM_COPY_SLICE
+    if (!drc_no_fast && !drc_check && !drc_flush_request && msx_ram_slice()) {
+        prof_phase = PROF_DISPATCH;
+        drc_stat_interp++; /* one runtime dispatch, not individual Z80 turns */
+        return; /* no I/O or slot changes; mirrors already synchronized */
+    }
+#endif
+#endif
     z80_step();
+#ifdef GGSWAN_MSX
+    /* Input is sampled once per run; a Z80 instruction cannot modify it.
+     * Scalar latches must still be copied after every interpreted step. */
+    drc_st.msx_ppi_a = msx.ppi_a;
+    drc_st.msx_ppi_c = msx.ppi_c;
+    drc_st.msx_psg_idx = msx.psg_idx;
+    if (psg_before != msx_psg_revision) {
+        memcpy(drc_st.msx_psg_reg, msx.psg_reg, 14);
+        drc_st.msx_psg_r15 = msx.psg_reg[15];
+    }
+#endif
 #ifdef GGSWAN_COLECO
     if (env.cv_megacart && drc_st.keys[0] != (uint8_t) (gg.cv_bank + 1)) {
         drc_st.keys[0] = (uint8_t) (gg.cv_bank + 1);
@@ -1940,6 +2100,27 @@ static void drc_helper_body(void);
 #ifdef GGSWAN_COLECO
 #include "cv_hle.inc"
 #endif
+#ifdef GGSWAN_MSX
+uint8_t drc_msx_hle = 0;
+uint8_t drc_msx_scc_interp = 0;
+uint8_t drc_msx_bios_own;
+void drc_rt_set_msx_hle(uint8_t on) {
+#ifdef MSX_HLE_EXPERIMENTAL
+    drc_msx_hle = on ? 1 : 0;
+#else
+    (void) on;
+    drc_msx_hle = 0;
+#endif
+    drc_flush_request = 1;
+}
+#include "msx_hle.inc"
+#ifdef MSX_BIOS_FILL_SLICE
+#include "msx_fill_slice.inc"
+#endif
+#ifdef MSX_BIOS_COPY_SLICE
+#include "msx_copy_slice.inc"
+#endif
+#endif
 
 /*
  * A block IN A,(7Eh) / CP n / JR cc back to it (drc.c): a wait for a line.
@@ -2023,6 +2204,15 @@ static void drc_helper_body(void) {
         return;
     }
 #endif
+#ifdef GGSWAN_MSX
+    if (drc_st.op == DRC_H_MSX_HLE) {
+        prof_phase = PROF_HELPER;
+        msx_drc_sync_out();
+        msx_hle(drc_st.arg);
+        msx_drc_sync_helper_in(msx_psg_revision);
+        return;
+    }
+#endif
     if (drc_st.op == DRC_H_PSG) {
         // the PSG queue full (main.c)
         prof_phase = PROF_HELPER;
@@ -2031,10 +2221,18 @@ static void drc_helper_body(void) {
     }
     if (drc_st.op == DRC_H_OUT || drc_st.op == DRC_H_IN) {
         // ports: they never change the mapping, only the timing plan
-        // (z80_break): no mapper snapshot
+        // (z80_break): no mapper snapshot (MSX1: PPI A8h changes slots)
         drc_stat_helper[drc_st.op]++;
         prof_phase = PROF_HELPER;
+#ifdef GGSWAN_MSX
+        uint8_t msx_seq = msx.map_seq;
+        uint16_t psg_before = msx_psg_revision;
+        msx_drc_sync_out();
+#endif
         drc_helper_op();
+#ifdef GGSWAN_MSX
+        msx_drc_sync_helper_in(psg_before);
+#endif
 #ifdef GGSWAN_SF7000
         if ((uint8_t) drc_st.arg >= 0xE0)
             sf_port_a_plan(remapped ? 0 : drc_st.cycles);
@@ -2047,7 +2245,11 @@ static void drc_helper_body(void) {
 #endif
         if (z80_break || drc_flush_request)
             drc_st.fl_off = 1;
-        if (!remapped && (z80_break || SF_FLUSH)) {
+        if (!remapped && (z80_break || SF_FLUSH
+#ifdef GGSWAN_MSX
+            || msx_seq != msx.map_seq
+#endif
+            )) {
             remapped = 1;
             remap_saved = drc_st.cycles;
             drc_st.cycles = -30000;
@@ -2063,7 +2265,15 @@ static void drc_helper_body(void) {
 #ifdef GGSWAN_COLECO
     uint8_t cb = gg.cv_bank;
 #endif
+#ifdef GGSWAN_MSX
+    uint8_t msx_seq = msx.map_seq;
+    uint16_t psg_before = msx_psg_revision;
+    msx_drc_sync_out();
+#endif
     drc_helper_op();
+#ifdef GGSWAN_MSX
+    msx_drc_sync_helper_in(psg_before);
+#endif
 #ifdef GGSWAN_COLECO
     if (cb != gg.cv_bank) {
         drc_st.keys[0] = (uint8_t) (gg.cv_bank + 1);
@@ -2093,6 +2303,9 @@ static void drc_helper_body(void) {
     if (!remapped && (z80_break || SF_FLUSH || m1 != gg.mapper[1]
 #ifdef GGSWAN_COLECO
                       || cb != gg.cv_bank
+#endif
+#ifdef GGSWAN_MSX
+                      || msx_seq != msx.map_seq
 #endif
                       || (!safe && (m0 != gg.mapper[0] || m2 != gg.mapper[2] || m3 != gg.mapper[3])))) {
         // the mapping changed: the rest of the block must not follow links
@@ -2171,6 +2384,15 @@ static void drc_helper_op(void) {
         }
         if (nmi)
             z80_nmi_pending = 1;
+#elif defined(GGSWAN_MSX)
+        // (a repeating one stops where the run's cycles are over, its
+        // block going on at z80.pc: drc.c LDIR)
+        while (n--) {
+            uint16_t p = z80.pc;
+            do { z80_step(); } while (z80.pc == p && z80.cycles > 0);
+            if (z80.pc == p)
+                break;
+        }
 #else
         while (n--) {
             uint16_t p = z80.pc;
@@ -2374,6 +2596,10 @@ static void check_end(uint16_t pc, int16_t used) {
 #define SP_OK(sp) 1
 #define STACK_OK(sp) 1
 #define PUSH_PC(sp) do { sf_ram[sp] = (uint8_t) z80.pc; sf_ram[(uint16_t) ((sp) + 1)] = z80.pc >> 8; } while (0)
+#elif defined(GGSWAN_MSX)
+#define SP_OK(sp) (msx.p3_ram && (uint16_t) ((sp) - 0xE002u) <= 0x1FFCu)
+#define STACK_OK(sp) (msx.p3_ram && (sp) >= 0xE000 && (sp) < 0xFFFF)
+#define PUSH_PC(sp) do { gg_ram[(sp) & 0x1FFF] = (uint8_t) z80.pc; gg_ram[((sp) + 1) & 0x1FFF] = z80.pc >> 8; } while (0)
 #elif defined(GGSWAN_COLECO)
 #define SP_OK(sp) ((uint16_t) ((sp) - 0x6002u) <= 0x1FFEu)
 #define STACK_OK(sp) ((sp) >= 0x6000 && (sp) < 0x8000)
@@ -2433,7 +2659,14 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
         "cmpb $0, %c[z_irq]\n\t"
         "jnz 10f\n\t"
     "1:\n\t"
-#ifdef GGSWAN_COLECO
+#ifdef GGSWAN_MSX
+        "cmpb $0, %c[p3ram]\n\t"
+        "je 8f\n\t"
+        "movw %c[z_sp], %%ax\n\t"
+        "subw $0xE002, %%ax\n\t"
+        "cmpw $0x1FFC, %%ax\n\t"
+        "ja 8f\n\t"
+#elif defined(GGSWAN_COLECO)
         "movw %c[z_sp], %%ax\n\t"
         "subw $0x6002, %%ax\n\t"
         "cmpw $0x1FFE, %%ax\n\t"
@@ -2449,7 +2682,16 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
         "jnz 11f\n\t"
     "3:\n\t"
         "movw %c[z_pc], %%ax\n\t"
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_MSX
+        "cmpw $0xC000, %%ax\n\t"
+        "jae 8f\n\t"
+        "movw %%ax, %%bx\n\t"
+        "rolw $3, %%bx\n\t"
+        "andw $7, %%bx\n\t"
+        "movb %c[mkeys](%%bx), %%dl\n\t"
+        "cmpb $0xFD, %%dl\n\t"
+        "jae 8f\n\t"
+#elif defined(GGSWAN_SF7000)
         "xorb %%dl, %%dl\n\t"
 #elif defined(GGSWAN_COLECO)
         "xorb %%dl, %%dl\n\t"
@@ -2510,7 +2752,7 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
     "13:\n\t"
         "popw %%es\n\t"
         "jmp 8b\n\t"
-#if !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO)
+#if !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_MSX)
     "12:\n\t"
         "cmpw $0xC000, %%ax\n\t"
         "jae 8b\n\t"
@@ -2536,7 +2778,11 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
           [no_links] "i" (&drc_no_links),
           [cseg] "i" (&drc_st.cur_seg),
           [z_pc] "i" (&z80.pc),
-#ifdef GGSWAN_COLECO
+#ifdef GGSWAN_MSX
+          [p3ram] "i" (&msx.p3_ram),
+          [z_sp] "i" (&z80.sp),
+          [mkeys] "i" (drc_st.msx_keys),
+#elif defined(GGSWAN_COLECO)
           [nmi] "i" (&z80_nmi_pending),
           [z_sp] "i" (&z80.sp),
           [keys] "i" (drc_st.keys),
@@ -2570,7 +2816,14 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
         "cmpb $0, %c[z_irq]\n\t"
         "jnz 9f\n\t"
     "1:\n\t"
-#ifdef GGSWAN_COLECO
+#ifdef GGSWAN_MSX
+        "cmpb $0, %c[p3ram]\n\t"
+        "je 8f\n\t"
+        "movw %c[z_sp], %%ax\n\t"
+        "subw $0xE002, %%ax\n\t"
+        "cmpw $0x1FFC, %%ax\n\t"
+        "ja 8f\n\t"
+#elif defined(GGSWAN_COLECO)
         "movw %c[z_sp], %%ax\n\t"
         "subw $0x6002, %%ax\n\t"
         "cmpw $0x1FFE, %%ax\n\t"
@@ -2586,7 +2839,17 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
         "jnz 10f\n\t"
     "2:\n\t"
         "movw %c[z_pc], %%ax\n\t"
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_MSX
+        "cmpw $0xC000, %%ax\n\t"
+        "jae 19f\n\t"
+        "movw %%ax, %%bx\n\t"
+        "rolw $3, %%bx\n\t"
+        "andw $7, %%bx\n\t"
+        "movb %c[mkeys](%%bx), %%dl\n\t"
+        "cmpb $0xFD, %%dl\n\t"
+        "jae 8f\n\t"
+    "4:\n\t"
+#elif defined(GGSWAN_SF7000)
         "xorb %%dl, %%dl\n\t"
 #elif defined(GGSWAN_COLECO)
         "xorb %%dl, %%dl\n\t"
@@ -2632,7 +2895,15 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
         "jmp 99f\n\t"
     "29:\n\t"
         "jmp 20f\n\t"
-#if !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO)
+#ifdef GGSWAN_MSX
+    "19:\n\t"
+        "cmpw $0xE000, %%ax\n\t"
+        "jb 8b\n\t"
+        "cmpw $0xFFC0, %%ax\n\t"
+        "jae 8b\n\t"
+        "movb $0xFE, %%dl\n\t"
+        "jmp 4b\n\t"
+#elif !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO)
     "19:\n\t"
         "jmp 12f\n\t"
 #endif
@@ -2668,7 +2939,7 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
         "movw %%cx, %c[f38]+2\n\t"
         "movb %%dl, %c[f38_b]\n\t"
         "jmp 6b\n\t"
-#if !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO)
+#if !defined(GGSWAN_SF7000) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_MSX)
     "12:\n\t"
         "cmpw $0xC000, %%ax\n\t"
         "jae 13f\n\t"
@@ -2747,7 +3018,11 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
           [ent] "i" (drc_entry),
           [f38] "i" (drc_st.fast38),
           [f38_b] "i" (&fast38_bank)
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_MSX
+          , [p3ram] "i" (&msx.p3_ram),
+          [z_sp] "i" (&z80.sp),
+          [mkeys] "i" (drc_st.msx_keys)
+#elif defined(GGSWAN_SF7000)
           , [sf_rom] "i" (&sf.rom_on)
 #elif defined(GGSWAN_COLECO)
           , [nmi] "i" (&z80_nmi_pending),
@@ -2923,7 +3198,9 @@ uint8_t drc_fast_reentry(void) {
 #endif
        ) {
         uint16_t pc = z80.pc;
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_MSX
+        if (pc < 0xC000 && drc_st.msx_keys[pc >> 13] < 0xFD) {
+#elif defined(GGSWAN_SF7000)
         {
 #elif defined(GGSWAN_COLECO)
         if (pc < 0x2000 || pc >= 0x8000) {
@@ -3028,9 +3305,54 @@ int32_t drc_z80_run(int32_t cycles) {
     // IN from 00h and DCh in the generated code (z80_in's values)
     drc_st.keys_in[0] = ((gg.keys & GG_KEY_START) ? 0x00 : 0x80) | 0x40;
     drc_st.keys_in[1] = ~(gg.keys & 0x3F);
+#ifdef GGSWAN_MSX
+    msx_drc_sync_in();
+#endif
     const uint16_t __far *const tw = MK_FP(DRC_TABLE_SEG, 0);
     const uint8_t __far *const tb = (const uint8_t __far*) tw;
     for (;;) {
+#ifdef GGSWAN_MSX
+        /* SCC overlays are not represented by the DRC's 8K segment table:
+         * a read of the SCC's registers (9800h-98FFh with bank 3Fh at
+         * 9000h) by translated code sees the ROM bank. Writes go to the
+         * helper (z80_write), the bank switches end their block. Konami's
+         * games do not read the registers back (Parodius, Salamander: the
+         * same screens as the interpreter), so they are translated; with
+         * drc_msx_scc_interp set, the whole run is interpreted instead. */
+        if (msx.mapper == MSX_MAP_KONAMI_SCC && drc_msx_scc_interp && z80.cycles > 0 && !z80_break) {
+            pending_link = 0;
+            prof_phase = PROF_INTERP;
+            z80_run(0);
+            msx_drc_sync_in();
+            continue;
+        }
+#ifdef MSX_COUNT_LOOP_SLICE
+        /* Opportunistic only: do not disable direct links or force T_STOP.
+         * Bypass no native/HLE code when diagnostics or experimental HLE run. */
+        if (!drc_no_fast && !drc_check && !drc_flush_request && !drc_msx_hle
+            && msx_count_loop_slice()) {
+            pending_link = 0;
+            prof_phase = PROF_INTERP;
+            continue;
+        }
+#endif
+#ifdef MSX_BIOS_FILL_SLICE
+        if (z80.pc == 0x0271u && !drc_no_fast && !drc_check && !drc_flush_request
+            && msx_fill_slice()) {
+            pending_link = 0;
+            prof_phase = PROF_INTERP;
+            continue;
+        }
+#endif
+#ifdef MSX_BIOS_COPY_SLICE
+        if ((z80.pc == 0x0286u || z80.pc == 0x029Cu) && !drc_no_fast && !drc_check && !drc_flush_request
+            && msx_copy_slice()) {
+            pending_link = 0;
+            prof_phase = PROF_INTERP;
+            continue;
+        }
+#endif
+#endif
         uint16_t pc = 0;
         int16_t start = 0;
         uint32_t io_before = 0;
@@ -3113,6 +3435,13 @@ int32_t drc_z80_run(int32_t cycles) {
         // the interpreter (short: its long parts are the plugin's)
         uint8_t ram_code = 0;
         if (sf.rom_on) {
+#elif defined(GGSWAN_MSX)
+        // MSX1: BIOS and Cartridge ROM in 0000h-BFFFh are translated;
+        // work RAM E000h-FFBFh uses self-checking RAM_KEY blocks (H.TIMI etc.);
+        // C000h-DFFFh, FFC0h-FFFFh, empty slots (FDh), low RAM (FFh), and
+        // code while page 3 != Slot 3 RAM stay interpreted.
+        uint8_t ram_code = (pc >= 0xE000 && pc < 0xFFC0 && env.ram_blocks);
+        if ((!ram_code && (pc >= 0xC000 || drc_st.msx_keys[pc >> 13] >= 0xFD)) || !SP_OK(z80.sp)) {
 #elif defined(GGSWAN_COLECO)
         // ColecoVision: BIOS (0000h-1FFFh) and ROM (8000h-FFFFh) are
         // translated; expansion (2000h-5FFFh) and RAM (6000h-7FFFh) are not
@@ -3281,10 +3610,16 @@ int32_t drc_z80_run(int32_t cycles) {
 #ifdef GGSWAN_COLECO
             && !(env.cv_hle && cv_hle_entry(pc))
 #endif
+#ifdef GGSWAN_MSX
+            && !(drc_msx_hle && msx_hle_entry(pc))
+#endif
             && io_before == drc_stat_helper[1] + drc_stat_helper[2] + drc_stat_helper[3] + drc_stat_helper[4])
             check_end(pc, start - drc_st.cycles);
         z80.cycles -= start - drc_st.cycles;
     }
+#ifdef GGSWAN_MSX
+    msx_drc_sync_out();
+#endif
     run_pc = z80.pc;
     prof_phase = PROF_OTHER;
     return z80.cycles;

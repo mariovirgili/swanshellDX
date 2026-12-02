@@ -116,6 +116,12 @@ static uint8_t frame_skip_now(void);
 #if defined(GGSWAN_COLECO) && !defined(GGSWAN_HOST)
 #include "cv_bios.h"   // (the BIOS used without /NILESWAN/COLECO.ROM)
 #endif
+#ifdef GGSWAN_MSX
+#include "msx.h"
+#ifndef GGSWAN_HOST
+#include "msx_bios.h"
+#endif
+#endif
 #ifdef GGSWAN_SF7000
 #include "sf7000.h"
 #ifndef GGSWAN_HOST
@@ -372,6 +378,142 @@ void gg_platform_map_changed(void) {
 #ifndef GGSWAN_HOST
     drc_flush_request = 1;
 #endif
+}
+#endif
+
+#ifdef GGSWAN_MSX
+#ifndef GGSWAN_HOST
+void gg_platform_vram_store(uint16_t a, uint8_t v) {
+    outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+    *(uint8_t __far*) MK_FP(0x1000, 0xC000 + a) = v;
+    outportw(WS_CART_EXTBANK_RAM_PORT, ram_window_bank);
+}
+#endif
+
+/*
+ * Cartridge ROM window (MSX_CART_BANK, permanently mapped to ROM1 = 3000h):
+ *   - ROMs <= 64 KiB live directly in MSX_CART_BANK (0 copies).
+ *   - MegaROMs > 64 KiB live in MSX_ROM_FIRST_BANK.. and use MSX_CART_BANK
+ *     as an 8-slot x 8 KiB cache so all 4 active Z80 pages (4000h-BFFFh)
+ *     are visible simultaneously through ROM1.
+ */
+#include "msx_cache.h"
+static msx_cache_t msx_win = { .tag = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF } };
+#ifdef MSX_CACHE_PROFILE
+/* Optional debugger-visible counters, no hot-path overhead in release builds. */
+uint32_t msx_cache_hits, msx_cache_misses, msx_cache_evictions;
+#define MSX_CACHE_COUNT(x) (++(x))
+#else
+#define MSX_CACHE_COUNT(x) ((void)0)
+#endif
+static uint16_t msx_cart_seg[8];
+
+#ifndef GGSWAN_HOST
+static void msx_copy_8k_asm(uint16_t dst_off, uint16_t src_off) {
+    __asm__ volatile (
+        "pushw %%ds\n\t"
+        "pushw %%es\n\t"
+        "movw $0x1000, %%ax\n\t"
+        "movw %%ax, %%es\n\t"
+        "movw $0x3000, %%ax\n\t"
+        "movw %%ax, %%ds\n\t"
+        "movw $4096, %%cx\n\t"
+        "cld\n\t"
+        "rep movsw\n\t"
+        "popw %%es\n\t"
+        "popw %%ds\n\t"
+        : "+D" (dst_off), "+S" (src_off)
+        :
+        : "ax", "cx", "cc", "memory"
+    );
+}
+#endif
+
+static void msx_win_reset(void) {
+    msx_cache_reset(&msx_win);
+#ifdef MSX_CACHE_PROFILE
+    msx_cache_hits = msx_cache_misses = msx_cache_evictions = 0;
+#endif
+}
+
+const uint8_t GGFAR *gg_platform_msx_bank8(uint8_t page8, uint8_t bank8) {
+    if (msx.rom_banks8 <= 8) {
+        outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
+        msx_cart_seg[page8] = (uint16_t) (0x3000u + ((uint16_t) bank8 << 9) - ((uint16_t) page8 << 9));
+        return MK_FP(0x3000, (uint16_t) bank8 << 13);
+    }
+    uint8_t slot = msx_cache_lookup(&msx_win, bank8);
+    if (slot == 0xFF) {
+        slot = msx_cache_victim(&msx_win, msx.cart_bank_id, page8);
+        if (slot == 0xFF) return 0; /* invalid state: never evict a pinned bank */
+        MSX_CACHE_COUNT(msx_cache_misses);
+        if (msx_win.tag[slot] != 0xFF) MSX_CACHE_COUNT(msx_cache_evictions);
+        outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_ROM_FIRST_BANK + (bank8 >> 3));
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+        outportw(WS_CART_EXTBANK_RAM_PORT, MSX_CART_BANK);
+#ifndef GGSWAN_HOST
+        msx_copy_8k_asm((uint16_t) slot << 13, (uint16_t) (bank8 & 7) << 13);
+#else
+        _fmemcpy(MK_FP(0x1000, (uint16_t) slot << 13),
+                 MK_FP(0x3000, (uint16_t) (bank8 & 7) << 13), 0x2000);
+#endif
+        ws_ram_window_restore();
+        msx_cache_install(&msx_win, slot, bank8);
+    } else {
+        msx_cache_note_hit(&msx_win, slot);
+        MSX_CACHE_COUNT(msx_cache_hits);
+    }
+    outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
+    msx_cart_seg[page8] = (uint16_t) (0x3000u + ((uint16_t) slot << 9) - ((uint16_t) page8 << 9));
+    return MK_FP(0x3000, (uint16_t) slot << 13);
+}
+
+void gg_platform_msx_map_page(uint8_t p) {
+    uint8_t slot = (msx.ppi_a >> (p & 6)) & 3;
+    uint16_t open_seg = (uint16_t) (0x1E00u - ((uint16_t) p << 9));
+    switch (slot) {
+    case 0:
+        if (p < 6) {
+            drc_st.segtab[p] = 0x2000;
+            drc_st.msx_keys[p] = 0;
+        } else {
+            drc_st.segtab[p] = open_seg;
+            drc_st.msx_keys[p] = 0xFD;
+        }
+        break;
+    case 1:
+        if (msx.cart_bank_id[p] != 0xFF) {
+            drc_st.segtab[p] = msx_cart_seg[p];
+            drc_st.msx_keys[p] = (uint8_t) (1u + msx.cart_bank_id[p]);
+        } else {
+            drc_st.segtab[p] = open_seg;
+            drc_st.msx_keys[p] = 0xFD;
+        }
+        break;
+    case 3:
+        drc_st.segtab[p] = (p == 7) ? (uint16_t) (0x0800u - 0x0E00u) : 0x1000u;
+        drc_st.msx_keys[p] = 0xFF;
+        break;
+    default:
+        drc_st.segtab[p] = open_seg;
+        drc_st.msx_keys[p] = 0xFD;
+        break;
+    }
+}
+
+void gg_platform_msx_map_changed(uint8_t changed) {
+    outportw(WS_CART_EXTBANK_ROM0_PORT, MSX_BIOS_BANK);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
+    drc_st.msx_ppi_a = msx.ppi_a;
+    for (uint8_t p = 0; p < 8 && changed; p += 2, changed >>= 2) {
+        if (changed & 3u) {
+            gg_platform_msx_map_page(p);
+            gg_platform_msx_map_page(p + 1u);
+        }
+    }
+}
+void gg_platform_msx_map(void) {
+    gg_platform_msx_map_changed(0xFFu);
 }
 #endif
 
@@ -2386,11 +2528,20 @@ static uint8_t vol_table[16] = {
 };
 static uint8_t voice_vol = WS_SOUND_VOICE_VOL_LEFT_FULL | WS_SOUND_VOICE_VOL_RIGHT_FULL;
 static void psg_volume(uint8_t ch);
+#ifdef GGSWAN_MSX
+static void msx_psg_sync_vols(void);
+#endif
+#ifdef GGSWAN_MSX
+static void msx_audio_sync_all(void);
+#endif
 static __attribute__((unused)) void snd_volume_set(void) {
     uint8_t v = snd_mute ? 0 : snd_vol;
     for (uint8_t i = 0; i < 16; i++)
         vol_table[i] = (uint8_t) ((psg_volume_table[i] * v + 4) >> 3);
     voice_vol = !v ? 0 : v <= 5 ? 0x08 | 0x02 : WS_SOUND_VOICE_VOL_LEFT_FULL | WS_SOUND_VOICE_VOL_RIGHT_FULL;
+#ifdef GGSWAN_MSX
+    msx_audio_sync_all();
+#endif
 }
 
 static void psg_volume(uint8_t ch) {
@@ -2566,8 +2717,273 @@ void gg_platform_stereo(uint8_t v) {
     for (uint8_t ch = 0; ch < 4; ch++)
         psg_volume(ch);
 }
+#ifdef GGSWAN_MSX
+/* === AY-3-8910 PSG + Konami SCC wavetable on the WonderSwan's 4 channels === */
+static uint8_t ay_env_vol, ay_env_hold, ay_env_up;
+static uint16_t ay_env_acc;
+#ifdef GGSWAN_HOST
+/* Host-only deterministic diagnostic snapshot, not a save state. */
+void msx_host_ay_snapshot(uint8_t *out) {
+    out[0] = ay_env_vol; out[1] = ay_env_hold; out[2] = ay_env_up;
+    out[3] = (uint8_t)ay_env_acc; out[4] = (uint8_t)(ay_env_acc >> 8);
+}
+#endif
+#ifdef MSX_AY_PORT_CACHE
+static uint8_t ay_hw_freq_valid, ay_hw_vol_valid;
+static uint16_t ay_hw_freq[4];
+static uint8_t ay_hw_vol[4];
+static void ay_hw_invalidate(void) { ay_hw_freq_valid = ay_hw_vol_valid = 0; }
+#endif
+static inline void msx_ay_freq_port(uint8_t ch, uint16_t v) {
+#ifdef MSX_AY_PORT_CACHE
+    if (msx.mapper != MSX_MAP_KONAMI_SCC) {
+        uint8_t mask = (uint8_t)(1u << ch);
+        if ((ay_hw_freq_valid & mask) && ay_hw_freq[ch] == v) return;
+        ay_hw_freq[ch] = v; ay_hw_freq_valid |= mask;
+    }
+#endif
+    outportw(0x80 + ch * 2, v);
+}
+static inline void msx_ay_vol_port(uint8_t ch, uint8_t v) {
+#ifdef MSX_AY_PORT_CACHE
+    if (msx.mapper != MSX_MAP_KONAMI_SCC) {
+        uint8_t mask = (uint8_t)(1u << ch);
+        if ((ay_hw_vol_valid & mask) && ay_hw_vol[ch] == v) return;
+        ay_hw_vol[ch] = v; ay_hw_vol_valid |= mask;
+    }
+#endif
+    outportb(0x88 + ch, v);
+}
+static uint8_t msx_scc_en = 1;       /* plugin menu AUDIO: SCC AUDIO ON/OFF */
+static uint8_t msx_scc_mode;         /* bitmask of WS ch 0..3 currently loaded with SCC wave */
+
+static void msx_wave_square(uint8_t ch) {
+    uint8_t *dst = wave_table + (uint16_t) ch * 16u;
+    if (ch < 3) {
+        for (uint8_t i = 0; i < 16; i++)
+            dst[i] = (i & 4) ? 0xFF : 0x00;
+    } else {
+        for (uint8_t i = 0; i < 16; i++)
+            dst[i] = (i & 7) ? 0x00 : 0x0F;
+    }
+}
+
+static void msx_wave_upload_scc(uint8_t ch, uint8_t wave_idx) {
+    const uint8_t *src = msx.scc_wave[wave_idx & 3u];
+    uint8_t *dst = wave_table + (uint16_t) ch * 16u;
+    for (uint8_t i = 0; i < 16; i++) {
+        /* Signed 8-bit (-128..127) -> unsigned 4-bit WS sample (0..15), 2 per byte */
+        uint8_t s0 = (uint8_t) ((uint8_t) (src[i * 2] + 128u) >> 4);
+        uint8_t s1 = (uint8_t) ((uint8_t) (src[i * 2 + 1] + 128u) >> 4);
+        dst[i] = (uint8_t) (s0 | (s1 << 4));
+    }
+}
+
+static void msx_scc_write_freq(uint8_t ws_ch, uint16_t period) {
+    /* WS divider = round((period + 1) * 3072000 / 3579545) ~= p * 55 / 64 (0.13% err, 16-bit) */
+    uint16_t p = (uint16_t) (period + 1u);
+    uint16_t div = (uint16_t) (p - (p >> 3) - (p >> 6));
+    if (div < 1u) div = 1u;
+    if (div > 2047u) div = 2047u;
+    outportw(0x80 + ws_ch * 2, (uint16_t) -div);
+}
+
+static void msx_psg_sync_tone(uint8_t ch) {
+    if (msx_scc_mode & (1u << ch))
+        return;   /* SCC owns WS channel ch right now */
+    uint16_t p = (uint16_t) msx.psg_reg[ch * 2] | ((uint16_t) (msx.psg_reg[ch * 2 + 1] & 0x0F) << 8);
+    if (!p) p = 1;
+    uint16_t div;
+    if (p < 1024u) {
+        div = psg_divider[p];
+    } else if (p >= 1221u) {
+        div = 2047u;
+    } else {
+        /* 1716 / 1024 = 1 + 1/2 + 1/8 + 1/32 + 1/64 + 1/256 (0.05% error, no 32-bit mul) */
+        div = (uint16_t) (p + (p >> 1) + (p >> 3) + (p >> 5) + (p >> 6) + (p >> 8));
+        if (div > 2047u) div = 2047u;
+    }
+    msx_ay_freq_port(ch, (uint16_t) -div);
+}
+
+static void msx_psg_sync_noise_freq(void) {
+    uint16_t np = (msx.psg_reg[6] & 0x1F) ? (uint16_t) (msx.psg_reg[6] & 0x1F) : 1;
+    uint16_t div = (uint16_t) (np * 28u);
+    if (div > 2047u) div = 2047u;
+    msx_ay_freq_port(3, (uint16_t) -div);
+}
+
+static void msx_psg_sync_vols(void) {
+    uint8_t mix = msx.psg_reg[7];
+    uint8_t nvol = 0;
+    uint8_t scc_ok = (msx_scc_en && msx.mapper == MSX_MAP_KONAMI_SCC && (msx.scc_mask & 0x1Fu)) ? 1 : 0;
+
+    for (uint8_t ch = 0; ch < 3; ch++) {
+        uint8_t r = msx.psg_reg[8 + ch];
+        uint8_t v = (r & 0x10) ? ay_env_vol : (r & 0x0F);
+        if (!(mix & (8u << ch)) && v > nvol)
+            nvol = v;
+
+        uint8_t use_scc = scc_ok && (msx.scc_mask & (1u << ch))
+                          && msx.scc_vol[ch] && msx.scc_freq[ch] > 8u;
+        if (use_scc) {
+            if (!(msx_scc_mode & (1u << ch)) || (msx.scc_wave_dirty & (1u << ch))) {
+                msx_wave_upload_scc(ch, ch);
+                msx_scc_mode |= (uint8_t) (1u << ch);
+                msx.scc_wave_dirty &= (uint8_t) ~(1u << ch);
+            }
+            msx_scc_write_freq(ch, msx.scc_freq[ch]);
+            uint8_t sv = vol_table[15 - msx.scc_vol[ch]];
+            outportb(0x88 + ch, (uint8_t) ((sv << 4) | sv));
+        } else {
+            if (msx_scc_mode & (1u << ch)) {
+                msx_scc_mode &= (uint8_t) ~(1u << ch);
+                msx_wave_square(ch);
+                msx_psg_sync_tone(ch);
+            }
+            uint8_t tv = (mix & (1u << ch)) ? 0 : vol_table[15 - v];
+            msx_ay_vol_port(ch, (uint8_t) ((tv << 4) | tv));
+        }
+    }
+
+    /* Channel 3: AY noise when active, otherwise SCC ch 3 (or ch 4 fallback; both use wave 3) */
+    if (nvol) {
+        if (msx_scc_mode & 0x08u) {
+            msx_scc_mode &= (uint8_t) ~0x08u;
+            msx_wave_square(3);
+            msx_psg_sync_noise_freq();
+        }
+        uint8_t nv = vol_table[15 - nvol];
+        msx_ay_vol_port(3, (uint8_t) ((nv << 4) | nv));
+        outportb(WS_SOUND_CH_CTRL_PORT, 0x8F);
+    } else {
+        uint8_t sc = 0xFF;
+        if (scc_ok) {
+            if ((msx.scc_mask & 0x08u) && msx.scc_vol[3] && msx.scc_freq[3] > 8u)
+                sc = 3;
+            else if ((msx.scc_mask & 0x10u) && msx.scc_vol[4] && msx.scc_freq[4] > 8u)
+                sc = 4;
+        }
+        if (sc != 0xFF) {
+            if (!(msx_scc_mode & 0x08u) || (msx.scc_wave_dirty & 0x08u)) {
+                msx_wave_upload_scc(3, 3);
+                msx_scc_mode |= 0x08u;
+                msx.scc_wave_dirty &= (uint8_t) ~0x08u;
+            }
+            msx_scc_write_freq(3, msx.scc_freq[sc]);
+            uint8_t sv = vol_table[15 - msx.scc_vol[sc]];
+            outportb(0x88 + 3, (uint8_t) ((sv << 4) | sv));
+            outportb(WS_SOUND_CH_CTRL_PORT, 0x0F);
+        } else {
+            if (msx_scc_mode & 0x08u) {
+                msx_scc_mode &= (uint8_t) ~0x08u;
+                msx_wave_square(3);
+            }
+            msx_ay_vol_port(3, 0);
+            outportb(WS_SOUND_CH_CTRL_PORT, 0x0F);
+        }
+    }
+}
+
+static void msx_audio_sync_all(void) {
+#ifdef MSX_AY_PORT_CACHE
+    ay_hw_invalidate();
+#endif
+    msx_psg_sync_vols();
+    for (uint8_t ch = 0; ch < 3; ch++)
+        msx_psg_sync_tone(ch);
+    if (!(msx_scc_mode & 0x08u))
+        msx_psg_sync_noise_freq();
+}
+
+void gg_platform_msx_scc_sync(void) {
+    msx_psg_sync_vols();
+}
+
+void gg_platform_msx_psg(uint8_t reg, uint8_t val) {
+    if (reg < 6) {
+        msx_psg_sync_tone(reg >> 1);
+    } else if (reg == 6) {
+        if (!(msx_scc_mode & 0x08u))
+            msx_psg_sync_noise_freq();
+    } else if (reg == 7 || (reg >= 8 && reg <= 10)) {
+        msx_psg_sync_vols();
+    } else if (reg == 13) {
+        /* Restart hardware envelope on R13 write */
+        uint8_t s = val & 0x0F;
+        ay_env_acc = 0;
+        ay_env_up = (s & 0x04) != 0;       /* Attack */
+        ay_env_vol = ay_env_up ? 0 : 15;
+        ay_env_hold = 0;
+        msx_psg_sync_vols();
+    }
+}
+
+void gg_platform_msx_psg_frame(void) {
+    /* Step AY-3-8910 envelope once per 60 Hz frame in O(1) (~1864 ticks/frame at 111860 Hz) */
+    if (ay_env_hold)
+        return;
+    uint16_t per = (uint16_t) msx.psg_reg[11] | ((uint16_t) msx.psg_reg[12] << 8);
+    if (!per) per = 1;
+    uint32_t acc = (uint32_t) ay_env_acc + 1864u;
+    if (acc < per) {
+        ay_env_acc = (uint16_t) acc;
+        return;
+    }
+    uint16_t steps;
+    if (per == 1) {
+        /* A changed period can leave acc >= 65536. Preserve both the
+         * low five phase bits and the fact that at least 32 steps elapsed. */
+        steps = acc >= 32u ? (uint16_t)(32u + (acc & 31u)) : (uint16_t)acc;
+        ay_env_acc = 0;
+    } else if (acc < 65536u) {
+        uint16_t a16 = (uint16_t)acc;
+        steps = a16 / per;
+        ay_env_acc = a16 % per;
+    } else {
+        /* per >= 2, quotient fits uint16_t (acc <= 67399). */
+        steps = (uint16_t)(acc / per);
+        ay_env_acc = (uint16_t)(acc % per);
+    }
+    uint8_t shape = msx.psg_reg[13] & 0x0F;
+    if (!(shape & 0x08) || (shape & 0x01)) {
+        uint8_t rem = ay_env_up ? (uint8_t) (15u - ay_env_vol) : ay_env_vol;
+        if (steps <= rem) {
+            ay_env_vol = ay_env_up ? (uint8_t) (ay_env_vol + steps)
+                                   : (uint8_t) (ay_env_vol - steps);
+        } else {
+            ay_env_hold = 1;
+            if (!(shape & 0x08))
+                ay_env_vol = 0;
+            else if (ay_env_up)
+                ay_env_vol = (shape & 0x02) ? 0 : 15;
+            else
+                ay_env_vol = (shape & 0x02) ? 15 : 0;
+        }
+    } else if (shape & 0x02) {
+        /* Triangle: 32-state cycle (0..15 up, 16..31 down with repeated peak/trough) */
+        uint8_t phase = ay_env_up ? ay_env_vol : (uint8_t) (31u - ay_env_vol);
+        phase = (uint8_t) ((phase + steps) & 31u);
+        if (phase < 16u) { ay_env_up = 1; ay_env_vol = phase; }
+        else             { ay_env_up = 0; ay_env_vol = (uint8_t) (31u - phase); }
+    } else {
+        /* Repeating sawtooth: 16-state cycle */
+        ay_env_vol = ay_env_up ? (uint8_t) ((ay_env_vol + steps) & 15u)
+                               : (uint8_t) ((ay_env_vol - steps) & 15u);
+    }
+    if ((msx.psg_reg[8] | msx.psg_reg[9] | msx.psg_reg[10]) & 0x10)
+        msx_psg_sync_vols();
+}
+#endif
+
 
 GGSWAN_HOST_VISIBLE void sound_init(void) {
+#ifdef GGSWAN_MSX
+#ifdef MSX_AY_PORT_CACHE
+    ay_hw_invalidate();
+#endif
+    msx_win_reset();
+#endif
     outportb(WS_SOUND_WAVE_BASE_PORT, IRAM_OFF(wave_table) >> 6);
     for (uint8_t ch = 0; ch < 3; ch++)
         for (uint8_t i = 0; i < 16; i++)
@@ -2850,6 +3266,89 @@ static void cv_kp_frame(uint16_t k) {
         cv_kp_draw();
     gg.cv_keypad = (k & WS_KEY_A) ? cv_kp_vals[cv_kp_row * 3 + cv_kp_col] : 0xFF;
 }
+#elif defined(GGSWAN_MSX) && !defined(GGSWAN_HOST)
+/* === msxswan: MSX quick-keys overlay on screen 2 (START + Y2) === */
+#define MSX_KP_PAL_SEL 15
+#define MSX_KP_PAL_GAP 13
+#define MSX_KP_ROW0    14
+#define MSX_KP_COL0    15
+
+static const char __far msx_kp_labels[16][2] = {
+    {'1',' '}, {'2',' '}, {'3',' '}, {'0',' '},
+    {'F','1'}, {'F','2'}, {'F','3'}, {'F','4'},
+    {'F','5'}, {'C','R'}, {'S','P'}, {'E','S'},
+    {'Y',' '}, {'N',' '}, {'S','H'}, {'C','T'},
+};
+/* { msx_row, msx_bit } for each quick key */
+static const uint8_t __far msx_kp_mat[16][2] = {
+    {0, 1}, {0, 2}, {0, 3}, {0, 0},   /* 1, 2, 3, 0 */
+    {6, 5}, {6, 6}, {6, 7}, {7, 0},   /* F1, F2, F3, F4 */
+    {7, 1}, {7, 7}, {8, 0}, {7, 2},   /* F5, RET, SPACE, ESC */
+    {5, 6}, {4, 3}, {6, 0}, {6, 1},   /* Y, N, SHIFT, CTRL */
+};
+static uint8_t msx_kp_open, msx_kp_row, msx_kp_col, msx_kp_b_wait;
+static uint16_t msx_kp_prev;
+
+static uint16_t msx_kp_tile(char ch, uint8_t pal) {
+    uint8_t g = 0;
+    for (uint8_t i = 0; font_chars[i]; i++)
+        if (font_chars[i] == ch) { g = i; break; }
+    return TILE_ENTRY(FONT_TILE + g) | PAL_ENTRY(pal);
+}
+
+static void msx_kp_draw(void) {
+    uint16_t gap = TILE_ENTRY(FONT_TILE) | PAL_ENTRY(MSX_KP_PAL_GAP);
+    for (uint8_t r = 0; r < 4; r++) {
+        uint16_t *m = map2 + (MSX_KP_ROW0 + r) * 32 + MSX_KP_COL0;
+        for (uint8_t x = 0; x < 13; x++)
+            m[x] = gap;
+        for (uint8_t c = 0; c < 4; c++) {
+            uint8_t idx = (uint8_t) (r * 4 + c);
+            uint8_t pal = (r == msx_kp_row && c == msx_kp_col) ? MSX_KP_PAL_SEL : FONT_PALETTE;
+            m[1 + c * 3] = msx_kp_tile(msx_kp_labels[idx][0], pal);
+            m[2 + c * 3] = msx_kp_tile(msx_kp_labels[idx][1], pal);
+        }
+    }
+}
+
+static void msx_kp_show(uint8_t on) {
+    msx_kp_open = on;
+    if (!on) {
+        for (uint8_t r = 0; r < 4; r++)
+            for (uint8_t x = 0; x < 13; x++)
+                map2[(MSX_KP_ROW0 + r) * 32 + MSX_KP_COL0 + x] = WS_PRIO_BLANK;
+        return;
+    }
+    msx_kp_prev = 0xFFFF;
+    WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[1] = 0xFFF;
+    WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[2] = 0x000;
+    WS_DISPLAY_COLOR_MEM(MSX_KP_PAL_SEL)[1] = 0x000;
+    WS_DISPLAY_COLOR_MEM(MSX_KP_PAL_SEL)[2] = 0xFE0;
+    WS_DISPLAY_COLOR_MEM(MSX_KP_PAL_GAP)[1] = 0x000;
+    WS_DISPLAY_COLOR_MEM(MSX_KP_PAL_GAP)[2] = 0x000;
+    msx_kp_draw();
+}
+
+static void msx_kp_frame(uint16_t k) {
+    uint16_t pressed = k & ~msx_kp_prev;
+    msx_kp_prev = k;
+    if (pressed & WS_KEY_B) {
+        msx_kp_b_wait = 1;
+        msx_kp_show(0);
+        return;
+    }
+    uint8_t moved = 0;
+    if (pressed & WS_KEY_X2) { msx_kp_col = msx_kp_col < 3 ? msx_kp_col + 1 : 0; moved = 1; }
+    if (pressed & WS_KEY_X4) { msx_kp_col = msx_kp_col ? msx_kp_col - 1 : 3; moved = 1; }
+    if (pressed & WS_KEY_X1) { msx_kp_row = msx_kp_row ? msx_kp_row - 1 : 3; moved = 1; }
+    if (pressed & WS_KEY_X3) { msx_kp_row = msx_kp_row < 3 ? msx_kp_row + 1 : 0; moved = 1; }
+    if (moved)
+        msx_kp_draw();
+    if (k & WS_KEY_A) {
+        uint8_t idx = (uint8_t) (msx_kp_row * 4 + msx_kp_col);
+        msx_key_down(msx_kp_mat[idx][0], msx_kp_mat[idx][1]);
+    }
+}
 #endif
 
 #if (defined(GGSWAN_SMS) || defined(GGSWAN_SG1000)) && !defined(GGSWAN_HOST)
@@ -2880,6 +3379,9 @@ static __attribute__((unused)) void stats_toggle(void) {
 #elif defined(GGSWAN_COLECO)
     if (cv_kp_open)
         cv_kp_draw();
+#elif defined(GGSWAN_MSX)
+    if (msx_kp_open)
+        msx_kp_draw();
 #endif
 #elif defined(GGSWAN_SMS)
     prio_wanted ^= 1;
@@ -2900,6 +3402,9 @@ static __attribute__((unused)) void stats_toggle(void) {
 static uint8_t st_req, st_held, st_wait, st_t0, st_note;
 static uint8_t st_used;          // START was held with A or B: not a Start or a Pause for the game when it is let go
 static volatile uint8_t vblanks;
+#ifdef GGSWAN_MSX
+static uint8_t msx_states_en = 1;  // plugin menu OPTIONS: SAVE STATES ON/OFF
+#endif
 #endif
 // START + Y3 (Y down): the menu, opened by the main loop (menu_run)
 static uint8_t menu_req __attribute__((unused));
@@ -2920,7 +3425,11 @@ static void read_keys(uint16_t k) {
         if (k & (WS_KEY_START | WS_KEY_A | WS_KEY_B)) k &= ~(WS_KEY_START | WS_KEY_A | WS_KEY_B);
         else st_wait = 0;
     }
-    if ((k & WS_KEY_START) && (k & (WS_KEY_A | WS_KEY_B))) {
+    if ((k & WS_KEY_START) && (k & (WS_KEY_A | WS_KEY_B))
+#ifdef GGSWAN_MSX
+        && msx_states_en
+#endif
+        ) {
         if (!st_held) {
             st_held = 1;
             st_t0 = vblanks;
@@ -2947,6 +3456,8 @@ static void read_keys(uint16_t k) {
     if (!(k & WS_KEY_START) && !step_paused
 #ifdef GGSWAN_COLECO
             && !cv_kp_open
+#elif defined(GGSWAN_MSX)
+            && !msx_kp_open
 #endif
             && (k & (WS_KEY_Y2 | WS_KEY_Y4)) != (WS_KEY_Y2 | WS_KEY_Y4)) {
         if ((k & WS_KEY_Y1) && gg_view_y >= 2) gg_view_y -= 2;
@@ -3094,6 +3605,8 @@ static void read_keys(uint16_t k) {
                 if (!start_y3) {
 #if defined(GGSWAN_COLECO) && !defined(GGSWAN_HOST)
                     cv_kp_show(!cv_kp_open);
+#elif defined(GGSWAN_MSX) && !defined(GGSWAN_HOST)
+                    msx_kp_show(!msx_kp_open);
 #elif !defined(GGSWAN_COLECO)
                     sg_limit ^= 1;
                     sg_spr_dirty = 2;
@@ -3190,6 +3703,43 @@ static void read_keys(uint16_t k) {
             else cv_kp_b_wait = 0;
         }
     }
+#endif
+#ifdef GGSWAN_MSX
+    msx_keys_clear();
+#ifndef GGSWAN_HOST
+    static uint8_t msx_f1_tap;
+    if (g & GG_KEY_START) {
+        msx_f1_tap = 6;
+        g &= ~GG_KEY_START;
+    }
+    if (msx_f1_tap) {
+        msx_f1_tap--;
+        msx_key_down(6, 5);   /* F1 */
+    }
+    if (msx_kp_open) {
+        msx_kp_frame(k);
+        g = 0;
+    } else {
+        if (msx_kp_b_wait) {
+            if (k & WS_KEY_B) g &= ~GG_KEY_2;
+            else msx_kp_b_wait = 0;
+        }
+        if (g & GG_KEY_UP)    msx_key_down(8, 5);
+        if (g & GG_KEY_DOWN)  msx_key_down(8, 6);
+        if (g & GG_KEY_LEFT)  msx_key_down(8, 4);
+        if (g & GG_KEY_RIGHT) msx_key_down(8, 7);
+        if (g & GG_KEY_1)     msx_key_down(8, 0);   /* SPACE */
+        if (g & GG_KEY_2)     msx_key_down(6, 2);   /* GRAPH */
+    }
+#else
+    if (g & GG_KEY_UP)    msx_key_down(8, 5);
+    if (g & GG_KEY_DOWN)  msx_key_down(8, 6);
+    if (g & GG_KEY_LEFT)  msx_key_down(8, 4);
+    if (g & GG_KEY_RIGHT) msx_key_down(8, 7);
+    if (g & GG_KEY_1)     msx_key_down(8, 0);
+    if (g & GG_KEY_2)     msx_key_down(6, 2);
+#endif
+    memcpy(drc_st.msx_key_row, msx.key_row, MSX_KEY_ROWS);
 #endif
     gg.keys = g;
 }
@@ -3321,6 +3871,92 @@ static uint16_t load_rom(const char *path) {
                 fail("BIOS MAP", i);
     }
     return (size + 0x3FFF) >> 14;
+    }
+#elif defined(GGSWAN_MSX)
+    // MSX1: cartridge ROM (8 KiB..512 KiB) into MSX_CART_BANK (<= 64 KiB) or
+    // MSX_ROM_FIRST_BANK.. (> 64 KiB MegaROM); C-BIOS Main + Logo into
+    // MSX_BIOS_BANK (0000h-BFFFh), or optional /NILESWAN/MSX.ROM (32 KiB).
+    {
+    uint8_t *buf = (uint8_t*) GG_RAM_ADDR;
+    if (size > 512UL * 1024UL)
+        fail("ROM SIZE", size);
+    uint8_t banks8 = (uint8_t) ((size + 0x1FFFUL) >> 13);
+    if (!banks8) banks8 = 1;
+    uint16_t dst_first = banks8 <= 8 ? MSX_CART_BANK : MSX_ROM_FIRST_BANK;
+    uint32_t total = (uint32_t) banks8 << 13;
+    for (uint32_t done = 0; done < total; done += 0x2000) {
+        unsigned int br = 0;
+        if (done < size) {
+            result = f_read(&fp, buf, 0x2000, &br);
+            if (result != FR_OK)
+                fail("READ", result);
+        }
+        if (br < 0x2000)
+            memset(buf + br, 0xFF, 0x2000 - br);
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+        outportw(WS_CART_EXTBANK_RAM_PORT, dst_first + (uint16_t) (done >> 16));
+        _fmemcpy(MK_FP(0x1000, (uint16_t) done), buf, 0x2000);
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+    }
+    f_close(&fp);
+    msx_win_reset();
+
+    // Load MSX1 BIOS into MSX_BIOS_BANK: /NILESWAN/MSX.ROM (32 KiB) if present,
+    // otherwise the built-in C-BIOS v0.32 Main (32 KiB) + Logo (16 KiB).
+    {
+        static const char bios_path[] = "/NILESWAN/MSX.ROM";
+        result = f_open(&fp, bios_path, FA_READ | FA_OPEN_EXISTING);
+        if (result == FR_OK && f_size(&fp) == 0x8000) {
+            for (uint16_t off = 0; off < 0x8000; off += 0x2000) {
+                unsigned int br = 0;
+                result = f_read(&fp, buf, 0x2000, &br);
+                if (result != FR_OK || br != 0x2000) {
+                    f_close(&fp);
+                    fail("BIOS READ", result);
+                }
+                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+                outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+                _fmemcpy(MK_FP(0x1000, off), buf, 0x2000);
+                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+            }
+            f_close(&fp);
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+            outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+            _fmemset(MK_FP(0x1000, 0x8000), 0xFF, 0x4000);
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+            drc_msx_bios_own = 1;
+            text_print("BIOS: /NILESWAN/MSX.ROM");
+        } else {
+            if (result == FR_OK)
+                f_close(&fp);
+            for (uint16_t off = 0; off < 0x4000; off += 0x2000) {
+                _fmemcpy(buf, msx_bios_main0 + off, 0x2000);
+                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+                outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+                _fmemcpy(MK_FP(0x1000, off), buf, 0x2000);
+                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+            }
+            for (uint16_t off = 0; off < 0x4000; off += 0x2000) {
+                _fmemcpy(buf, msx_bios_main1 + off, 0x2000);
+                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+                outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+                _fmemcpy(MK_FP(0x1000, 0x4000u + off), buf, 0x2000);
+                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+            }
+            // (8000h-BFFFh: no logo ROM, FFh)
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+            outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+            _fmemset(MK_FP(0x1000, 0x8000u), 0xFF, 0x4000);
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+            text_print("BIOS: C-BIOS 0.32");
+        }
+    }
+    // MSX_RAM_BANK E000h-FFFFh holds 8 KiB of FFh open bus for empty slots
+    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+    outportw(WS_CART_EXTBANK_RAM_PORT, MSX_RAM_BANK);
+    _fmemset(MK_FP(0x1000, 0xE000), 0xFF, 0x2000);
+    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+    return banks8;
     }
 #elif defined(GGSWAN_SG1000)
     // (no mapper: 48 KiB at most; the rest of the bank is the VRAM)
@@ -3519,7 +4155,7 @@ static void exit_check(uint16_t k) {
  * bank more, its 64 KiB of RAM (st_src).
  */
 // (the banks after it, one for ggswan, smsswan and sgswan, two for sfswan: st_src)
-#ifdef GGSWAN_SF7000
+#if defined(GGSWAN_SF7000) || defined(GGSWAN_MSX)
 #define ST_PARTS 3
 #else
 #define ST_PARTS 2
@@ -3559,6 +4195,8 @@ static uint8_t st_buf[ST_CHUNK];        // and sfswan's stack is 4 KiB: not ther
 #define ST_MAGIC (0x54530000ul | ((uint32_t) (GGSWAN_PATCH & 0xFF) << 8) | ST_KIND)
 #if defined(GGSWAN_SF7000)
 #define ST_KIND 'F'
+#elif defined(GGSWAN_MSX)
+#define ST_KIND 'M'
 #elif defined(GGSWAN_COLECO)
 #define ST_KIND 'C'
 #elif defined(GGSWAN_SG1000)
@@ -3648,7 +4286,10 @@ const uint8_t GGFAR *gg_platform_cv_bank(uint8_t bank) {
 }
 #endif
 static void st_windows_restore(void) {
-#ifdef GGSWAN_COLECO
+#ifdef GGSWAN_MSX
+    outportw(WS_CART_EXTBANK_ROM0_PORT, MSX_BIOS_BANK);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
+#elif defined(GGSWAN_COLECO)
     outportw(WS_CART_EXTBANK_ROM0_PORT, GG_PSRAM_FIRST_BANK);
     outportw(WS_CART_EXTBANK_ROM1_PORT, gg.rom_banks > 2
         ? CV_MEGA_BANK + (gg.cv_bank >> 2) : GG_PSRAM_FIRST_BANK + (drc_st.keys[2] >> 2));
@@ -3829,6 +4470,12 @@ static void st_src(uint8_t part, uint16_t off) {
     (void) off;
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, GG_PSRAM_FIRST_BANK + part - 1);
+#elif defined(GGSWAN_MSX)
+    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+    if (part == 1)
+        outportw(WS_CART_EXTBANK_RAM_PORT, MSX_RAM_BANK);
+    else
+        outportw(WS_CART_EXTBANK_RAM_PORT, off >= 0xC000 ? MSX_BIOS_BANK : SG_TABLE_BANK);
 #elif defined(GGSWAN_SG1000)
     (void) part;
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
@@ -3906,14 +4553,28 @@ __attribute__((noinline)) static void state_load(void) {
     {
         uint8_t wf = ram_window_flash;
         uint16_t wb = ram_window_bank;
+#ifdef GGSWAN_MSX
+        msx_win_reset();
+#endif
         gg_remap();
         ram_window_set(wf, wb);
     }
+#ifdef GGSWAN_MSX
+    (void) keep; (void) keep_dyn;
+    drc_flush_request = 1;
+    msx_scc_mode = 0;
+    for (uint8_t ch = 0; ch < 4; ch++)
+        msx_wave_square(ch);
+    msx_audio_sync_all();
+    sg_spr_dirty = 1;
+    msx_kp_prev = 0xFFFF;
+#else
     drc_flush_request = 0;
     drc_keep_put(&keep);
     dyn_blocks = keep_dyn;
     psg_dirty = 0xFF;
     psg_output();
+#endif
 #ifdef GGSWAN_COLECO
     sg_spr_dirty = 1;      // refresh WS sprite ports even right after a reboot
     cv_kp_prev = 0xFFFF;   // no spurious key edge if saved with keypad open
@@ -3975,7 +4636,8 @@ static uint16_t font_entry(char c);
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_NONE, MI_PAGE_VIDEO, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_STRETCH, MI_PROFILER, MI_SPRITES, MI_SAVE, MI_LOAD,
-       MI_VOLUME, MI_SOUND, MI_SCOPE, MI_DEFAULTS, MI_BIOS_HLE };
+       MI_VOLUME, MI_SOUND, MI_SCOPE, MI_DEFAULTS, MI_BIOS_HLE,
+       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER };
 // the settings saved per game (the ROM's .cfg) rather than for the
 // plugin (OPTIONS; below, cfg_*)
 static uint8_t cfg_game;
@@ -4004,7 +4666,10 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         it[n++] = MI_PAGE_VIDEO;
         it[n++] = MI_PAGE_AUDIO;
 #ifdef ST_STATES
-        it[n++] = MI_PAGE_STATES;
+#ifdef GGSWAN_MSX
+        if (msx_states_en)
+#endif
+            it[n++] = MI_PAGE_STATES;
 #endif
         it[n++] = MI_PAGE_OPTIONS;
         it[n++] = MI_PAGE_ABOUT;
@@ -4014,6 +4679,12 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         it[n++] = MI_DEFAULTS;
 #ifdef GGSWAN_COLECO
         it[n++] = MI_BIOS_HLE;   // (diagnostics: for this session)
+#elif defined(GGSWAN_MSX)
+#ifdef MSX_HLE_EXPERIMENTAL
+        it[n++] = MI_BIOS_HLE;
+#endif
+        it[n++] = MI_MSX_STATES;
+        it[n++] = MI_MSX_MAPPER;
 #endif
         break;
     case MP_VIDEO:
@@ -4029,6 +4700,9 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
     case MP_AUDIO:
         it[n++] = MI_VOLUME;
         it[n++] = MI_SOUND;
+#ifdef GGSWAN_MSX
+        it[n++] = MI_MSX_SCC;
+#endif
         break;
 #ifdef ST_STATES
     case MP_STATES:
@@ -4048,6 +4722,10 @@ static uint8_t menu_on(uint8_t item) {
     case MI_SPRITES: return sg_limit;
 #ifdef GGSWAN_COLECO
     case MI_BIOS_HLE: return drc_cv_hle;
+#elif defined(GGSWAN_MSX)
+    case MI_BIOS_HLE: return drc_msx_hle;
+    case MI_MSX_SCC: return msx_scc_en;
+    case MI_MSX_STATES: return msx_states_en;
 #endif
 #elif defined(GGSWAN_SMS)
     case MI_STRETCH: return gg_squeeze;
@@ -4098,6 +4776,24 @@ static void menu_change(uint8_t item, uint8_t back) {
     case MI_SPRITES: sg_limit ^= 1; sg_spr_dirty = 2; break;
 #ifdef GGSWAN_COLECO
     case MI_BIOS_HLE: drc_rt_set_cv_hle(!drc_cv_hle); break;
+#elif defined(GGSWAN_MSX)
+    case MI_BIOS_HLE: drc_rt_set_msx_hle(!drc_msx_hle); break;
+    case MI_MSX_SCC:
+        msx_scc_en ^= 1;
+        msx.scc_wave_dirty = 0x0F;
+        msx_audio_sync_all();
+        break;
+    case MI_MSX_STATES:
+        msx_states_en ^= 1;
+        break;
+    case MI_MSX_MAPPER: {
+        uint8_t m = msx.mapper_override;
+        m = back ? (m ? (uint8_t) (m - 1) : 5) : (m < 5 ? (uint8_t) (m + 1) : 0);
+        msx_win_reset();
+        msx_set_mapper_override(m);
+        drc_flush_request = 1;
+        break;
+    }
 #endif
 #elif defined(GGSWAN_SMS)
     case MI_STRETCH: gg_squeeze ^= 1; break;
@@ -4133,6 +4829,9 @@ static const char __far *menu_label(uint8_t item) {
     case MI_PROFILER: return "PROFILER";
     case MI_SPRITES: return "SPRITE LIMIT";
     case MI_BIOS_HLE: return "BIOS NATIVE";
+    case MI_MSX_SCC: return "SCC AUDIO";
+    case MI_MSX_STATES: return "SAVE STATES";
+    case MI_MSX_MAPPER: return "MAPPER";
     case MI_SAVE: return "SAVE";
     case MI_LOAD: return "LOAD";
     }
@@ -4146,6 +4845,8 @@ static void menu_draw(uint8_t page, uint8_t sel) {
     if (page == MP_ABOUT) {
 #ifdef GGSWAN_SF7000
         menu_text(4, 2, "SFSWAN - SC-3000 + SF-7000");
+#elif defined(GGSWAN_MSX)
+        menu_text(4, 2, "MSXSWAN - MSX1 (C-BIOS)");
 #elif defined(GGSWAN_COLECO)
         menu_text(4, 2, "CVSWAN - COLECOVISION");
 #elif defined(GGSWAN_SG1000)
@@ -4191,7 +4892,16 @@ static void menu_draw(uint8_t page, uint8_t sel) {
             menu_text(row, 22, l == 0 ? "OFF" : l == 2 ? "FPS" : "ON");
         } else if (it[i] == MI_SOUND) {
             menu_text(row, 22, snd_mute ? "OFF" : "ON");
-        } else if ((it[i] >= MI_STRETCH && it[i] <= MI_SPRITES) || it[i] == MI_BIOS_HLE)
+#ifdef GGSWAN_MSX
+        } else if (it[i] == MI_MSX_MAPPER) {
+            static const char __far map_names[] = "AUTO\0PLAIN\0KONAMI\0SCC\0ASCII8\0ASCII16";
+            const char __far *v = map_names;
+            for (uint8_t k = msx.mapper_override; k; k--)
+                while (*v++) {}
+            menu_text(row, 20, v);
+#endif
+        } else if ((it[i] >= MI_STRETCH && it[i] <= MI_SPRITES) || it[i] == MI_BIOS_HLE
+                   || it[i] == MI_MSX_SCC || it[i] == MI_MSX_STATES)
             menu_text(row, 22, menu_on(it[i]) ? "ON" : "OFF");
     }
 #ifdef GGSWAN_SMS
@@ -4233,6 +4943,9 @@ static void menu_screen2_back(void) {
 #elif defined(GGSWAN_COLECO)
     if (cv_kp_open)
         cv_kp_show(1);
+#elif defined(GGSWAN_MSX)
+    if (msx_kp_open)
+        msx_kp_show(1);
 #endif
 #else
     screen2_mode(drc_st.prio_on);
@@ -4258,6 +4971,8 @@ struct cfg {
 _Static_assert(sizeof(struct cfg) == 16, "cfg: 16 bytes");
 #if defined(GGSWAN_SF7000)
 static char cfg_plugin_path[] = "/NILESWAN/PLUG_SF.CFG";
+#elif defined(GGSWAN_MSX)
+static char cfg_plugin_path[] = "/NILESWAN/PLUG_MSX.CFG";
 #elif defined(GGSWAN_COLECO)
 static char cfg_plugin_path[] = "/NILESWAN/PLUG_CV.CFG";
 #elif defined(GGSWAN_SG1000)
@@ -4282,6 +4997,12 @@ static void cfg_get(struct cfg *c) {
     c->stretch = menu_on(MI_STRETCH);
     c->profiler = prof_level();
     c->sprites = menu_on(MI_SPRITES);
+#ifdef GGSWAN_MSX
+    c->pad[0] = msx.mapper_override;
+    c->pad[1] = msx_scc_en ? 0 : 1;
+    c->pad[2] = msx_states_en ? 0 : 1;
+    c->pad[3] = drc_msx_hle ? 2 : 0;
+#endif
 }
 static void cfg_set(const struct cfg *c) {
     fs_mode = c->frameskip;
@@ -4293,6 +5014,19 @@ static void cfg_set(const struct cfg *c) {
     if (menu_on(MI_STRETCH) != c->stretch) menu_change(MI_STRETCH, 0);
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
     if (menu_on(MI_SPRITES) != c->sprites) menu_change(MI_SPRITES, 0);
+#ifdef GGSWAN_MSX
+    msx_scc_en = c->pad[1] ? 0 : 1;
+    msx_states_en = c->pad[2] ? 0 : 1;
+    if (drc_msx_hle != (c->pad[3] == 2))
+        drc_rt_set_msx_hle(c->pad[3] == 2);
+    if (msx.mapper_override != c->pad[0]) {
+        msx_win_reset();
+        msx_set_mapper_override(c->pad[0]);
+        drc_flush_request = 1;
+    }
+    msx.scc_wave_dirty = 0x0F;
+    msx_audio_sync_all();
+#endif
 }
 static void cfg_defaults(void) {
     cfg_set(&cfg_dflt);
@@ -4300,7 +5034,11 @@ static void cfg_defaults(void) {
 static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1
-        && c->stretch <= 1 && c->profiler <= 2 && c->sprites <= 1;
+        && c->stretch <= 1 && c->profiler <= 2 && c->sprites <= 1
+#ifdef GGSWAN_MSX
+        && c->pad[0] <= 5 && c->pad[1] <= 1 && c->pad[2] <= 1 && c->pad[3] <= 2
+#endif
+        ;
 }
 
 // the game's file: the ROM's path with ".cfg", put there and taken away
@@ -4340,6 +5078,9 @@ static void cfg_io_begin(void) {
 static void cfg_io_end(void) {
 #ifdef GGSWAN_SF7000
     outportw(WS_CART_EXTBANK_ROM0_PORT, SG_TABLE_BANK);   // (the VRAM: sg_video.inc)
+#elif defined(GGSWAN_MSX)
+    outportw(WS_CART_EXTBANK_ROM0_PORT, MSX_BIOS_BANK);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
 #elif defined(GGSWAN_COLECO)
     outportw(WS_CART_EXTBANK_ROM0_PORT, GG_PSRAM_FIRST_BANK);
     outportw(WS_CART_EXTBANK_ROM1_PORT, gg.rom_banks > 2
@@ -4513,9 +5254,13 @@ static void menu_run(void) {
     outportb(WS_DISPLAY_CTRL_PORT, ctrl);
     cfg_store();   // (the settings to the card, if changed)
     step_keys = 0xFFFF;
+#ifdef GGSWAN_MSX
+    msx_audio_sync_all();
+#else
     psg_noise_freq();   // (the channels on again)
     for (uint8_t ch = 0; ch < 4; ch++)
         psg_volume(ch);   // (at the menu's volume)
+#endif
     if (voice_on)
         outportb(WS_SOUND_VOICE_VOL_PORT, voice_vol);
     ia16_disable_irq();
@@ -4723,6 +5468,8 @@ int main(void) {
     text_init();
 #ifdef GGSWAN_SF7000
     text_print("SFSWAN 0.1 - SC-3000 + SF-7000");
+#elif defined(GGSWAN_MSX)
+    text_print("MSXSWAN 0.1 - MSX1 (C-BIOS)");
 #elif defined(GGSWAN_COLECO)
     text_print("CVSWAN 0.1 - COLECOVISION");
 #elif defined(GGSWAN_SG1000)
@@ -4853,6 +5600,9 @@ int main(void) {
 #ifdef GGSWAN_SF7000
         if (low < GG_PSRAM_FIRST_BANK + SF_BANKS)
             fail("CODE BANK", code_bank);
+#elif defined(GGSWAN_MSX)
+        if (code_bank < MSX_ROM_FIRST_BANK + (banks > 8 ? ((banks + 7) >> 3) : 0))
+            fail("CODE BANK", code_bank);
 #else
         if (low < GG_PSRAM_FIRST_BANK + ((banks + 3) >> 2))
             fail("CODE BANK", code_bank);
@@ -4966,6 +5716,10 @@ int main(void) {
     sf_ipl_font = SF_IPL_FONT;
     sf.inserted = 1;
     gg_init(1);
+#elif defined(GGSWAN_MSX)
+    msx_bios_ptr = MK_FP(0x2000, 0x0000);
+    msx_ram_lo = MK_FP(0x1000, 0x0000);
+    gg_init(banks);
 #else
     gg_init(banks);
     if (gg_cpu_run == drc_z80_run)
@@ -5033,6 +5787,9 @@ int main(void) {
 #ifdef GGSWAN_COLECO
             if (cv_kp_open)
                 cv_kp_draw();
+#elif defined(GGSWAN_MSX)
+            if (msx_kp_open)
+                msx_kp_draw();
 #endif
             frames = 0;
         }

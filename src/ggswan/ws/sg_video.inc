@@ -1439,7 +1439,16 @@ void line_irq(void) {
 GGSWAN_HOST_VISIBLE void video_init(void) {
     // the TMS9918A's VRAM: the last 16 KiB of the ROM's PSRAM bank, where
     // slot 2 of the ROM keeps the RAM window anyway (gg_platform_bank)
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_MSX
+    // msxswan: RAM window stays on MSX_RAM_BANK; VRAM is at Bank 0 C000h-FFFFh,
+    // read through ROM0 (2000h:C000) and written via gg_platform_vram_store.
+    ram_window_set(WS_CART_BANK_FLASH_ENABLE, MSX_BIOS_BANK);
+    _fmemset(MK_FP(0x1000, 0xC000), 0, 0x4000);
+    ram_window_set(WS_CART_BANK_FLASH_ENABLE, MSX_RAM_BANK);
+    outportw(WS_CART_EXTBANK_ROM0_PORT, MSX_BIOS_BANK);
+    gg_vram = MK_FP(0x2000, 0xC000);
+    sg_vr = gg_vram;
+#elif defined(GGSWAN_SF7000)
     // sfswan: the RAM window is on the SF-7000's RAM. The VRAM is the
     // last 16 KiB of the tables' bank: read through the ROM's first
     // window, which stays on it; written by gg_platform_vram_store

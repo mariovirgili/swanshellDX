@@ -22,6 +22,25 @@
 #ifdef GGSWAN_COLECO
 #include "../core/cv_bios.h"
 #endif
+#ifdef GGSWAN_MSX
+#include "../core/msx.h"
+#include "../core/msx_bios.h"
+static uint8_t msx_bios_buf[0xC000];
+static uint8_t msx_ram64_lo[0xE000];
+static uint8_t msx_cart_buf[512 * 1024];
+static uint32_t msx_psg_writes;
+const uint8_t *gg_platform_msx_bank8(uint8_t page8, uint8_t bank8) {
+    (void) page8;
+    return msx_cart_buf + (uint32_t) bank8 * 0x2000u;
+}
+void gg_platform_msx_map(void) { }
+void gg_platform_msx_map_changed(uint8_t changed) { (void)changed; }
+void gg_platform_msx_map_page(uint8_t page8) { (void) page8; }
+static uint32_t msx_scc_writes;
+void gg_platform_msx_psg(uint8_t reg, uint8_t val) { (void) reg; (void) val; msx_psg_writes++; }
+void gg_platform_msx_psg_frame(void) { }
+void gg_platform_msx_scc_sync(void) { msx_scc_writes++; }
+#endif
 
 #ifndef GGSWAN_SG1000
 #error "build with -DGGSWAN_SG1000"
@@ -266,8 +285,16 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s rom.sg frames out_prefix [keyscript] [shot_every]\n", argv[0]);
         return 1;
     }
-    FILE *f = fopen(argv[1], "rb");
+    FILE *f = NULL;
+#ifdef GGSWAN_MSX
+    if (strcmp(argv[1], "none") != 0) {
+        f = fopen(argv[1], "rb");
+        if (!f) { perror(argv[1]); return 1; }
+    }
+#else
+    f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 1; }
+#endif
 #ifdef GGSWAN_SF7000
     if (fread(disk, 1, SF_DISK_SIZE, f) != SF_DISK_SIZE || fgetc(f) != EOF) {
         fprintf(stderr, "%s: an SF-7000 disk image has %lu bytes (40 tracks of 16 sectors of 256)\n", argv[1], (unsigned long) SF_DISK_SIZE);
@@ -324,6 +351,38 @@ int main(int argc, char **argv) {
     }
     fclose(f);
     uint32_t alloc = (rom_size + 0x3FFF) & ~0x3FFFu;
+#elif defined(GGSWAN_MSX)
+    memset(msx_bios_buf, 0xFF, sizeof(msx_bios_buf));
+    const char *bios_path = getenv("MSX_BIOS");
+    if (!bios_path || !*bios_path) {
+        memcpy(msx_bios_buf, msx_bios_main0, 0x4000);
+        memcpy(msx_bios_buf + 0x4000, msx_bios_main1, 0x4000);
+    } else {
+        FILE *bf = fopen(bios_path, "rb");
+        if (!bf) { perror(bios_path); if (f) fclose(f); return 1; }
+        if (fread(msx_bios_buf, 1, 0x8000, bf) != 0x8000) {
+            fprintf(stderr, "%s: an MSX1 BIOS ROM has 32768 bytes\n", bios_path);
+            fclose(bf);
+            if (f) fclose(f);
+            return 1;
+        }
+        fclose(bf);
+    }
+    memset(msx_cart_buf, 0xFF, sizeof(msx_cart_buf));
+    if (f) {
+        rom_size = (uint32_t) fread(msx_cart_buf, 1, sizeof(msx_cart_buf), f);
+        if (!rom_size || fgetc(f) != EOF) {
+            fprintf(stderr, "%s: an MSX1 ROM has 1 to 524288 bytes\n", argv[1]);
+            fclose(f);
+            return 1;
+        }
+        fclose(f);
+    } else {
+        rom_size = 0;
+    }
+    msx_bios_ptr = msx_bios_buf;
+    msx_ram_lo = msx_ram64_lo;
+    uint32_t alloc = rom_size ? ((rom_size + 0x1FFF) & ~0x1FFFu) : 0;
 #else
     rom_size = fread(rom, 1, 0xC000, f);
     if (!SF_BUILD && (!rom_size || fgetc(f) != EOF)) {
@@ -338,7 +397,17 @@ int main(int argc, char **argv) {
 #endif
 
     gg_every_line = 1;   // the reference renderer draws line by line
+#ifdef GGSWAN_MSX
+    gg_init((uint16_t) (alloc / 0x2000));
+    {
+        static const char *const mnames[] = { "none", "plain", "Konami", "Konami SCC", "ASCII8", "ASCII16" };
+        printf("MSX1: rom %u bytes (%u x 8K), mapper %s (base 0x%04X)\n",
+            rom_size, (unsigned) (alloc / 0x2000),
+            msx.mapper < 6 ? mnames[msx.mapper] : "?", (unsigned) (msx.plain_base << 13));
+    }
+#else
     gg_init(alloc / 0x4000);
+#endif
     int frames = atoi(argv[2]);
     const char *keys = argc > 4 ? argv[4] : "";
     int every = argc > 5 ? atoi(argv[5]) : 60;
@@ -429,6 +498,9 @@ int main(int argc, char **argv) {
         printf(" %02X", gg.vdp.reg[r]);
 #ifdef GGSWAN_COLECO
     printf("\nram 6000:");
+#elif defined(GGSWAN_MSX)
+    printf("\nMSX1: ppi_a=%02X p3_ram=%u ay_writes=%u\nram E000:",
+        msx.ppi_a, msx.p3_ram, msx_psg_writes);
 #else
     printf("\nram C000:");
 #endif

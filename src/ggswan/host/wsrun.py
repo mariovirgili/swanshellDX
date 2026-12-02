@@ -338,6 +338,9 @@ def sd(name):
             else:
                 cur[0] = bytes(state_file[0]); rom_pos[0] = 0
             uc.reg_write(UC_X86_REG_AX, 0); retf(); return
+        if b'MSX.ROM' in path.upper():
+            # (msxswan's own BIOS: none, the built-in C-BIOS)
+            uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
         if b'COLECO.ROM' in path.upper():
             if not cv_bios:
                 uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE

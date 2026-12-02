@@ -101,6 +101,19 @@ wssim_sf: wssim.c wssim_drcst.c sf_host.h sg_ref.h ../ws/main.c ../ws/sg_video.i
 libdrcsys_sf.so: drcsys.c sf_host.h sg_ref.h ../ws/main.c ../ws/sg_video.inc ../ws/drc_rt.c ../drc/drc.c ../core/gg.c ../core/sg_vdp.c ../core/sf7000.c ../core/z80.c
 	$(CC) $(CFLAGS) -shared -fPIC -DGGSWAN_SG1000 -DGGSWAN_SF7000 -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $(filter %.c,$^)
 
+# msxswan (MSX1 with C-BIOS, -DGGSWAN_MSX on top of -DGGSWAN_SG1000):
+# ./msxtest game.mx1 300 out (or "none" to boot the built-in C-BIOS logo)
+msx: msxtest wssim_msx libdrcsys_msx.so
+
+msxtest: sg_main.c sg_ref.h ../core/msx.h ../core/msx_bios.h ../core/gg.c ../core/sg_vdp.c ../core/msx.c ../core/z80.c
+	$(CC) $(CFLAGS) -DGGSWAN_SG1000 -DGGSWAN_MSX $(MSX_OPT_FLAGS) -o $@ $(filter %.c,$^)
+
+wssim_msx: wssim.c wssim_drcst.c sg_ref.h ../ws/msx_cache.h ../core/msx.h ../core/msx_bios.h ../ws/main.c ../ws/sg_video.inc ../core/gg.c ../core/sg_vdp.c ../core/msx.c ../core/z80.c
+	$(CC) $(CFLAGS) -DGGSWAN_SG1000 -DGGSWAN_MSX $(MSX_OPT_FLAGS) -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $(filter %.c,$^)
+
+libdrcsys_msx.so: drcsys.c sg_ref.h msx_validate.h ../ws/msx_ram_slice.inc ../ws/msx_loop_slice.inc ../drc/msx_io_fast.h ../drc/msx_link_fast.h ../ws/msx_cache.h ../ws/msx_bulk.h ../ws/msx_fill_slice.inc ../ws/msx_copy_slice.inc ../core/msx.h ../core/msx_bios.h ../ws/main.c ../ws/sg_video.inc ../ws/drc_rt.c ../drc/drc.c ../core/gg.c ../core/sg_vdp.c ../core/msx.c ../core/z80.c ../ws/msx_hle.inc
+	$(CC) $(CFLAGS) -shared -fPIC -DGGSWAN_SG1000 -DGGSWAN_MSX $(MSX_OPT_FLAGS) -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $(filter %.c,$^)
+
 sf_unit: sf_unit.c ../core/gg.c ../core/sg_vdp.c ../core/sf7000.c ../core/sf7000.h ../core/sf_ipl.h ../core/z80.c
 	$(CC) $(CFLAGS) -DGGSWAN_SG1000 -DGGSWAN_SF7000 -o $@ sf_unit.c ../core/gg.c ../core/sg_vdp.c ../core/sf7000.c ../core/z80.c
 
@@ -115,9 +128,9 @@ sgcheck: sgtest
 
 clean:
 	rm -f ggtest wssim libztest.so libdrctest.so libdrcgame.so libdrcsys.so *.ppm
-	rm -f ggtest_sms wssim_sms libdrcsys_sms.so sgtest wssim_sg libdrcsys_sg.so sgtest_*.sg cvtest libdrcsys_cv.so sftest sf_unit sfcheck_last.ppm
+	rm -f ggtest_sms wssim_sms libdrcsys_sms.so sgtest wssim_sg libdrcsys_sg.so sgtest_*.sg cvtest libdrcsys_cv.so sftest wssim_sf libdrcsys_sf.so sf_unit sfcheck_last.ppm msxtest wssim_msx libdrcsys_msx.so msxtest_*.mx1
 
-.PHONY: all sms sg cv sgcheck sfcheck ztest drctest drcgame drcsys clean
+.PHONY: all sms sg cv msx sgcheck sfcheck ztest drctest drcgame drcsys clean
 
 libdrcsys.so: drcsys.c ../ws/main.c ../ws/drc_rt.c ../drc/drc.c ../core/gg.c ../core/z80.c
 	$(CC) $(CFLAGS) -shared -fPIC -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $^

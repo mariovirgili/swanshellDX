@@ -54,6 +54,7 @@ DEFINE_STRING(s_file_ext_gb, ".gb");
 DEFINE_STRING(s_file_ext_sf, ".sf");
 DEFINE_STRING(s_file_ext_sg, ".sg");
 DEFINE_STRING(s_file_ext_col, ".col");
+DEFINE_STRING(s_file_ext_mx1, ".mx1");
 DEFINE_STRING(s_file_ext_sms, ".sms");
 DEFINE_STRING(s_file_ext_txt, ".txt");
 DEFINE_STRING(s_file_ext_vgm, ".vgm");
@@ -114,6 +115,7 @@ DEFINE_STRING(s_path_plugin_sg, "/NILESWAN/PLUG_SG.BIN");
 DEFINE_STRING(s_path_plugin_gb, "/NILESWAN/PLUG_GB.BIN");
 DEFINE_STRING(s_path_plugin_sf, "/NILESWAN/PLUG_SF.BIN");
 DEFINE_STRING(s_path_plugin_cv, "/NILESWAN/PLUG_CV.BIN");
+DEFINE_STRING(s_path_plugin_msx, "/NILESWAN/PLUG_MSX.BIN");
 
 DEFINE_STRING(s_error_unknown, "Error %d");
 

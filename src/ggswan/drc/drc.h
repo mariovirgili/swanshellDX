@@ -93,6 +93,17 @@ typedef struct {
     // that the VDP control routine can record them)
     uint8_t rec_n;
     uint8_t map_val[2];   // smsswan Codemasters: last bank written to slot 1 / 2
+#ifdef GGSWAN_MSX
+    uint8_t msx_keys[8];     // bank key per 8 KiB page (0 BIOS, 1..64 cart, FD empty, FF RAM)
+    uint8_t msx_ppi_a;       // mirror of msx.ppi_a (inline IN A,(A8h))
+    uint8_t msx_ppi_c;       // mirror of msx.ppi_c (inline OUT (AAh), IN A,(A9h/AAh))
+    uint8_t msx_psg_idx;     // mirror of msx.psg_idx (inline OUT (A0h), OUT (A1h))
+    uint8_t msx_key_row[11]; // mirror of msx.key_row[0..10] (inline IN A,(A9h))
+    uint8_t msx_psg_reg[14]; // mirror of msx.psg_reg[0..13] (skip unchanged OUT (A1h), inline IN (A2h))
+    uint8_t msx_joy_in;      // precomputed Joystick 1 byte (R14 when R15 bit 6 == 0)
+    uint8_t msx_psg_r15;     // mirror of msx.psg_reg[15] (joy select & R15 readback)
+    uint8_t rec_pad[8];      // 8+1+1+1+11+14+1+1+8 = 46 bytes (exact struct offsets preserved)
+#else
     uint8_t rec_pad[46];  // (the lists were here, 24 entries each: now at
                           // the end; the offsets after them, which the PC
                           // tools know, stay where they were)
@@ -100,6 +111,7 @@ typedef struct {
                           // a VDP control write or a step, taken off when an
                           // NMI ends the block there; not the helper's
                           // resume, which the HELPER routine overwrites)
+#endif
     uint16_t nt_flags[8]; // name table routine: WS bits for the Game Gear
                           // entry bits 9-11 (h flip, v flip, palette)
     uint8_t vram_class[65]; // main.c: for each 256-byte VRAM page, bit 0:
@@ -164,6 +176,9 @@ enum {
     DRC_H_CV_HLE,      // a ColecoVision BIOS entry done natively (arg: its
                        // Z80 address; the helper sets z80.pc, drc_rt.c)
 #endif
+#ifdef GGSWAN_MSX
+    DRC_H_MSX_HLE,     // a C-BIOS entry done natively (arg: Z80 entry address)
+#endif
 };
 
 #ifdef GGSWAN_COLECO
@@ -173,6 +188,15 @@ static inline uint8_t cv_hle_entry(uint16_t pc) {
     // WR_SPR_NM_TBL, TEST_SIGNAL, TIME_MGR, READ_REGISTER, RAND_GEN
     return pc == 0x1FC4 || pc == 0x1FD0 || pc == 0x1FD3 || pc == 0x1FDC || pc == 0x1FFD;
 }
+#endif
+#ifdef GGSWAN_MSX
+/// msxswan: C-BIOS entries (public jump table) done natively in ws/msx_hle.inc
+/// when Page 0 maps Slot 0 C-BIOS.
+static inline uint8_t msx_hle_entry(uint16_t pc) {
+    return pc == 0x004A || pc == 0x004D || pc == 0x0056 || pc == 0x0059
+        || pc == 0x005C || pc == 0x00D5 || pc == 0x00D8 || pc == 0x0141;
+}
+#define MSX_TMP_ADDR 0xDA00   // 256-byte free IRAM staging buffer for low-RAM OUTI burst
 #endif
 
 typedef struct {
@@ -241,6 +265,13 @@ typedef struct {
                            // register, the caller uses the helper)
     uint16_t sg_out_run_off;  // bulk VRAM copy (BX src, DI k 1..255; CF=1 fallback)
     uint16_t sg_fill_run_off; // bulk VRAM fill (AL byte, DI k 1..255; CF=1 fallback)
+#ifdef GGSWAN_MSX
+    // msxswan: VRAM read segment (ROM0 = 2000h on WS, 1000h on PC) and
+    // PSRAM banks for the RAM window switch on write (msx_vbank FFFFh: direct)
+    uint16_t msx_vseg, msx_vbank, msx_rbank;
+    uint16_t msx_tmp_addr; // 256-byte IRAM staging buffer (MSX_TMP_ADDR) for low-RAM OUTI burst
+    uint8_t msx_hle;       // C-BIOS HLE active for current translation (Page 0 = Slot 0 BIOS)
+#endif
 #endif
 #ifdef GGSWAN_SF7000
     // sfswan (the SF-7000: see FLAT in drc.c): all of the Z80's memory

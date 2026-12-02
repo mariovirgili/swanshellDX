@@ -73,6 +73,17 @@ extern uint8_t drc_cv_bios_own;
 extern uint8_t drc_cv_hle;
 void drc_rt_set_cv_hle(uint8_t on);
 #endif
+#ifdef GGSWAN_MSX
+/// msxswan: C-BIOS entries done natively (on by default; the plugin's menu),
+/// with the built-in C-BIOS only (drc_msx_bios_own: /NILESWAN/MSX.ROM loaded)
+extern uint8_t drc_msx_bios_own;
+extern uint8_t drc_msx_hle;
+/// msxswan: Konami SCC cartridges on the interpreter only (1; 0: translated,
+/// reads of the SCC registers at 9800h-98FFh from translated code then
+/// see the ROM bank instead)
+extern uint8_t drc_msx_scc_interp;
+void drc_rt_set_msx_hle(uint8_t on);
+#endif
 /// Profiler: what the plugin is doing now (sampled by an interrupt)
 enum {
     PROF_OTHER = 0,   // main loop, frame timing
@@ -111,6 +122,18 @@ int32_t drc_cycles_left(void);
 uint8_t drc_fast_reentry(void);
 /// z80_run() equivalent using the recompiler
 int32_t drc_z80_run(int32_t cycles);
+#ifdef GGSWAN_MSX
+// msxswan: PSRAM banks (64 KiB each) from GG_PSRAM_FIRST_BANK (0):
+//   0: C-BIOS Main (32K) + Logo (16K) + TMS9918A VRAM (16K), read via ROM0
+//   1: sg_video.inc tile slot tables (SG_TABLE_BANK)
+//   2: MSX1 Main RAM 0000h-DFFFh (56K) + 8K FFh open bus (E000h-FFFFh), RAM window
+//   3: Cartridge ROM (<= 64K direct, or 8x8K active window cache for MegaROMs), ROM1
+//   4+: MegaROM backing store (> 64K, up to 512 KiB)
+#define MSX_BIOS_BANK      0
+#define MSX_RAM_BANK       2
+#define MSX_CART_BANK      3
+#define MSX_ROM_FIRST_BANK 4
+#endif
 #ifndef GGSWAN_SF7000
 /// .dyn (main.c): translate the block at pc of bank now (1: it is there)
 uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank);

@@ -10,6 +10,8 @@
 # -DGGSWAN_SF7000; output: dist/NILESWAN/PLUG_SF.BIN
 # CV=1: cvswan, the ColecoVision plugin, with -DGGSWAN_SG1000 -DGGSWAN_COLECO;
 # output: dist/NILESWAN/PLUG_CV.BIN
+# MSX=1: msxswan, the MSX1 plugin (with C-BIOS), with -DGGSWAN_SG1000
+# -DGGSWAN_MSX; output: dist/NILESWAN/PLUG_MSX.BIN
 
 WONDERFUL_TOOLCHAIN ?= /opt/wonderful
 TARGET = wswan/medium
@@ -38,6 +40,10 @@ else ifeq ($(CV),1)
 NAME		:= cvswan
 DEFINES		+= -DGGSWAN_SG1000 -DGGSWAN_COLECO
 ROM		:= dist/NILESWAN/PLUG_CV.BIN
+else ifeq ($(MSX),1)
+NAME		:= msxswan
+DEFINES		+= -DGGSWAN_SG1000 -DGGSWAN_MSX $(MSX_OPT_FLAGS)
+ROM		:= dist/NILESWAN/PLUG_MSX.BIN
 else ifeq ($(GB),1)
 # GB=1: gbswan, the Game Boy plugin: its own sources (src/ggswan/gb), none
 # of the others'; output: dist/NILESWAN/PLUG_GB.BIN

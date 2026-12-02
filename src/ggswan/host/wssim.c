@@ -10,6 +10,11 @@
 #include "../core/sf_ipl.h"
 #include "sf_host.h"
 #endif
+#ifdef GGSWAN_MSX
+#include "../core/msx.h"
+#include "../core/msx_bios.h"
+#include "../ws/drc_rt.h"
+#endif
 
 #ifdef GGSWAN_SF7000
 void gg_platform_code_write(uint16_t a) { (void) a; }   // (no recompiler here)
@@ -341,8 +346,16 @@ void sound_init(void);
 
 int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage: wssim rom frames prefix [keys] [every]\n"); return 1; }
-    FILE *f = fopen(argv[1], "rb");
+    FILE *f = NULL;
+#ifdef GGSWAN_MSX
+    if (strcmp(argv[1], "none") != 0) {
+        f = fopen(argv[1], "rb");
+        if (!f) { perror(argv[1]); return 1; }
+    }
+#else
+    f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 1; }
+#endif
 #ifdef GGSWAN_SG1000
     memset(psram, 0xFF, 65536);   // (as the plugin loads it)
 #endif
@@ -361,6 +374,31 @@ int main(int argc, char **argv) {
     sf_ipl_font = SF_IPL_FONT;
     sf.inserted = 1;
     gg_init(1);
+#elif defined(GGSWAN_MSX)
+    memset(psram + MSX_BIOS_BANK * 65536, 0xFF, 0xC000);
+    memcpy(psram + MSX_BIOS_BANK * 65536, msx_bios_main0, 0x4000);
+    memcpy(psram + MSX_BIOS_BANK * 65536 + 0x4000, msx_bios_main1, 0x4000);
+    memset(psram + MSX_BIOS_BANK * 65536 + 0x8000, 0xFF, 0x4000);   // (no logo ROM)
+    memset(psram + MSX_RAM_BANK * 65536, 0, 0xE000);
+    memset(psram + MSX_RAM_BANK * 65536 + 0xE000, 0xFF, 0x2000);
+    memset(psram + MSX_CART_BANK * 65536, 0xFF, 65536);
+    size_t n = 0;
+    if (f) {
+        static uint8_t tmp_cart[512 * 1024];
+        n = fread(tmp_cart, 1, sizeof(tmp_cart), f);
+        fclose(f);
+        uint16_t dst_bank = n <= 65536 ? MSX_CART_BANK : MSX_ROM_FIRST_BANK;
+        memcpy(psram + dst_bank * 65536, tmp_cart, n);
+    }
+    uint16_t banks8 = n ? (uint16_t) ((n + 0x1FFF) >> 13) : 0;
+    video_init();
+    sound_init();
+    outportw(WS_CART_EXTBANK_ROM0_PORT, MSX_BIOS_BANK);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
+    msx_bios_ptr = MK_FP(0x2000, 0x0000);
+    msx_ram_lo = MK_FP(0x1000, 0x0000);
+    gg_every_line = 1;
+    gg_init(banks8);
 #else
     size_t n = fread(psram, 1, sizeof(psram), f);
     fclose(f);

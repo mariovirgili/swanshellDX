@@ -16,6 +16,10 @@
 #include "../core/sf_ipl.h"
 #include "sf_host.h"
 #endif
+#ifdef GGSWAN_MSX
+#include "../core/msx.h"
+#include "../core/msx_bios.h"
+#endif
 
 uint8_t iram[65536];
 uint8_t ports[256];
@@ -109,6 +113,8 @@ void host_translated(uint16_t pc, uint16_t len, uint16_t n) {
         if (drc_stat_flushes != last_flush_seen) { last_flush_seen = drc_stat_flushes; cur++; }
 #ifdef GGSWAN_COLECO
         uint8_t bk = 0;
+#elif defined(GGSWAN_MSX)
+        uint8_t bk = drc_st.msx_keys[pc >> 13] & 63;
 #else
         uint8_t bk = gg.mapper[1 + (pc >> 14)] & 63;
 #endif
@@ -126,6 +132,8 @@ void host_translated(uint16_t pc, uint16_t len, uint16_t n) {
     // (the block list for wsprof.py, which profiles the WS build's translator)
 #ifdef GGSWAN_COLECO
     uint8_t bk = 0;
+#elif defined(GGSWAN_MSX)
+    uint8_t bk = drc_st.msx_keys[pc >> 13] & 63;
 #else
     uint8_t bk = gg.mapper[1 + (pc >> 14)] & 63;
 #endif
@@ -316,8 +324,16 @@ int sys_dyn_save(const char *path, int kind) {
 
 int sys_init(const char *path, int use_drc, int every_line) {
     gg_every_line = every_line;
-    FILE *f = fopen(path, "rb");
+    FILE *f = NULL;
+#ifdef GGSWAN_MSX
+    if (strcmp(path, "none") != 0) {
+        f = fopen(path, "rb");
+        if (!f) return 0;
+    }
+#else
+    f = fopen(path, "rb");
     if (!f) return 0;
+#endif
 #ifdef GGSWAN_SF7000
     // sfswan: a disk, in the PSRAM banks main.c keeps for it
     size_t n = fread(psram + SF_DISK_BANK * 65536, 1, SF_DISK_SIZE + 1, f);
@@ -349,6 +365,22 @@ int sys_init(const char *path, int use_drc, int every_line) {
     fclose(f);
     if (!n) return 0;
     uint16_t banks = (n + 0x3FFF) >> 14;
+#elif defined(GGSWAN_MSX)
+    memset(psram + MSX_BIOS_BANK * 65536, 0xFF, 0xC000);
+    memcpy(psram + MSX_BIOS_BANK * 65536, msx_bios_main0, 0x4000);
+    memcpy(psram + MSX_BIOS_BANK * 65536 + 0x4000, msx_bios_main1, 0x4000);
+    memset(psram + MSX_RAM_BANK * 65536, 0, 0xE000);
+    memset(psram + MSX_RAM_BANK * 65536 + 0xE000, 0xFF, 0x2000);
+    memset(psram + MSX_CART_BANK * 65536, 0xFF, 65536);
+    size_t n = 0;
+    if (f) {
+        static uint8_t tmp_cart[512 * 1024];
+        n = fread(tmp_cart, 1, sizeof(tmp_cart), f);
+        fclose(f);
+        uint16_t dst_bank = n <= 65536 ? MSX_CART_BANK : MSX_ROM_FIRST_BANK;
+        memcpy(psram + dst_bank * 65536, tmp_cart, n);
+    }
+    uint16_t banks = n ? (uint16_t) ((n + 0x1FFF) >> 13) : 0;
 #else
 #ifdef GGSWAN_SG1000
     memset(psram, 0xFF, 65536);   // (as the plugin loads it)
@@ -377,11 +409,21 @@ int sys_init(const char *path, int use_drc, int every_line) {
     sf.inserted = 1;
     gg_init(1);
 #else
+#ifdef GGSWAN_MSX
+    if (getenv("MSX_SCC_INTERP")) drc_msx_scc_interp = 1;
+    outportw(WS_CART_EXTBANK_ROM0_PORT, MSX_BIOS_BANK);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
+    msx_bios_ptr = MK_FP(0x2000, 0x0000);
+    msx_ram_lo = MK_FP(0x1000, 0x0000);
+#endif
     gg_init(banks);
     drc_rt_rom_banks(banks);
 #endif
-    return banks;
+    return banks ? banks : 1;
 }
+#ifdef GGSWAN_MSX
+#include "msx_validate.h"
+#endif
 static uint8_t fb_end[GG_VIEW_H][GG_VIEW_W][3];
 void sys_frame(int keys) {
 #ifdef GGSWAN_SF7000
@@ -436,6 +478,16 @@ int sys_ram_size(void) { return 0x10000; }
 #elif defined(GGSWAN_COLECO)
 uint8_t *sys_ram(void) { return gg_ram; }
 int sys_ram_size(void) { return 0x0400; }
+#elif defined(GGSWAN_MSX)
+// (msxswan: the 64 KiB of slot 3, put together: 0000h-DFFFh from its PSRAM
+// bank, E000h-FFFFh the internal RAM)
+uint8_t *sys_ram(void) {
+    static uint8_t all[0x10000];
+    memcpy(all, psram + MSX_RAM_BANK * 65536, 0xE000);
+    memcpy(all + 0xE000, gg_ram, 0x2000);
+    return all;
+}
+int sys_ram_size(void) { return 0x10000; }
 #else
 uint8_t *sys_ram(void) { return gg_ram; }
 int sys_ram_size(void) { return 0x2000; }

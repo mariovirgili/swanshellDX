@@ -114,6 +114,32 @@ static void env_cache(const drc_env_t *e) {
 #define ENV_PSG_HI     c_psg_hi
 #define ENV_VDP_PMASK  c_vdp_pmask
 #define ENV_VDP_PVAL   c_vdp_pval
+#elif defined(GGSWAN_MSX)
+/*
+ * msxswan (MSX1 + C-BIOS): top 8 KiB of Slot 3 RAM (E000h-FFFFh) live in
+ * internal IRAM (8000h-9FFFh); 0000h-DFFFh of Slot 3 live in MSX_RAM_BANK.
+ * TMS9918A VDP is on ports 98h/99h; AY-3-8910 PSG uses the C helper.
+ */
+static inline void env_cache(const drc_env_t *e) { env = e; }
+#define ENV_RAM_BASE   0xE000u
+#define ENV_RAM_WIN    0x2000u
+#define ENV_RAM_RWIN   0x2000u
+#define ENV_RAM_MASK   0x1FFFu
+#define ENV_RAM_IRAM   ((uint16_t) (env->ram_delta + 0xE000))
+#define ENV_RAM_END    0x0000u
+#define RAM_LINEAR     1
+#define ENV_SEGTAB     SA(segtab)
+#define ENV_SEGTAB_1K  0
+#define ENV_PSG_LO     0x00u
+#define ENV_PSG_HI     0x00u
+#define ENV_VDP_PMASK  0xFEu
+#define ENV_VDP_PVAL   0x98u
+#define c_rom_wr_ignore 0
+#define c_cv_megacart 0
+#ifdef MSX_DRC_IO_FAST
+#include "msx_io_fast.h"
+#endif
+#include "msx_link_fast.h"
 #else
 /*
  * GG, SMS, SG-1000, SF-7000: the memory map is fixed, so the parameters are
@@ -314,12 +340,22 @@ static uint16_t block_start_off;
 static uint16_t block_pc;
 
 // (the stack where the translated code can reach it: see sp_loaded_exit)
+#ifdef GGSWAN_MSX
+#define SP_IN_RAM(v) ((uint16_t) ((v) - 0xE002u) <= 0x1FFCu)
+#else
 #define SP_IN_RAM(v) (FLAT || (uint16_t) ((v) - (uint16_t) (ENV_RAM_BASE + 2u)) <= (uint16_t) (ENV_RAM_WIN - 2u))
+#endif
 static uint8_t force_nolink;   // the next exit must return to the runtime
 // (a helper that changes the mapping makes the runtime end the block
 // without following links: see drc_rt.c)
 
 static int linkable(uint16_t target) {
+#ifdef GGSWAN_MSX
+    if (force_nolink) return 0;
+    if (env->ram_blocks && target >= 0xE000 && target < 0xFFC0) return 1;
+    if (target >= 0xC000) return 0;
+    return (target >> 13) == (block_pc >> 13);
+#endif
 #ifdef GGSWAN_COLECO
     if (force_nolink) return 0;
     if (c_cv_megacart && target >= 0xC000 && block_pc < 0xC000)
@@ -335,6 +371,9 @@ static int linkable(uint16_t target) {
 
 // to another ROM slot: linked behind a check of the slot's bank
 static int guarded(uint16_t target) {
+#ifdef GGSWAN_MSX
+    return !force_nolink && target < 0xC000 && (target >> 13) != (block_pc >> 13) && env->ldi_off;
+#endif
 #ifdef GGSWAN_COLECO
     return c_cv_megacart && !force_nolink && target >= 0xC000 && block_pc < 0xC000 && env->ldi_off;
 #endif
@@ -377,6 +416,10 @@ static void exit_const(uint16_t target, uint16_t extra) {
         // JLE because they replace the flags of the SUB
         uint8_t slot = target >> 14;
         uint8_t *x1 = jcc8(0x7E), *x2 = 0;               // jle X
+#ifdef GGSWAN_MSX
+        (void) slot;
+        B(0x80); B(0x3E); W(SA(msx_keys) + (target >> 13)); B(0xFF); // cmp byte [msx_keys + p8], bank (L-3)
+#else
         if (slot == 2) {
             B(0x80); B(0x3E); W(SA(keys)); B(0);          // cmp byte [keys], 0
             x2 = jcc8(0x75);                              // jne X
@@ -385,6 +428,7 @@ static void exit_const(uint16_t target, uint16_t extra) {
         B(0x80); B(0x3E); W(SA(keys)); B(0xFF);           // cmp byte [keys], bank (L-3)
 #else
         B(0x80); B(0x3E); W(SA(keys) + 1 + slot); B(0xFF);   // cmp byte [key], bank (L-3)
+#endif
 #endif
         uint8_t *x3 = jcc8(0x75);                         // jne X
         uint16_t l = here();
@@ -426,7 +470,11 @@ static void exit_reg(uint8_t reg16, uint16_t extra) {
          * (or EB skip on !ok). Misses past W3 jump to STUB_DYN_FAST with
          * SI = target PC and [cycles] > 0 already checked.
          */
-#ifdef GGSWAN_COLECO
+#ifdef GGSWAN_MSX
+        // MSX1: any RET / JP (HL) may return to any 8 KiB page whose slot/bank
+        // can change: the 7-byte bank-check slot (ic_link patches msx_keys)
+        uint8_t lform = 1;
+#elif defined(GGSWAN_COLECO)
         uint8_t lform = c_cv_megacart && block_pc < 0xC000;
 #else
         uint8_t lform = !FLAT && (block_pc >> 14) == 0;
@@ -604,6 +652,33 @@ static void cold_emit_all(void) {
         if (c->jpos2) *c->jpos2 = (uint8_t) (o - c->jpos2 - 1);
         switch (c->kind) {
         case COLD_WRITE:
+#if defined(GGSWAN_MSX) && defined(MSX_LOW_RAM_NATIVE)
+            /* Experimental Low-RAM fast path; no change to the IRAM hot path.
+             * Address in BX or SI; DI scratch; slot key checked at execution. */
+            if (!env->no_fast) {
+                B(0x89); B(0xC7 | (c->a << 3)); // mov di, addr
+                B(0xC1); B(0xEF); B(13);       // shr di, 13
+                B(0x83); B(0xFF); B(7);        // never alias top IRAM through PSRAM
+                uint8_t *top = jcc8(0x74);
+                B(0x80); B(0xBD); W(SA(msx_keys)); B(0xFF); // cmp byte [di+keys], FFh
+                uint8_t *slow = jcc8(0x75);
+                B(0x06); B(0x68); W(0x1000); B(0x07); // push es; push 1000h; pop es
+                B(0x26);
+                uint8_t rm = c->a == X_BX ? 7 : 4;
+                if (c->b == 0xFF) { B(0xC6); B(rm); B(c->imm); }
+                else { B(0x88); B(rm | (c->b << 3)); }
+                B(0x07); // restore ES
+                uint8_t *done = jcc8(0xEB);
+                land8(top); land8(slow);
+                if (c->b == 0xFF) { B(0xC6); B(0x06); W(SA(val)); B(c->imm); }
+                else { B(0x88); B(0x06 | (c->b << 3)); W(SA(val)); }
+                B(0x89); B(0x06 | (c->a << 3)); W(SA(arg));
+                helper(DRC_H_WRITE);
+                if (c->d) seg_hl(0);
+                land8(done);
+                break;
+            }
+#endif
             if (c->b == 0xFF) { B(0xC6); B(0x06); W(SA(val)); B(c->imm); }
             else { B(0x88); B(0x06 | (c->b << 3)); W(SA(val)); }
             B(0x89); B(0x06 | (c->a << 3)); W(SA(arg));
@@ -612,6 +687,30 @@ static void cold_emit_all(void) {
             break;
         case COLD_IX_WR:
             if (c->d) { B(0x8D); B(0x74); B((uint8_t) c->d); }
+#if defined(GGSWAN_MSX) && defined(MSX_LOW_RAM_NATIVE)
+            if (!env->no_fast) {
+                B(0x89); B(0xF7); // mov di, si
+                B(0xC1); B(0xEF); B(13);
+                B(0x83); B(0xFF); B(7); // page 7 is IRAM, not PSRAM
+                uint8_t *top = jcc8(0x74);
+                B(0x80); B(0xBD); W(SA(msx_keys)); B(0xFF);
+                uint8_t *slow = jcc8(0x75);
+                B(0x06); B(0x68); W(0x1000); B(0x07);
+                B(0x26);
+                if (c->a == 0xFF) { B(0xC6); B(0x04); B(c->imm); }
+                else { B(0x88); B(0x04 | (c->a << 3)); }
+                B(0x07);
+                uint8_t *done = jcc8(0xEB);
+                land8(top); land8(slow);
+                if (c->a == 0xFF) { B(0xC6); B(0x06); W(SA(val)); B(c->imm); }
+                else { B(0x88); B(0x06 | (c->a << 3)); W(SA(val)); }
+                B(0x89); B(0x36); W(SA(arg));
+                helper(DRC_H_WRITE);
+                if (c->b) seg_hl(0);
+                land8(done);
+                break;
+            }
+#endif
             if (c->a == 0xFF) { B(0xC6); B(0x06); W(SA(val)); B(c->imm); }
             else { B(0x88); B(0x06 | (c->a << 3)); W(SA(val)); }
             B(0x89); B(0x36); W(SA(arg));
@@ -781,11 +880,11 @@ static uint8_t *mem_check(uint8_t reg, uint8_t **j2) {
     uint16_t lo = ENV_RAM_BASE, hi = ENV_RAM_END;
     if (reg == X_SI) {
         B(0x81); B(0xFE); W(lo); j1 = jcc8(0x72);       // cmp si, ram_base; jb slow
-        B(0x81); B(0xFE); W(hi); *j2 = jcc8(0x73);      // cmp si, ram_end; jae slow
+        if (hi) { B(0x81); B(0xFE); W(hi); *j2 = jcc8(0x73); } else *j2 = 0;
     } else {
         uint8_t m = reg == X_BX ? 0xFF : 0xFE;          // bh / dh
         B(0x80); B(m); B((uint8_t) (lo >> 8)); j1 = jcc8(0x72);
-        B(0x80); B(m); B((uint8_t) (hi >> 8)); *j2 = jcc8(0x73);
+        if (hi) { B(0x80); B(m); B((uint8_t) (hi >> 8)); *j2 = jcc8(0x73); } else *j2 = 0;
     }
     return j1;
 }
@@ -973,7 +1072,8 @@ static void write_byte(uint8_t addr_reg, uint8_t src, uint8_t imm, uint8_t live)
         else { B(0x88); B(0x84 | (src << 3)); W(d); }
     } else if (RAM_LINEAR) {
         B(0x81); B(0xFE); W(ENV_RAM_BASE); j1 = jcc8(0x72);
-        B(0x81); B(0xFE); W(ENV_RAM_END); j2 = jcc8(0x73);
+        j2 = 0;
+        if (ENV_RAM_END) { B(0x81); B(0xFE); W(ENV_RAM_END); j2 = jcc8(0x73); }   // (msxswan: none, E000h-FFFFh)
         if (src == 0xFF) { B(0xC6); B(0x80 | rm); W(env->ram_delta); B(imm); }
         else { B(0x88); B(0x80 | (src << 3) | rm); W(env->ram_delta); }
     } else {
@@ -1016,6 +1116,24 @@ static int map_write_safe(uint16_t addr) {
 }
 
 static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
+#if defined(GGSWAN_MSX) && defined(MSX_LOW_RAM_NATIVE)
+    if (!env->no_fast && addr < 0xE000u) {
+        clobber(live);
+        B(0x80); B(0x3E); W(SA(msx_keys) + (addr >> 13)); B(0xFF);
+        uint8_t *slow = jcc8(0x75);
+        B(0x06); B(0x68); W(0x1000); B(0x07);
+        B(0x26); B(0x88); B(0x06 | (src << 3)); W(addr);
+        B(0x07);
+        uint8_t *done = jcc8(0xEB);
+        land8(slow);
+        B(0x88); B(0x06 | (src << 3)); W(SA(val));
+        B(0xC7); B(0x06); W(SA(arg)); W(addr);
+        helper(DRC_H_WRITE);
+        if (hl_es) seg_hl(0);
+        land8(done);
+        return;
+    }
+#endif
     if (FLAT) {
         clobber(live);
         B(0x80); B(0x3E); W(FENV(cmap) + (addr >> 4)); B(0);   // cmp byte [cmap + its 16 bytes], 0
@@ -2513,7 +2631,8 @@ uint16_t drc_emit_ldi_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
     uint16_t src_mask = ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu;
     uint8_t *loop = o;
     B(0x80); B(0xFE); B((uint8_t) (ENV_RAM_BASE >> 8)); uint8_t *s0 = jcc8(0x72);
-    B(0x80); B(0xFE); B((uint8_t) (ENV_RAM_END >> 8)); uint8_t *s1 = jcc8(0x73);
+    uint8_t *s1 = 0;
+    if (ENV_RAM_END) { B(0x80); B(0xFE); B((uint8_t) (ENV_RAM_END >> 8)); s1 = jcc8(0x73); }
     B(0x26); B(0x8A); B(0x27);                       // mov ah, es:[bx]
     B(0x89); B(0xD6);                                // mov si, dx
     if (!RAM_LINEAR) {
@@ -2734,14 +2853,21 @@ uint16_t drc_emit_ldi_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
 #else
         B(0x80); B(0xFE); B((uint8_t) (ENV_RAM_BASE >> 8));
         uint8_t *n1 = jcc8(0x72);                    // jb loop (not work RAM)
-        B(0x80); B(0xFE); B((uint8_t) (ENV_RAM_END >> 8));
-        uint8_t *n0 = jcc8(0x73);                    // jae loop (mirror, mapper:
-                                                     // DE + k could also wrap)
+        uint8_t *n0 = 0;
+        if (ENV_RAM_END) {
+            B(0x80); B(0xFE); B((uint8_t) (ENV_RAM_END >> 8));
+            n0 = jcc8(0x73);                         // jae loop (mirror, mapper:
+        }                                            // DE + k could also wrap)
         B(0x89); B(0xD6);                            // mov si, dx
         if (!RAM_LINEAR) { B(0x81); B(0xE6); W(ENV_RAM_MASK); }
         B(0x01); B(0xFE);                            // add si, di
-        B(0x81); B(0xFE); W(RAM_LINEAR ? ENV_RAM_END : (uint16_t) (ENV_RAM_MASK + 1u));
-        uint8_t *n2 = jcc8(0x77);                    // ja loop (leaves it)
+        uint8_t *n2;
+        if (RAM_LINEAR && !ENV_RAM_END) {
+            n2 = jcc8(0x72);                         // jc loop (msxswan: past FFFFh)
+        } else {
+            B(0x81); B(0xFE); W(RAM_LINEAR ? ENV_RAM_END : (uint16_t) (ENV_RAM_MASK + 1u));
+            n2 = jcc8(0x77);                         // ja loop (leaves it)
+        }
         B(0x89); B(0xDE);                            // mov si, bx
         B(0x81); B(0xE6); W(src_mask);               // and si, 1FFFh / 03FFh
         B(0x01); B(0xFE);                            // add si, di
@@ -3017,7 +3143,11 @@ uint16_t drc_emit_vwait_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off)
 // (sfswan: the VRAM is read through another segment, env->sf_vseg, a ROM
 // window on its bank; ES is the memory's again afterwards)
 static void sg_vram_es(void) {
+#ifdef GGSWAN_MSX
+    B(0xBF); W(env->msx_vseg ? env->msx_vseg : SG_VRAM_SEG);
+#else
     B(0xBF); W(FLAT ? FENV(sf_vseg) : SG_VRAM_SEG);   // mov di, the VRAM's segment
+#endif
     B(0x8E); B(0xC7);                                // mov es, di
 }
 static void sg_vram_done(void) {
@@ -3026,6 +3156,7 @@ static void sg_vram_done(void) {
     B(0xBF); W(SG_VRAM_SEG);                         // mov di, the memory's segment
     B(0x8E); B(0xC7);                                // mov es, di (the flags kept)
 }
+#ifndef GGSWAN_MSX
 // sfswan: the RAM window on a PSRAM bank (AX kept)
 static void sf_ram_bank(uint16_t bank) {
     B(0x50);                                         // push ax
@@ -3033,6 +3164,7 @@ static void sf_ram_bank(uint16_t bank) {
     B(0xE7); B(0xD0);                                // out D0h, ax
     B(0x58);                                         // pop ax
 }
+#endif
 static void sg_addr_next(void) {
     B(0x46);                                         // inc si
     B(0x81); B(0xE6); W(0x3FFF);                     // and si, 3FFFh
@@ -3048,6 +3180,20 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
     B(0x26); B(0x38); B(0x84); W(SG_VRAM_OFF);       // cmp es:[si + vram], al
     sg_vram_done();
     uint8_t *same = jcc8(0x74);                      // je same
+#ifdef GGSWAN_MSX
+    if (env->msx_vbank != 0xFFFF) {
+        B(0xBF); W(SG_VRAM_SEG); B(0x8E); B(0xC7);   // mov di, 1000h; mov es, di (DI dead after)
+        B(0x97);                                     // xchg ax, di (preserve AL/AH without stack)
+        B(0xB8); W(env->msx_vbank); B(0xE7); B(0xD0);// mov ax, msx_vbank; out D0h, ax
+        B(0x97);                                     // xchg ax, di
+        B(0x26); B(0x88); B(0x84); W(SG_VRAM_OFF);   // mov es:[si + vram], al
+        B(0x97);                                     // xchg ax, di
+        B(0xB8); W(env->msx_rbank); B(0xE7); B(0xD0);// mov ax, msx_rbank; out D0h, ax
+        B(0x97);                                     // xchg ax, di
+    } else {
+        B(0x26); B(0x88); B(0x84); W(SG_VRAM_OFF);   // mov es:[si + vram], al
+    }
+#else
     if (FLAT && FENV(sf_vbank) != 0xFFFF) {
         // (sfswan: written through the RAM window, moved to the VRAM's
         // bank for the byte: the same segment as the memory's)
@@ -3062,6 +3208,7 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
     } else {
     B(0x26); B(0x88); B(0x84); W(SG_VRAM_OFF);       // mov es:[si + vram], al
     }
+#endif
     B(0x89); B(0xF7);                                // mov di, si
     B(0xC1); B(0xEF); B(0x04);                       // shr di, 4
     // If this 16-byte strip is already dirty, page[] and any are already 1
@@ -3651,7 +3798,12 @@ static void decode(uint16_t pc, ins_t *I) {
                 I->step = 1;
             return;
         }
-        if ((op & 0xC7) == 0x41 && op != 0x71) return;                      // OUT (C),r
+        if ((op & 0xC7) == 0x41 && op != 0x71) {                            // OUT (C),r
+#ifdef GGSWAN_MSX
+            I->term = T_END_AFTER;   // (may write the PPI's port A8h: the slots)
+#endif
+            return;
+        }
         if ((op == 0xA1 || op == 0xA9) && !FLAT && !env->no_fast) {
             // CPI, CPD: native single-byte compare
             I->fread = FC; I->fwrite = FS | FZ | FH | FP | FN; return;
@@ -3782,8 +3934,13 @@ static void decode(uint16_t pc, ins_t *I) {
         case 2:
             if (y >= 4) { I->nn = rd(pc + 1) | (rd(pc + 2) << 8); I->len = 3;
                           if (y == 4 || y == 6) {
+#ifdef GGSWAN_MSX
+                              // MegaROM mapper writes live in 4000h-BFFFh
+                              if (I->nn >= 0x4000 && I->nn < 0xC000) I->term = T_END_AFTER;
+#else
                               // LD (nn),HL / LD (nn),A: a mapper write ends the block
                               if (!env->codemasters && !c_rom_wr_ignore && I->nn >= 0xFFFC - (y == 4)) I->term = T_END_AFTER;
+#endif
 #ifdef GGSWAN_SMS
                               // (the Codemasters mapper's: 0000h, 4000h, 8000h)
                               if (env->codemasters && !(I->nn & 0x3FFF) && I->nn < 0xC000) I->term = T_END_AFTER;
@@ -3827,6 +3984,9 @@ static void decode(uint16_t pc, ins_t *I) {
             switch (y) {
             case 0: I->nn = rd(pc + 1) | (rd(pc + 2) << 8); I->len = 3; I->term = T_END; return;
             case 2: case 3: I->nn = rd(pc + 1); I->len = 2;           // OUT (n),A / IN A,(n)
+#ifdef GGSWAN_MSX
+                if (y == 2 && I->nn == 0xA8) I->term = T_END_AFTER;   // PPI primary slot select
+#endif
 #ifndef GGSWAN_SG1000
                 // (a read of the VDP status: does the game test the
                 // sprite collision flag after it? gg.c)
@@ -4231,8 +4391,13 @@ static void sp_loaded_exit(uint16_t next, uint8_t bad) {
     }
     if (!bad) {
         materialize();
+#ifdef GGSWAN_MSX
+        B(0x8D); B(0xB6); W((uint16_t) (0u - 0xE002u));
+        B(0x81); B(0xFE); W(0x1FFCu);
+#else
         B(0x8D); B(0xB6); W((uint16_t) (0u - (ENV_RAM_BASE + 2u)));
         B(0x81); B(0xFE); W((uint16_t) (ENV_RAM_WIN - 2u));
+#endif
         uint8_t *out = jcc8(0x77);                        // ja out
         exit_const(next, 0);
         land8(out);
@@ -5061,6 +5226,36 @@ static int emit1(int i) {
             clobber(live);
 #endif
             uint8_t src = r8x[(op >> 3) & 7];
+#if defined(GGSWAN_MSX) && defined(MSX_DRC_IO_FAST)
+            /* MSX_R8_KNOWN_OUT_BEGIN: constant port proven within this block. */
+            if (I->d == 2 && msx_known_out(I->nn, I->pre, op)) {
+                if (I->nn == 0xA0 || I->nn == 0xAA) {
+                    B(0x88); B(0x06 | (src << 3));
+                    W(I->nn == 0xA0 ? SA(msx_psg_idx) : SA(msx_ppi_c));
+                } else {
+                    /* Match the immediate OUT A1 optimization, but for any
+                     * source register. R13 retriggers even when unchanged;
+                     * R14 is read-only in this MSX core. R15 stays on helper. */
+                    B(0x8B); B(0x36); W(SA(msx_psg_idx));
+                    B(0x83); B(0xE6); B(0x0F);
+                    B(0x83); B(0xFE); B(13);
+                    uint8_t *special = jcc8(0x73);
+                    B(0x3A); B(0x84 | (src << 3)); W(SA(msx_psg_reg));
+                    uint8_t *same = jcc8(0x74);
+                    land8(special);
+                    B(0x83); B(0xFE); B(14);
+                    uint8_t *readonly = jcc8(0x74);
+                    B(0x88); B(0x06 | (src << 3)); W(SA(val));
+                    B(0xC7); B(0x06); W(SA(arg)); W(0x00A1);
+                    helper(DRC_H_OUT);
+                    land8(same); land8(readonly);
+                    hl_es = 0;
+                }
+                cyc += 12;
+                return 1;
+            }
+            /* MSX_R8_KNOWN_OUT_END */
+#endif
             uint8_t *s0 = 0, *s1 = 0, *s2 = 0, *done = 0, *done2 = 0;
 #ifdef GGSWAN_SG1000
             if (env->sg_out_off) {
@@ -5113,6 +5308,11 @@ static int emit1(int i) {
             if (done) land8(done);
             if (done2) land8(done2);
             cyc += 12;
+#ifdef GGSWAN_MSX
+            // (a write to the PPI's port A8h maps other slots in: the
+            // block ends here, and the runtime goes on with what is there)
+            if (I->term == T_END_AFTER) { force_nolink = 1; exit_const(next, 0); }
+#endif
             return 1;
         }
         case 0x42: case 0x52: case 0x62: case 0x72:     // SBC HL,rr
@@ -5402,7 +5602,18 @@ static int emit1(int i) {
             // 143 (sgswan's The Castle fills its cartridge RAM this way,
             // and stopped for a third of a minute with its memory
             // overwritten: how it was found). mkldirtest.py)
+#ifdef GGSWAN_MSX
+            // (msxswan: the step stops when the run's cycles are over, as
+            // the interpreter does between turns: on at z80.pc, which is
+            // the instruction again if it is not over. The low 56 KiB of
+            // RAM are not work RAM here, so this path is a common one,
+            // and the whole of a long one at once ran past the 16-bit
+            // count of the cycles)
+            B(0x8B); B(0x36); W(ZA(pc));                     // mov si, [z80.pc]
+            exit_reg(X_SI, 0);
+#else
             exit_const(I->pc + 2, 0);
+#endif
             return 1;
         }
         case 0xB3: {   // OTIR (the OUTI routine, up to 64 per turn)
@@ -6215,6 +6426,52 @@ unprefixed:;
             switch (y) {
             case 0: branch_to(I->nn, 10); return 1;   // JP nn
             case 2: {   // OUT (n),A
+#ifdef GGSWAN_MSX
+                if (!env->no_fast) {
+                    if (I->nn == 0xA0) {
+                        B(0xA2); W(SA(msx_psg_idx));     // mov [msx_psg_idx], al (flags untouched)
+                        cyc += 11;
+                        return 1;
+                    }
+                    if (I->nn == 0xAA) {
+                        B(0xA2); W(SA(msx_ppi_c));       // mov [msx_ppi_c], al (flags untouched)
+                        cyc += 11;
+                        return 1;
+                    }
+#ifdef MSX_DRC_IO_FAST
+                    if (I->nn == 0xA8) {
+                        /* Same primary slot latch: no remap or helper required.
+                         * Keep T_END_AFTER for changed values. */
+                        clobber(live);
+                        B(0x3A); B(0x06); W(SA(msx_ppi_a));
+                        uint8_t *same = jcc8(0x74);
+                        B(0xA2); W(SA(val));
+                        B(0xC7); B(0x06); W(SA(arg)); W(0x00A8);
+                        helper(DRC_H_OUT);
+                        land8(same);
+                        hl_es = 0;
+                        cyc += 11;
+                        return 1;
+                    }
+#endif
+                    if (I->nn == 0xA1) {
+                        clobber(live);
+                        B(0x8B); B(0x36); W(SA(msx_psg_idx)); // mov si, [msx_psg_idx]
+                        B(0x83); B(0xE6); B(0x0F);            // and si, 0Fh
+                        B(0x83); B(0xFE); B(13);              // cmp si, 13 (R13..R15 always via helper)
+                        uint8_t *h1 = jcc8(0x73);             // jae do_helper
+                        B(0x3A); B(0x84); W(SA(msx_psg_reg)); // cmp al, [si + msx_psg_reg]
+                        uint8_t *skip = jcc8(0x74);           // je skip
+                        land8(h1);
+                        B(0xA2); W(SA(val));
+                        B(0xC7); B(0x06); W(SA(arg)); W(0x00A1);
+                        helper(DRC_H_OUT);
+                        land8(skip);
+                        cyc += 11;
+                        return 1;
+                    }
+                }
+#endif
 #ifdef GGSWAN_SMS
                 // (smsswan: the even ports, 3E; the odd ones are 3F, kept)
                 if (env->ctl_off && I->nn < 0x40 && !(I->nn & 1)) {
@@ -6296,9 +6553,61 @@ unprefixed:;
                 helper(DRC_H_OUT);
                 if (done) land8(done);
                 cyc += 11;
+#ifdef GGSWAN_MSX
+                if (I->term == T_END_AFTER) { force_nolink = 1; exit_const(next, 0); }   // (OUT (A8h),A)
+#endif
                 return 1;
             }
             case 3:   // IN A,(n)
+#ifdef GGSWAN_MSX
+                if (!env->no_fast) {
+                    if (I->nn == 0xA8) {
+                        B(0xA0); W(SA(msx_ppi_a));       // mov al, [msx_ppi_a] (flags untouched)
+                        cyc += 11;
+                        return 1;
+                    }
+                    if (I->nn == 0xAA) {
+                        B(0xA0); W(SA(msx_ppi_c));       // mov al, [msx_ppi_c] (flags untouched)
+                        cyc += 11;
+                        return 1;
+                    }
+                    if (I->nn == 0xA9) {
+                        clobber(live);
+                        B(0x8B); B(0x36); W(SA(msx_ppi_c));   // mov si, [msx_ppi_c]
+                        B(0x83); B(0xE6); B(0x0F);            // and si, 0Fh
+                        B(0xB0); B(0xFF);                     // mov al, FFh
+                        B(0x83); B(0xFE); B(11);              // cmp si, 11
+                        B(0x73); B(4);                        // jae +4
+                        B(0x8A); B(0x84); W(SA(msx_key_row)); // mov al, [si + msx_key_row]
+                        cyc += 11;
+                        return 1;
+                    }
+                    if (I->nn == 0xA2) {
+                        clobber(live);
+                        B(0x8B); B(0x36); W(SA(msx_psg_idx)); // mov si, [msx_psg_idx]
+                        B(0x83); B(0xE6); B(0x0F);            // and si, 0Fh
+                        B(0x83); B(0xFE); B(14);              // cmp si, 14
+                        uint8_t *not14 = jcc8(0x75);          // jne not14
+                        B(0xB0); B(0xFF);                     // mov al, FFh (joy 2 idle)
+                        B(0xF6); B(0x06); W(SA(msx_psg_r15)); B(0x40); // test byte [msx_psg_r15], 40h
+                        uint8_t *j2 = jcc8(0x75);             // jnz done
+                        B(0xA0); W(SA(msx_joy_in));           // mov al, [msx_joy_in]
+                        uint8_t *d14 = jcc8(0xEB);            // jmp done
+                        land8(not14);
+                        B(0x83); B(0xFE); B(15);              // cmp si, 15
+                        uint8_t *not15 = jcc8(0x75);          // jne reg0_13
+                        B(0xA0); W(SA(msx_psg_r15));          // mov al, [msx_psg_r15]
+                        uint8_t *d15 = jcc8(0xEB);            // jmp done
+                        land8(not15);
+                        B(0x8A); B(0x84); W(SA(msx_psg_reg)); // mov al, [si + msx_psg_reg]
+                        land8(j2);
+                        land8(d14);
+                        land8(d15);
+                        cyc += 11;
+                        return 1;
+                    }
+                }
+#endif
                 if (FLAT && I->nn == 0xE4) {
                     // sfswan: port A of the SF-7000's 8255 (the disk's
                     // index hole, the controller's interrupt). Disk
@@ -8314,7 +8623,7 @@ static void emit_otir_trow(uint8_t fill, uint8_t step) {
     }
 }
 
-#ifdef GGSWAN_SG1000
+#if defined(GGSWAN_SG1000) && !defined(GGSWAN_MSX)
 /*
  * TMS9918A OUTI VRAM upload loops (SG-1000 & ColecoVision):
  *   OUTI / [0..4 NOPs] / (JR|JP) NZ,start
@@ -8368,6 +8677,17 @@ static void emit_sg_outi_loop(int n) {
     B(0x81); B(0xC7); W((uint16_t) (smask + 1u));        // add di, smask + 1
     B(0x39); B(0xFE);                                    // cmp si, di
     B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
+#ifdef GGSWAN_MSX
+    uint8_t *e3 = 0;
+    if (env->msx_vbank != 0xFFFF && !env->msx_tmp_addr) {
+        // Fallback guard when no IRAM staging buffer is configured
+        B(0x89); B(0xDF);                                // mov di, bx (HL)
+        B(0xC1); B(0xC7); B(0x04);                       // rol di, 4
+        B(0x83); B(0xE7); B(0x0E);                       // and di, 0Eh
+        B(0x81); B(0xBD); W(ENV_SEGTAB); W(0x2000);      // cmp word [di + segtab], 2000h
+        e3 = jcc8(0x72);                                 // jb early_done
+    }
+#endif
     uint8_t *enter_body = jcc8(0xEB);                    // jmp enter_body
 
     land8(e0); land8(e1); land8(e2);
@@ -9866,6 +10186,39 @@ static int emit_cv_hle(uint16_t pc, uint8_t *out, uint16_t out_off, uint16_t out
 }
 #endif
 
+#ifdef GGSWAN_MSX
+#define MSX_HLE(a) (env->msx_hle && msx_hle_entry(a))
+#ifdef MSX_BIOS_FILL_SLICE
+#define MSX_FILL_BOUNDARY(a) ((a) == 0x0271u)
+#else
+#define MSX_FILL_BOUNDARY(a) 0
+#endif
+#ifdef MSX_BIOS_COPY_SLICE
+#define MSX_COPY_BOUNDARY(a) ((a) == 0x0286u || (a) == 0x029Cu)
+#else
+#define MSX_COPY_BOUNDARY(a) 0
+#endif
+#define MSX_SLICE_BOUNDARY(a) (MSX_FILL_BOUNDARY(a) || MSX_COPY_BOUNDARY(a))
+static int emit_msx_hle(uint16_t pc, uint8_t *out, uint16_t out_off, uint16_t out_max, drc_result_t *res) {
+    if (out_max < 64 || rd(pc) != 0xC3)
+        return 0;
+    cold_off = 1;
+    o = o_start = out; o_base = out_off; o_limit = out + out_max;
+    block_start_off = out_off; block_pc = pc;
+    fkind = K_AH; cf_valid = 0; hl_es = 0; cyc = 0;
+    force_nolink = 0; idle_block = 0;
+    cold_n = 0; cold_fail = 0; cold_emitting = 0;
+    B(0xC7); B(0x06); W(SA(arg)); W(pc);                 // mov word [arg], pc
+    helper(DRC_H_MSX_HLE);
+    B(0x8B); B(0x36); W(ZA(pc));                         // mov si, [z80.pc]
+    exit_reg(X_SI, 0);
+    res->length = (uint16_t) (o - o_start);
+    res->z80_instr = 1;
+    res->z80_end = (uint16_t) (pc + 3);
+    return 1;
+}
+#endif
+
 static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                        uint16_t out_off, uint16_t out_max, drc_result_t *res) {
     env_cache(e);
@@ -9880,11 +10233,27 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
     if (CV_HLE(pc) && emit_cv_hle(pc, out, out_off, out_max, res))
         return 1;
     uint8_t ram = 0;
+#elif defined(GGSWAN_MSX)
+    // MSX1: ROM/BIOS in 0000h-BFFFh, plus self-checking work RAM in E000h-FFBFh
+    uint8_t ram = pc >= 0xE000;
+    if (ram && (!env->ram_blocks || pc >= 0xFFC0)) return 0;
+    if (!ram && pc >= 0xC000) return 0;
+    if (MSX_FILL_BOUNDARY(pc) && rd(pc) == 0xD3 && rd(pc + 1) == 0x98
+        && rd(pc + 2) == 0x05 && rd(pc + 3) == 0x20 && rd(pc + 4) == 0xFB)
+        return 0; // handled at runtime or by the ordinary interpreter
+    if (MSX_COPY_BOUNDARY(pc) && rd(pc) == 0xED
+        && rd(pc + 1) == (pc == 0x0286u ? 0xA2 : 0xA3)
+        && rd(pc + 2) == 0xC2 && rd(pc + 3) == (uint8_t)pc && rd(pc + 4) == (uint8_t)(pc >> 8))
+        return 0; // runtime bounded copy, or normal interpreter
+    if (env->msx_hle && msx_hle_entry(pc) && emit_msx_hle(pc, out, out_off, out_max, res))
+        return 1;
 #else
     uint8_t ram = pc >= 0xC000 && !FLAT;
 #endif
     uint8_t long_run = 0;   // a block in RAM of OUTIs only, longer than RAM_BLOCK_MAX
+#ifndef GGSWAN_MSX
     if (ram && (!env->ram_blocks || pc >= 0xDFC0)) return 0;
+#endif
     // decode
     int n = 0;
     uint16_t p = pc;
@@ -9906,6 +10275,8 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
 #ifdef GGSWAN_COLECO
         if (n && (!ROM_CODE_ADDR(p) || (((p ^ pc) & 0xC000) && !(p < 0x2000 && ins[n - 1].trace)))) break;
         if (n && CV_HLE(p)) break;   // (its own block)
+#elif defined(GGSWAN_MSX)
+        if (n && (((p ^ pc) & 0xE000) || MSX_HLE(p) || MSX_SLICE_BOUNDARY(p))) break;
 #else
         if (n && ((p ^ pc) & 0xC000) && !(p < 0x4000 && !ram)) break;
 #endif
@@ -9916,6 +10287,20 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
         // new block of 48 instructions: 60% of all it translated
         if (n >= 8 && !ram && env->known_start && env->known_start(p)) break;
         decode(p, K);
+#ifdef GGSWAN_MSX
+        /* The block key only covers its initial 8K page. This also covers
+         * coalesced runs of instructions and 16-bit address wraparound. */
+        if ((uint16_t) (p & 0x1FFFu) + K->len > 0x2000u) {
+#ifdef MSX_ED_PAGE_CLIP
+            uint8_t k = msx_clip_ed_run(p, K->pre, K->op, K->len, K->count);
+            if (!k) break;
+            K->count = k;
+            K->len = (uint8_t)(2u * k);
+#else
+            break;
+#endif
+        }
+#endif
         K->dyn = 0;
         K->trace = 0;
 #ifdef GGSWAN_SF7000
@@ -9941,7 +10326,11 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                 // more may follow), none starting from DFC0 (interpreted)
                 uint8_t k = K->count;
                 if (k == 64) k = 60;
+#ifdef GGSWAN_MSX
+                uint16_t pieces = (uint16_t) ((0xFFC0u - pc + 23u) / 24u);
+#else
                 uint16_t pieces = (uint16_t) ((0xDFC0 - pc + 23) / 24);
+#endif
                 if (pieces < 6 && k > 12 * pieces) k = (uint8_t) (12 * pieces);
                 K->count = k;
                 K->len = k * 2;
@@ -9973,6 +10362,20 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                 K->step = 0; K->count = 0; K->nn = (uint16_t) c_known; K->d = 1;
                 K->fwrite = FALL & ~FC; K->fread = FC;
             }
+#if defined(GGSWAN_MSX) && defined(MSX_DRC_IO_FAST)
+            if (!env->no_fast && !K->step && !K->dyn && !K->trace &&
+                K->term == T_END_AFTER && msx_known_out(c_known, K->pre, K->op)) {
+                K->nn = (uint16_t)c_known; K->d = 2;
+                K->term = T_NONE; // A0/A1/AA cannot change primary slots or ROM banks
+            } else if (!K->step && !K->dyn && !K->trace && K->term == T_NONE &&
+                       (msx_preserves_c_imm(K->pre, K->op)
+#ifdef MSX_C_REG_PROPAGATE
+                        || msx_preserves_c_reg(K->pre, K->op)
+#endif
+                       )) {
+                // keep the constant C across proven register-only operations
+            } else
+#endif
             if (K->pre != 0)
                 c_known = -1;
             else if (K->op == 0x0E) c_known = K->nn;
@@ -10000,6 +10403,8 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                 uint16_t t = K->op == 0xC3 ? K->nn : (uint16_t) (K->pc + 2 + (int8_t) K->nn);
 #ifdef GGSWAN_COLECO
                 int seen = !ROM_CODE_ADDR(t) || (((t ^ pc) & 0xC000) && t >= 0x2000) || CV_HLE(t);
+#elif defined(GGSWAN_MSX)
+                int seen = t >= 0xC000 || ((t ^ pc) & 0xE000) || MSX_HLE(t) || MSX_SLICE_BOUNDARY(t);
 #else
                 int seen = t >= 0xC000 || ((t ^ pc) & 0xC000 && t >= 0x4000);
 #endif
@@ -10018,6 +10423,9 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
 #ifdef GGSWAN_COLECO
             if (!env->no_inline && K->op == 0xCD && !inlined && n + CALL_INLINE_MAX + 2 < max_n
                 && ROM_CODE_ADDR(K->nn) && !(((K->nn ^ pc) & 0xC000) && K->nn >= 0x2000) && !CV_HLE(K->nn)) {
+#elif defined(GGSWAN_MSX)
+            if (!env->no_inline && K->op == 0xCD && !inlined && n + CALL_INLINE_MAX + 2 < max_n
+                && !((K->nn ^ pc) & 0xE000) && K->nn < 0xC000 && !MSX_HLE(K->nn) && !MSX_SLICE_BOUNDARY(K->nn)) {
 #else
             if (!env->no_inline && K->op == 0xCD && !inlined && n + CALL_INLINE_MAX + 2 < max_n
                 && !(((K->nn ^ pc) & 0xC000) && K->nn >= 0x4000) && K->nn < 0xC000) {
@@ -10030,10 +10438,15 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                 for (k = 0; k <= CALL_INLINE_MAX; k++, C++) {
 #ifdef GGSWAN_COLECO
                     if (!ROM_CODE_ADDR(q) || (((q ^ pc) & 0xC000) && q >= 0x2000) || CV_HLE(q)) break;
+#elif defined(GGSWAN_MSX)
+                    if (((q ^ pc) & 0xE000) || MSX_HLE(q) || MSX_SLICE_BOUNDARY(q)) break;
 #else
                     if (((q ^ pc) & 0xC000) && q >= 0x4000) break;
 #endif
                     decode(q, C);
+#ifdef GGSWAN_MSX
+                    if ((uint16_t) (q & 0x1FFFu) + C->len > 0x2000u) break;
+#endif
                     C->dyn = 0;
                     C->trace = 0;
                     if (C->pre == 0 && C->op == 0xC9) { ok = 1; break; }
@@ -10221,7 +10634,7 @@ retry_gen:
         emit_rlc_mul(rm_base, rm_delta);
     if (otir_trow)
         emit_otir_trow(otir_fill, otir_step);
-#ifdef GGSWAN_SG1000
+#if defined(GGSWAN_SG1000) && !defined(GGSWAN_MSX)
     if (n >= 2 && n <= 6 && ins[0].pre == 0xED && ins[0].op == 0xA3
         && !ins[n - 1].pre && (ins[n - 1].op == 0x20 || ins[n - 1].op == 0xC2))
         emit_sg_outi_loop(n);
@@ -10306,7 +10719,7 @@ retry_gen:
                     continue;
                 }
             }
-#ifdef GGSWAN_SG1000
+#if defined(GGSWAN_SG1000) && !defined(GGSWAN_MSX)
             // Unrolled TMS9918A bursts: k >= 3 consecutive OUT (data),A or
             // LD A,(HL) / OUT (data),A / INC HL (or INC HL before OUT)
             if (!FLAT && !env->no_fast && env->sg_fill_run_off && env->sg_out_run_off

@@ -220,6 +220,7 @@ plugin-ggswan: libnile-medium
 	$(_V)$(MAKE) -f Makefile.ggswan SG=1 --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan SF=1 --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan CV=1 --no-print-directory
+	$(_V)$(MAKE) -f Makefile.ggswan MSX=1 --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan GB=1 --no-print-directory
 
 build/bootstub.bin: libnile-bootfriend
@@ -243,6 +244,7 @@ clean:
 	$(_V)$(MAKE) -f Makefile.ggswan SG=1 clean --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan SF=1 clean --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan CV=1 clean --no-print-directory
+	$(_V)$(MAKE) -f Makefile.ggswan MSX=1 clean --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan GB=1 clean --no-print-directory
 	$(_V)$(RM) $(ELF_STAGE1) $(ELF) dist/ $(BUILDDIR) compile_commands.json || true
 	$(_V)cd $(LIBNILE_PATH) && $(MAKE) TARGET=wswan/bootfriend clean
