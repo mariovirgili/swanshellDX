@@ -229,7 +229,7 @@ typedef struct {
     int8_t d;            // IX/IY displacement (or hl_es keep for COLD_WRITE)
 } cold_t;
 static cold_t cold[MAX_COLD];
-static uint8_t cold_n, cold_off, cold_fail;
+static uint8_t cold_n, cold_off, cold_fail, cold_isl;
 static uint8_t cold_emitting;   // (cold_emit_all: no new cold stubs)
 // a free cold slot (else: the inline form)
 #define COLD_FREE() (!cold_off && !cold_emitting && cold_n < MAX_COLD)
@@ -678,6 +678,28 @@ static void cold_emit_all(void) {
         }
         jmp_near(c->resume_off);
     }
+}
+
+/*
+ * A cold island (patch 319): in a long block whose first cold jumps would
+ * not reach the tail (rel8), the slow paths registered so far go here,
+ * between two instructions, behind one jump over them: one taken jump for
+ * a few slow paths, where the inline form (cold_off) took one for each
+ * stack access and (IX+d) read (Donkey Kong's 9983h: 600 bytes, 20 taken
+ * jumps a run). The translator's state is the hot path's after it.
+ */
+#define COLD_ISL_AT 40
+static void cold_island(void) {
+    uint8_t s_fkind = fkind, s_cf = cf_valid, s_hl = hl_es, s_nl = force_nolink;
+    uint16_t s_cyc = cyc;
+    B(0xE9); W(0);                                     // jmp over
+    uint8_t *j = o - 2;
+    cold_emit_all();
+    uint16_t rel = (uint16_t) (o - (j + 2));
+    j[0] = (uint8_t) rel; j[1] = (uint8_t) (rel >> 8);
+    fkind = s_fkind; cf_valid = s_cf; hl_es = s_hl; force_nolink = s_nl; cyc = s_cyc;
+    cold_emitting = 0;
+    cold_n = 0;
 }
 
 /*
@@ -9851,6 +9873,7 @@ int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
     // generate
     idle_block = is_idle(n, pc, ram);
     cold_off = env->no_fast;
+    cold_isl = 0;
 retry_gen:
     o = o_start = out; o_base = out_off; o_limit = out + out_max;
     block_start_off = out_off; block_pc = pc;
@@ -9995,6 +10018,11 @@ retry_gen:
     {
         const ins_t *I = ins;
         for (i = 0; i < n; i++, I++) {
+            // (before an instruction that may leave the block, whose exit
+            // can be longer than the jumps reach, an island in any case)
+            if (cold_isl && cold_n && !cold_fail
+                && ((uint16_t) (o - cold[0].jpos) > COLD_ISL_AT || I->trace || I->term || i == n - 1))
+                cold_island();
             if (I->pre == 0xED && I->op == 0xA3) {
                 uint16_t row = row_at(i, n);
                 if (row) {
@@ -10154,8 +10182,15 @@ done:
     if (cold_n && !cold_fail)
         cold_emit_all();
     if (cold_fail) {
+        // (the cold tail too far, or too many slow paths: again with
+        // islands, then with the slow paths inline)
+        if (!cold_off && !cold_isl) {
+            cold_isl = 1;
+            goto retry_gen;
+        }
         if (!cold_off) {
             cold_off = 1;
+            cold_isl = 0;
             goto retry_gen;
         }
         return 0;
