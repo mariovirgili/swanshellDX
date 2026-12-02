@@ -1663,8 +1663,8 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
         table_put(h, pc, DRC_NOT_TRANSLATED, bank, 0xFF);
         return DRC_NOT_TRANSLATED;
     }
-    uint16_t off = cache_top;
-    code_write(off, buf, r.length);
+    code_write(cache_top, buf, r.length);
+    uint16_t off = (uint16_t) (cache_top + r.entry);   // (4: see drc.c sp_fast)
     cache_top = (cache_top + r.length + 1) & ~1;
     table_put(h, pc, off, bank, cache_bank);
 #ifdef GGSWAN_HOST

@@ -4285,6 +4285,64 @@ static void emit_sp_ex_wrap(uint8_t reg16) {
 }
 
 /*
+ * One stack check a block (!RAM_LINEAR: ColecoVision, SG-1000). The work
+ * RAM is mirrored (1 KiB, 03FFh), so each stack word took a check (the
+ * page, the split at the end of RAM): about a fifth of Burgertime's
+ * translated code. drc_translate makes such a block twice, one after the
+ * other in the cache: first with sp_fast, for SP in the page it is in
+ * when translated (sp_page: SP - 1 and down, mirror included), every
+ * stack word at [bp + ram_iram - sp_page] with no check; then the usual
+ * code, with 4 bytes before both: jmp slow / nop. The block starts there
+ * (entry 4: table offsets stay even)
+ * with
+ *   lea di,[bp + lo - sp_page] / cmp di, ram_mask - (hi - lo) / ja jmp_slow
+ * lo..hi: the bytes the block reaches from its BP at entry (sp_delta,
+ * counted by bp_add), patched in at the end. A loop back to the block's
+ * start goes through it again. Only with 2 stack words or more reached so
+ * (else the usual code alone). An instruction that changes SP otherwise
+ * (LD SP, INC/DEC SP, one the interpreter runs) ends the count: the
+ * stack words after it take the usual code.
+ */
+static uint8_t sp_fast, sp_known;   // (sp_known: and the guard is there)
+static int16_t sp_delta, sp_lo, sp_hi;
+static uint8_t sp_count;
+static uint16_t sp_page, sp_guard;
+
+static void bp_add(int8_t d) {
+    B(0x8D); B(0x6E); B((uint8_t) d);                      // lea bp, [bp + d]
+    sp_delta = (int16_t) (sp_delta + d);
+    if (sp_delta < -0x100 || sp_delta > 0x100) sp_known = 0;
+}
+
+// the stack word at BP is reached without a check (and the bytes counted)
+static uint8_t sp_direct(void) {
+    if (!sp_fast || !sp_known) return 0;
+    if (sp_delta < sp_lo) sp_lo = sp_delta;
+    if (sp_delta + 1 > sp_hi) sp_hi = (int16_t) (sp_delta + 1);
+    if (sp_count < 255) sp_count++;
+    return 1;
+}
+
+#define SP_FAST_DISP ((uint16_t) (ENV_RAM_IRAM - sp_page))
+
+static void sp_guard_emit(void) {
+    sp_known = 1; sp_delta = 0; sp_lo = 0x7FFF; sp_hi = -0x7FFF; sp_count = 0;
+    sp_guard = (uint16_t) (o - o_start);
+    B(0x8D); B(0xBE); W(0);                                // lea di, [bp + lo - page]
+    B(0x81); B(0xFF); W(0);                                // cmp di, mask - (hi - lo)
+    B(0x77); B(0);                                         // ja (the jmp to the usual code, before)
+}
+
+// SP changed in a way not counted (before the instruction)
+static uint8_t sp_changes(const ins_t *I) {
+    if (I->step) return 1;
+    if (I->pre == 0) return I->op == 0x31 || I->op == 0x33 || I->op == 0x3B || I->op == 0xF9;
+    if (I->pre == 0xED) return I->op == 0x7B;
+    if (I->pre == 0xDD || I->pre == 0xFD) return I->op == 0xF9;
+    return 0;
+}
+
+/*
  * !RAM_LINEAR: DI for a stack word at BP, and ZF set when the word is split
  * across the end of RAM (BP & ram_mask == ram_mask):
  *   mov di, bp / or di, ~ram_mask / inc di
@@ -4311,6 +4369,11 @@ static void stack_write(uint8_t reg16, uint16_t imm) {
         else { B(0x89); B(0x86 | (reg16 << 3)); W(env->ram_delta); }
         return;
     }
+    if (sp_direct()) {
+        if (reg16 == 0xFF) { B(0xC7); B(0x86); W(SP_FAST_DISP); W(imm); }
+        else { B(0x89); B(0x86 | (reg16 << 3)); W(SP_FAST_DISP); }
+        return;
+    }
     sp_check();
     if (COLD_FREE()) {
         uint8_t *j = jcc8(0x74);                           // je cold
@@ -4333,6 +4396,7 @@ static void stack_read(uint8_t reg16) {
         FLAT_ES(); B(0x8B); B(0x86 | (reg16 << 3)); W(env->ram_delta);
         return;
     }
+    if (sp_direct()) { B(0x8B); B(0x86 | (reg16 << 3)); W(SP_FAST_DISP); return; }
     sp_check();
     if (COLD_FREE()) {
         uint8_t *j = jcc8(0x74);                           // je cold
@@ -4353,6 +4417,7 @@ static void stack_xchg(uint8_t reg16) {
         FLAT_ES(); B(0x87); B(0x86 | (reg16 << 3)); W(env->ram_delta);
         return;
     }
+    if (sp_direct()) { B(0x87); B(0x86 | (reg16 << 3)); W(SP_FAST_DISP); return; }
     sp_check();
     if (COLD_FREE()) {
         uint8_t *j = jcc8(0x74);                           // je cold
@@ -4369,7 +4434,7 @@ static void stack_xchg(uint8_t reg16) {
 }
 
 static void push_imm(uint16_t value) {
-    B(0x8D); B(0x6E); B(0xFE);                                  // lea bp, [bp-2]
+    bp_add(-2);                                  // lea bp, [bp-2]
     stack_write(0xFF, value);
 }
 
@@ -4631,7 +4696,7 @@ static int emit1(int i) {
         // I->trace == 3: its RET: go on inline if it returns to the CALL
         materialize();
         stack_read(X_SI);
-        B(0x8D); B(0x6E); B(0x02);                 // lea bp, [bp+2]
+        bp_add(2);                 // lea bp, [bp+2]
         B(0x81); B(0xFE); W(I->nn);                // cmp si, return address
         uint8_t *same = jcc8(0x74);                // je: inline
         // (2 ways: the je goes over it, 83 bytes at most with the slot 0
@@ -4814,7 +4879,7 @@ static int emit1(int i) {
             B(0xA2); W(ZA(iff1));                     // mov [iff1], al
             B(0x58);                                  // pop ax
             stack_read(X_SI);
-            B(0x8D); B(0x6E); B(0x02);                // lea bp, [bp + 2]
+            bp_add(2);                // lea bp, [bp + 2]
             cyc += 14;
             // back to the runtime: an interrupt may be pending now
             materialize();
@@ -5555,14 +5620,14 @@ static int emit1(int i) {
         case 0xE5:   // PUSH IX
             if (!RAM_LINEAR) clobber(live);
             B(0x8B); B(0x36); W(ixa);
-            B(0x8D); B(0x6E); B(0xFE);
+            bp_add(-2);
             stack_write(X_SI, 0);
             cyc += 15;
             return 1;
         case 0xE1:   // POP IX
             if (!RAM_LINEAR) clobber(live);
             stack_read(X_SI);
-            B(0x8D); B(0x6E); B(0x02);
+            bp_add(2);
             B(0x89); B(0x36); W(ixa);
             cyc += 14;
             return 1;
@@ -6090,7 +6155,7 @@ unprefixed:;
             fkind = save_kind;
             if (!RAM_LINEAR) materialize();
             stack_read(X_SI);
-            B(0x8D); B(0x6E); B(0x02);
+            bp_add(2);
             exit_reg(X_SI, 11);
             return 1;
         }
@@ -6098,7 +6163,7 @@ unprefixed:;
             if (y == 1) {   // RET
                 if (!RAM_LINEAR) materialize();
                 stack_read(X_SI);
-                B(0x8D); B(0x6E); B(0x02);
+                bp_add(2);
                 exit_reg(X_SI, 10);
                 return 1;
             }
@@ -6124,7 +6189,7 @@ unprefixed:;
                 stack_read(xr);
                 if (xr == X_BX) hl_es = 0;
             }
-            B(0x8D); B(0x6E); B(0x02);
+            bp_add(2);
             cyc += 10;
             return 1;
         case 2: {   // JP cc,nn
@@ -6410,7 +6475,7 @@ unprefixed:;
             }
             // PUSH
             if (y != 6 && !RAM_LINEAR) clobber(live);
-            B(0x8D); B(0x6E); B(0xFE);
+            bp_add(-2);
             if (y == 6) {
                 materialize();
                 B(0x86); B(0xC4);                          // xchg al, ah
@@ -9319,7 +9384,7 @@ static void emit_cv_test_signal(uint16_t bios_target) {
     B(0x88); B(0x16); W(ZA(r));                          // mov [z80.r], dl
     B(0xBA); W(0x0003u);                                 // mov dx, 3 (DE = 3)
     stack_read(X_SI);
-    B(0x8D); B(0x6E); B(0x02);                           // lea bp, [bp + 2]
+    bp_add(2);                           // lea bp, [bp + 2]
     exit_reg(X_SI, 0);
 }
 
@@ -9419,7 +9484,7 @@ static void emit_cv_time_mgr(uint16_t bios_target) {
     B(0x88); B(0x0E); W(ZA(r));                          // mov [z80.r], cl
     B(0x59);                                             // pop cx (restore BC)
     stack_read(X_SI);
-    B(0x8D); B(0x6E); B(0x02);                           // lea bp, [bp + 2]
+    bp_add(2);                           // lea bp, [bp + 2]
     exit_reg(X_SI, 0);
 
     // Out-of-line long timer handler (keeps hot short-timer loop compact)
@@ -9512,7 +9577,7 @@ static void emit_cv_read_register(void) {
     call_near(env->sg_st_off);
     cv_emit_r_add(3);
     stack_read(X_SI);
-    B(0x8D); B(0x6E); B(0x02);                           // lea bp, [bp + 2]
+    bp_add(2);                           // lea bp, [bp + 2]
     exit_reg(X_SI, 31);
 }
 
@@ -9535,7 +9600,7 @@ static void emit_cv_rand_gen(void) {
     B(0x88); B(0xD8);                                    // mov al, bl (A = L)
     cv_emit_r_add(13);
     stack_read(X_SI);
-    B(0x8D); B(0x6E); B(0x02);                           // lea bp, [bp + 2]
+    bp_add(2);                           // lea bp, [bp + 2]
     exit_reg(X_SI, 95);
 }
 
@@ -9736,7 +9801,7 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
     sub_cycles(5);                                      // DJNZ 8T not 13T, RET 10T
     cv_emit_r_add(1);
     stack_read(X_SI);
-    B(0x8D); B(0x6E); B(2);                              // lea bp,[bp+2]
+    bp_add(2);                              // lea bp,[bp+2]
     exit_reg(X_SI, 0);
 }
 
@@ -9789,8 +9854,8 @@ static int emit_cv_hle(uint16_t pc, uint8_t *out, uint16_t out_off, uint16_t out
 }
 #endif
 
-int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
-                  uint16_t out_off, uint16_t out_max, drc_result_t *res) {
+static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
+                       uint16_t out_off, uint16_t out_max, drc_result_t *res) {
     env_cache(e);
     rd_len = 0;   // (the mapping may have changed since the last block)
     // code in work RAM (C000-DFFF): short blocks that check their own bytes
@@ -10024,6 +10089,7 @@ retry_gen:
     fkind = K_AH; cf_valid = 0; hl_es = 0; cyc = 0;
     force_nolink = 0;
     cold_n = 0; cold_fail = 0; cold_emitting = 0;
+    if (sp_fast) sp_guard_emit();
     if (ram) ram_check(pc, check_end);
 #ifdef GGSWAN_COLECO
     if (!ram && !long_run) emit_cv_vblank_prefix(pc, n, out_max);
@@ -10162,6 +10228,7 @@ retry_gen:
     {
         const ins_t *I = ins;
         for (i = 0; i < n; i++, I++) {
+            if (sp_fast && sp_changes(I)) sp_known = 0;
             // (before an instruction that may leave the block, whose exit
             // can be longer than the jumps reach, an island in any case)
             if (cold_isl && cold_n && !cold_fail
@@ -10350,4 +10417,44 @@ done:
     res->z80_instr = i;
     res->z80_end = ins[i - 1].pc + ins[i - 1].len;
     return 1;
+}
+
+int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
+                  uint16_t out_off, uint16_t out_max, drc_result_t *res) {
+    env_cache(e);
+    // (one stack check a block: see sp_fast)
+    uint16_t sp1 = (uint16_t) (z80.sp - 1);
+    if (!RAM_LINEAR && !FLAT && !e->no_fast
+            && (uint16_t) (sp1 - ENV_RAM_BASE) < ENV_RAM_WIN) {
+        drc_result_t r1, r2;
+        sp_fast = 1;
+        // (until sp_guard_emit: none for a block made by another way)
+        sp_known = 0; sp_lo = 0x7FFF; sp_hi = -0x7FFF; sp_count = 0;
+        sp_page = (uint16_t) (sp1 & ~ENV_RAM_MASK);
+        int ok = translate_1(e, pc, out + 4, (uint16_t) (out_off + 4), (uint16_t) (out_max - 4), &r1);
+        sp_fast = 0;
+        uint16_t slow = (uint16_t) (4 + r1.length);
+        if (ok && sp_count >= 2 && sp_lo <= sp_hi && slow + 64 < out_max
+                && translate_1(e, pc, out + slow, (uint16_t) (out_off + slow),
+                               (uint16_t) (out_max - slow), &r2)
+                && r2.z80_instr == r1.z80_instr) {
+            uint8_t *g = out + 4 + sp_guard;
+            uint16_t d = (uint16_t) (sp_lo - sp_page);
+            g[2] = (uint8_t) d; g[3] = (uint8_t) (d >> 8);
+            uint16_t k = (uint16_t) (ENV_RAM_MASK - (uint16_t) (sp_hi - sp_lo));
+            g[6] = (uint8_t) k; g[7] = (uint8_t) (k >> 8);
+            g[9] = (uint8_t) (0 - (4 + sp_guard + 10));       // ja: back to out[0]
+            out[0] = 0xE9;                                      // jmp slow
+            out[1] = (uint8_t) (slow - 3); out[2] = (uint8_t) ((uint16_t) (slow - 3) >> 8);
+            out[3] = 0x90;                                      // (entries stay even)
+            *res = r1;
+            res->entry = 4;
+            res->length = (uint16_t) (slow + r2.length);
+            return 1;
+        }
+    }
+    sp_fast = 0;
+    int ok = translate_1(e, pc, out, out_off, out_max, res);
+    res->entry = 0;
+    return ok;
 }

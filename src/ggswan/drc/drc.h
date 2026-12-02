@@ -285,6 +285,7 @@ typedef struct {
     uint16_t length;       // bytes of x86 code written
     uint16_t z80_instr;    // Z80 instructions translated
     uint16_t z80_end;      // address after the last translated instruction
+    uint16_t entry;        // where the block starts in it (0, or 4: see drc.c sp_fast)
 } drc_result_t;
 
 /// Translate the block at Z80 address pc. The code is written to out,
