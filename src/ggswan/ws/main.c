@@ -3840,6 +3840,10 @@ __attribute__((noinline)) static void state_load(void) {
         st_show("NONE");
         return;
     }
+    // (the code cache as it is now: see drc_keep_put; and the .dyn's count)
+    drc_keep_t keep;
+    drc_keep_get(&keep);
+    uint32_t keep_dyn = dyn_blocks;
     ia16_disable_irq();
     for (uint8_t part = 1; part < ST_PARTS; part++) {
         uint16_t off = 0;
@@ -3870,7 +3874,9 @@ __attribute__((noinline)) static void state_load(void) {
         gg_remap();
         ram_window_set(wf, wb);
     }
-    drc_flush_request = 1;
+    drc_flush_request = 0;
+    drc_keep_put(&keep);
+    dyn_blocks = keep_dyn;
     psg_dirty = 0xFF;
     psg_output();
 #ifdef GGSWAN_COLECO

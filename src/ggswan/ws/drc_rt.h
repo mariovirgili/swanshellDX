@@ -50,6 +50,18 @@ void drc_check_failed(uint16_t pc, const z80_t *before, const z80_t *drc,
 void drc_rt_init(uint16_t bank);
 /// diagnostics: blocks always back to the runtime (the stubs made again)
 void drc_rt_set_no_links(uint8_t on);
+/// the code cache's state, kept over a state brought back (main.c
+/// state_load: the internal RAM it writes has the translator's variables
+/// and the L0 cache as they were when the state was kept)
+typedef struct {
+    uint16_t top;
+    uint8_t bank, victim;
+    uint32_t blocks, flushes;
+    uint8_t keys[4];
+    uint8_t hle;     // (cvswan: the BIOS's native routines on)
+} drc_keep_t;
+void drc_keep_get(drc_keep_t *k);
+void drc_keep_put(const drc_keep_t *k);
 /// diagnostics: do not follow JP/JR in blocks, do not inline CALLs
 void drc_rt_options(uint8_t no_trace, uint8_t no_inline);
 /// set when slot 0 changes bank: links into it are no longer valid

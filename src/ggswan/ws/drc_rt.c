@@ -1562,6 +1562,55 @@ void drc_rt_init(uint16_t bank) {
     flush();
 }
 
+/*
+ * A state brought back (main.c state_load, patch 320): what was translated
+ * stays. The blocks are the ROM's, found by address and bank, and those in
+ * RAM check their bytes each time they run; but the internal RAM the state
+ * writes back has this file's variables as they were then (where the cache
+ * is filled, the pending link, the block at 0038h) and the L0 cache with
+ * code offsets of that time. Those are put back as they are now, the L0
+ * cache emptied. Before patch 320 everything was translated again (GG
+ * Aleste 3: its .dyn's 1800 blocks, translated at the start, lost at the
+ * first state brought back). The cache is emptied all the same if the
+ * state has another bank in slot 0, where blocks are reached without the
+ * bank's check (ggswan, smsswan: gg_platform_bank), or, sgswan and cvswan,
+ * another bank anywhere.
+ */
+void drc_keep_get(drc_keep_t *k) {
+    k->top = cache_top;
+    k->bank = cache_bank;
+    k->victim = victim;
+    k->blocks = drc_stat_blocks;
+    k->flushes = drc_stat_flushes;
+    for (uint8_t i = 0; i < 4; i++) k->keys[i] = drc_st.keys[i];
+#ifdef GGSWAN_COLECO
+    k->hle = env.cv_hle;
+#endif
+}
+void drc_keep_put(const drc_keep_t *k) {
+    cache_top = k->top;
+    cache_bank = k->bank;
+    victim = k->victim;
+    drc_stat_blocks = k->blocks;
+    drc_stat_flushes = k->flushes;
+    pending_link = 0;
+    fast38_seg = 0;
+    drc_st.link = 0;
+    l0_clear();
+#if defined(GGSWAN_SG1000) || defined(GGSWAN_COLECO)
+    for (uint8_t i = 0; i < 4; i++)
+        if (drc_st.keys[i] != k->keys[i]) drc_flush_request = 1;
+#ifdef GGSWAN_COLECO
+    // (the blocks made with the BIOS's native routines on or off, and
+    // the state's setting is the other)
+    if (env.cv_hle != k->hle)
+        drc_flush_request = 1;
+#endif
+#else
+    if (drc_st.keys[1] != k->keys[1]) drc_flush_request = 1;
+#endif
+}
+
 void drc_rt_set_no_links(uint8_t on) {
     drc_no_links = on;
     drc_rt_init(code_bank);   // (DYN without links)
