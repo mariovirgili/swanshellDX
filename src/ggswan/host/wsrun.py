@@ -374,8 +374,57 @@ FAIL, FRAME, TRANS = syms['fail'], syms['gg_run_frame'], syms['drc_translate']
 # (a state kept and brought back: the frames; WSRUN_STCMP=1: what is not
 # as it was when kept, at the first frame run after it is brought back)
 st_snap = [None, 0]
+# WSRUN_STATE_FROM=elf: the state file was kept by another build (that
+# ELF): its patch number is taken as this build's, and on loading, the
+# internal RAM the state brings back is made from this build's own (at that
+# moment) with, from the file: 4000h-FFFFh (the machine's memory, at fixed
+# addresses) and the C variables both builds have with the same size, by
+# name, but the plugin's own (the card, the files, the translator, the
+# code cache, code addresses). For measuring only: not what the console does.
+STATE_FROM = os.environ.get('WSRUN_STATE_FROM'); st_own = [0]
+ST_SKIP_PFX = ('fs', 'FatFs', 'Fsid', 'st_', 'fp', 'cfg_', 'drc_', 'cache_', 'code_bank', 'pending_', 'block_', 'o', 'cold',
+               'env', 'hl_es', 'fkind', 'idle_', 'prof_', 'vblanks', 'frame_credit', 'frame_waiting', 'menu_', 'show_stats',
+               'gg_cpu_', 'rd_', 'run_pc', 'in_block', 'force_nolink', 'remap', 'dyn_', 'bench_', 'diag_', '__nile', 'nilefs',
+               'last_fps', 'card_state', 'cv_kp', 'exit_held', 'step_', 'stats_', 'cycles_main', 'check_', 'CSWTCH', 'defopt', 'r8x', 'r16x',
+               'alu_', 'victim', 'bhead', 'cnt', 'bnxt', 'idx', 'cand', 'have', 'dead', 'sg_kind', 'mask16', 'bit16', 'text_',
+               'font', 'l_', 'help', 'kp_code', 'wave_table', 'psg_volume_table', 'vol_table', 'pcm_')
+def _objsyms(path):
+    out = {}
+    for sy in ELFFile(open(path, 'rb')).get_section_by_name('.symtab').iter_symbols():
+        if sy['st_info']['type'] == 'STT_OBJECT' and sy['st_size'] > 0 and sy['st_value'] < 0x4000 and '.' not in sy.name:
+            out[sy.name] = (sy['st_value'], sy['st_size'])
+    return out
+def st_convert(uc):
+    mine = _objsyms(sys.argv[1]); theirs = _objsyms(STATE_FROM)
+    magic = bytes(state_file[0][:4]) if state_file[0] else None
+    pb = [i for i in range(32) if psram[i].raw[:4] == magic]
+    if not pb:
+        print('WSRUN_STATE_FROM: the state is not in the PSRAM'); return
+    part0 = psram[pb[0]].raw
+    new = bytearray(uc.mem_read(0, 0x10000))
+    new[:4] = magic
+    new[0x4000:] = part0[0x4000:]
+    n = 0
+    for name, (a, sz) in theirs.items():
+        if name.startswith(ST_SKIP_PFX): continue
+        t = mine.get(name)
+        if not t or t[1] != sz: continue
+        val = bytearray(part0[a:a + sz])
+        if sz == 2:
+            # (a near pointer into one of the other build's variables: to
+            # the same place in this build's, map2_at into map1/map2)
+            v = val[0] | val[1] << 8
+            for nm2, (a2, s2) in theirs.items():
+                if a2 <= v < a2 + s2 and nm2 in mine and a2 != mine[nm2][0]:
+                    v2 = mine[nm2][0] + (v - a2); val = bytearray([v2 & 255, v2 >> 8]); break
+        new[t[0]:t[0] + sz] = val; n += 1
+    ctypes.memmove(psram[pb[0]], bytes(new), 0x10000)
+    print('WSRUN_STATE_FROM: %d variables taken from the other build\'s state' % n)
 def h_state(uc, a, sz, n):
     print('%s at frame %d' % (n, st['frame']))
+    # (a state this build kept, later in the run: as it is)
+    if n == 'state_save': st_own[0] = 1
+    if n == 'state_load' and STATE_FROM and not st_own[0]: st_convert(uc)
     if n == 'state_save': st_snap[0] = (bytes(uc.mem_read(0, 0x10000)), bytes(psram[0].raw), bytes(psram[1].raw), bytes(sram[0].raw), bytes(ports))
     else: st_snap[1] = 1
 def st_compare():
@@ -395,8 +444,14 @@ KEYSYM = syms['gg'] + 0   # (gg.keys: found below)
 
 trail = collections.deque(maxlen=40)
 jst = [0, 0, 0, 0]   # taken-jump extra, the address after it, the last address, a jump
-# WSRUN_HW=1: the cycles as the console takes them (cost_hw)
-HW = bool(os.environ.get('WSRUN_HW'))
+# WSRUN_HW=1: the cycles as the console takes them (v30mz_timer.py: the
+# prefetch queue and the bus shared by code and data, checked on the
+# console with BUSTEST); WSRUN_HW=old: the estimate before it (cost_hw)
+HW = os.environ.get('WSRUN_HW')
+if HW and HW != 'old':
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import v30mz_timer
+    TIMER = v30mz_timer.V30MZTimer(rom_16bit=True, rom_wait=0, sram_wait=1 if os.environ.get('WSRUN_SLOWSRAM') else 0, io_wait=0)   # (WSRUN_SLOWSRAM=1: port 60h 0Ah)
 WATCH = dict((syms[n], n) for n in os.environ.get('WSRUN_WATCH', '').split(',') if n and n in syms)
 long_n = collections.Counter(); long_max = collections.Counter(); rep_run = [0, 0]
 LONGX = os.environ.get('WSRUN_LONGX'); long_hist = collections.Counter()   # (WSRUN_LONGX=1: those REPs by length and frame)
@@ -472,6 +527,11 @@ def h_code(uc, addr, size, ud):
         prev_addr[0] = addr
     if ROUGH:
         c = cost(bytes(uc.mem_read(addr, size)))
+    elif HW and HW != 'old':
+        c, ex = TIMER.cost_m(bytes(uc.mem_read(addr, size)), uc.reg_read(UC_X86_REG_CX), jst[2] != addr, addr=addr,
+                             cs=uc.reg_read(UC_X86_REG_CS), ds=uc.reg_read(UC_X86_REG_DS),
+                             es=uc.reg_read(UC_X86_REG_ES), ss=uc.reg_read(UC_X86_REG_SS))
+        jst[2] = addr
     elif HW:
         c, ex, fl = cost_hw(bytes(uc.mem_read(addr, size)), uc.reg_read(UC_X86_REG_CX), jst[2] != addr)
         if addr != jst[1]:
