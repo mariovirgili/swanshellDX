@@ -6829,6 +6829,8 @@ static int emit_ntpair(int i, int span, uint8_t kind, uint16_t arg) {
  *   kind 1 (05E5, n=7): LD A,(HL)/OUT (BE),A/INC HL x 2 / DJNZ $ (2 bytes/turn, T=61)
  *   kind 2 (0382/0383, n=8): LD A,(HL)/OUT (BE),A/INC L x 2/LD A,(HL)/OUT (BE),A/INC L/DJNZ $ (2 bytes/turn, T=61)
  *   kind 3 (0355/0356, n=4): LD A,(HL)/OUT (BE),A/ADD HL,DE/DJNZ $ (1 byte/turn, T=42)
+ *   kind 4 (Sonic Spinball GG 1481, SMS 14DE, n=5): LD A,(HL)/OUT (BE),A/INC HL/
+ *     NOP/DJNZ $ (1 byte/turn, T=41)
  * Preserves AH (Z80 F) on every path; final turn runs normally for exact flags,
  * read_buffer, and interrupt timing.
  */
@@ -6853,6 +6855,8 @@ static void emit_vdjnz(int n) {
         kind = 2;
     } else if (n == 4 && ins[2].op == 0x19) {
         kind = 3; bpt = 1; step = 42;
+    } else if (n == 5 && ins[2].op == 0x23 && ins[3].op == 0x00) {
+        kind = 4; bpt = 1; step = 41;
     } else {
         return;
     }
@@ -6904,6 +6908,13 @@ static void emit_vdjnz(int n) {
         B(0x81); B(0xE7); W(0x1FFF);                     // and di, 1FFFh
         B(0x01); B(0xC7);                                // add di, ax
         B(0x5A); B(0x58);                                // pop dx; pop ax
+        B(0x81); B(0xFF); W(0x2000);                     // cmp di, 2000h
+        e[ne++] = jcc8(0x77);                            // ja early_done
+    } else if (kind == 4) {
+        // (BX & 1FFFh) + k <= 2000h: the k bytes inside the current 8 KiB slice
+        B(0x89); B(0xDF);                                // mov di, bx
+        B(0x81); B(0xE7); W(0x1FFF);                     // and di, 1FFFh
+        B(0x01); B(0xF7);                                // add di, si
         B(0x81); B(0xFF); W(0x2000);                     // cmp di, 2000h
         e[ne++] = jcc8(0x77);                            // ja early_done
     }
@@ -7037,13 +7048,14 @@ static void emit_vdjnz(int n) {
     B(0x5E);                                             // pop si (k)
     B(0x51);                                             // push cx (save BC)
     B(0x89); B(0xF1);                                    // mov cx, si (k)
-    if (kind == 1) {
+    if (kind == 1 || kind == 4) {
         B(0x89); B(0xDE);                                // mov si, bx
         B(0x1E); B(0x06); B(0x1F); B(0x07);              // push ds; push es; pop ds; pop es
         B(0xFC);                                         // cld
-        B(0xF3); B(0xA5);                                // rep movsw (2*k bytes)
+        if (kind == 1) { B(0xF3); B(0xA5); }             // rep movsw (2*k bytes)
+        else { B(0xF3); B(0xA4); }                       // rep movsb (k bytes)
         B(0x06); B(0x1F);                                // push es; pop ds (DS = 0)
-        B(0x89); B(0xF3);                                // mov bx, si (HL + 2*k)
+        B(0x89); B(0xF3);                                // mov bx, si (HL + bytes)
     } else if (kind == 2) {
         uint8_t *lp = o;
         B(0x26); B(0x8A); B(0x07);                       // L: mov al, es:[bx]
@@ -10200,7 +10212,7 @@ retry_gen:
         emit_vfill();
     // LD A,(HL) / OUT (BEh),A / ... / DJNZ back here: Sonic's VRAM upload
     // loops (05E5, 0382/0383, 0355/0356)
-    if ((n == 4 || n == 7 || n == 8) && !ins[0].pre && ins[0].op == 0x7E
+    if ((n == 4 || n == 5 || n == 7 || n == 8) && !ins[0].pre && ins[0].op == 0x7E
         && !ins[1].pre && ins[1].op == 0xD3 && !ins[n - 1].pre && ins[n - 1].op == 0x10)
         emit_vdjnz(n);
     if (sonic_sat)
