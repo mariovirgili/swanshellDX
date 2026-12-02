@@ -768,6 +768,33 @@ static uint8_t *mem_check(uint8_t reg, uint8_t **j2) {
     return j1;
 }
 
+/*
+ * RLC RRC RL RR SLA SRA SRL on a byte of RAM, [reg + disp] (rm: 7 BX, 4
+ * SI): the x86 rotate or shift on it in place, then the Z80 flags in AH
+ * (S Z P of the byte, H = N = 0, C). Flags in AH before it (materialize):
+ * RL and RR take C from there. Gyruss turns its sprites with RL (IY+d) /
+ * RR (HL), 145 of them a frame, each an interpreted step before (patch
+ * 318: 70% of its time).
+ */
+static void mem_rot(uint8_t y, uint8_t rm, uint16_t disp) {
+    static const uint8_t ext[8] = { 0, 1, 2, 3, 4, 7, 6, 5 };   // rol ror rcl rcr shl sar - shr
+    if (y == 2 || y == 3) B(0x9E);                      // sahf: CF = C
+    FLAT_ES(); B(0xD0); B(0x80 | (ext[y] << 3) | rm); W(disp);
+    if (y <= 3) {
+        // (rotates leave S Z P alone: from the byte)
+        B(0x19); B(0xFF);                               // sbb di, di (C)
+        FLAT_ES(); B(0xF6); B(0x80 | rm); W(disp); B(0xFF);   // test byte [mem], FFh
+        B(0x9F);                                        // lahf
+        B(0x80); B(0xE4); B(0xC4);                      // and ah, C4h
+        B(0xD1); B(0xEF);                               // shr di, 1
+        B(0x80); B(0xD4); B(0x00);                      // adc ah, 0
+    } else {
+        // (shifts set S Z P C as the Z80, H = N = 0)
+        B(0x9F);                                        // lahf
+        B(0x80); B(0xE4); B(0xC5);                      // and ah, C5h
+    }
+}
+
 // sfswan: a register's 16 bits to a constant address (LD (nn),HL): there,
 // unless one of its two bytes is in 16 that have code (the helper then,
 // byte by byte). x86 flags destroyed.
@@ -3510,7 +3537,9 @@ static void decode(uint16_t pc, ins_t *I) {
         I->pre = 0xCB; I->op = op = rd(pc + 1); I->len = 2;
         uint8_t r = op & 7;
         if (op < 0x40) {
-            if (r == 6 || (op & 0xF8) == 0x30) { I->step = 1; return; }
+            // (SLL, undocumented: the interpreter's; RLC..SRL (HL): RAM
+            // directly, otherwise interpreted, as SET/RES (HL))
+            if ((op & 0xF8) == 0x30) { I->step = 1; return; }
             I->fwrite = FALL;
             if ((op & 0xF0) == 0x10) I->fread = FC;   // RL, RR
         } else if (op < 0x80) {
@@ -3640,7 +3669,12 @@ static void decode(uint16_t pc, ins_t *I) {
                 return;
             }
             if (op2 >= 0x80 && (op2 & 7) == 6) return;   // SET/RES b,(IX+d)
-            I->step = 1;                                 // rotates etc.
+            if (op2 < 0x40 && (op2 & 7) == 6 && (op2 & 0xF8) != 0x30) {
+                I->fwrite = FALL;                        // RLC..SRL (IX+d)
+                if ((op2 & 0xF0) == 0x10) I->fread = FC; // RL, RR
+                return;
+            }
+            I->step = 1;                                 // SLL, the register copies
             return;
         }
         switch (op2) {
@@ -4503,6 +4537,29 @@ static int emit1(int i) {
         uint8_t r = op & 7, b = (op >> 3) & 7;
         uint8_t xr = r8x[r];
         if (r == 4) hl_es = 0;   // H changes (except BIT: harmless; L: the same slot)
+        if (op < 0x40 && r == 6) {
+            // RLC..SRL (HL): RAM directly, anything else with the
+            // interpreter (as SET/RES (HL))
+            materialize();
+            uint8_t *j2, *j1 = mem_check(X_BX, &j2);
+            if (!RAM_LINEAR) {
+                B(0x89); B(0xDE);                       // mov si, bx
+                B(0x81); B(0xE6); W(ENV_RAM_MASK);      // and si, ram_mask
+            }
+            mem_rot(op >> 3, RAM_LINEAR ? 7 : 4, RAM_LINEAR ? (uint16_t) env->ram_delta : ENV_RAM_IRAM);
+            B(0x83); B(0x2E); W(SA(cycles)); B(15);
+            if (!step_cold(j1, j2, I->pc)) {
+                uint8_t *j3 = jcc8(0xEB);
+                land8(j1); land8(j2);
+                B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
+                B(0xC6); B(0x06); W(SA(val)); B(1);
+                helper(DRC_H_STEP);
+                land8(j3);
+            }
+            hl_es = 0;
+            fkind = K_AH;
+            return 1;
+        }
         if (op < 0x40) {
             uint8_t y = op >> 3;
             if (y <= 3) {
@@ -5236,6 +5293,26 @@ static int emit1(int i) {
         uint16_t ixa = I->pre == 0xDD ? ZA(ixl) : ZA(iyl);
         if (I->cb) {
             uint8_t b = (op >> 3) & 7;
+            if (op < 0x40) {
+                // RLC..SRL (IX+d): RAM directly, anything else with the
+                // interpreter (as SET/RES b,(IX+d))
+                materialize();
+                ix_addr(I->pre, I->d);
+                uint8_t *j2, *j1 = mem_check(X_SI, &j2);
+                if (!RAM_LINEAR) { B(0x81); B(0xE6); W(ENV_RAM_MASK); }
+                mem_rot(op >> 3, 4, RAM_LINEAR ? (uint16_t) env->ram_delta : ENV_RAM_IRAM);
+                B(0x83); B(0x2E); W(SA(cycles)); B(23);
+                if (!step_cold(j1, j2, I->pc)) {
+                    uint8_t *j3 = jcc8(0xEB);
+                    land8(j1); land8(j2);
+                    B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
+                    B(0xC6); B(0x06); W(SA(val)); B(1);
+                    helper(DRC_H_STEP);
+                    land8(j3);
+                }
+                fkind = K_AH;
+                return 1;
+            }
             if (op < 0x80) {   // BIT b,(IX+d)
                 uint8_t z_only = !env->no_fast && !(live_out[i] & (FALL & ~FZ));
                 if (z_only) {
