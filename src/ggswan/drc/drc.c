@@ -4284,6 +4284,22 @@ static void emit_sp_ex_wrap(uint8_t reg16) {
     }
 }
 
+/*
+ * !RAM_LINEAR: DI for a stack word at BP, and ZF set when the word is split
+ * across the end of RAM (BP & ram_mask == ram_mask):
+ *   mov di, bp / or di, ~ram_mask / inc di
+ * DI is then (BP & ram_mask) + 1 - (ram_mask + 1) (mod 64K), so the word
+ * is at [di + ram_iram + ram_mask]. 9 bytes, the and / cmp form took 12
+ * (ram_mask is 2^k - 1 in every build: 03FFh, 1FFFh)
+ */
+#define SP_DISP ((uint16_t) (ENV_RAM_IRAM + ENV_RAM_MASK))
+
+static void sp_check(void) {
+    B(0x89); B(0xEF);                                      // mov di, bp
+    B(0x81); B(0xCF); W((uint16_t) ~ENV_RAM_MASK);         // or di, ~ram_mask
+    B(0x47);                                               // inc di (ZF: split word)
+}
+
 // Stack word accesses at [bp]. When !RAM_LINEAR, masks BP with ram_mask and
 // splits the 03FFh boundary write/read across ram_iram+ram_mask and ram_iram
 // so the byte after RAM (open bus at 8400h) is never touched. Callers must
@@ -4295,19 +4311,17 @@ static void stack_write(uint8_t reg16, uint16_t imm) {
         else { B(0x89); B(0x86 | (reg16 << 3)); W(env->ram_delta); }
         return;
     }
-    B(0x89); B(0xEF);                                      // mov di, bp
-    B(0x81); B(0xE7); W(ENV_RAM_MASK);                     // and di, ram_mask
-    B(0x81); B(0xFF); W(ENV_RAM_MASK);                     // cmp di, ram_mask
+    sp_check();
     if (COLD_FREE()) {
         uint8_t *j = jcc8(0x74);                           // je cold
-        if (reg16 == 0xFF) { B(0xC7); B(0x85); W(ENV_RAM_IRAM); W(imm); }
-        else { B(0x89); B(0x85 | (reg16 << 3)); W(ENV_RAM_IRAM); }
+        if (reg16 == 0xFF) { B(0xC7); B(0x85); W(SP_DISP); W(imm); }
+        else { B(0x89); B(0x85 | (reg16 << 3)); W(SP_DISP); }
         cold_add(j, here(), COLD_SP_WR, reg16, (uint8_t) (imm >> 8), 0, (uint8_t) imm);
         return;
     }
     uint8_t *wrap = jcc8(0x74);
-    if (reg16 == 0xFF) { B(0xC7); B(0x85); W(ENV_RAM_IRAM); W(imm); }
-    else { B(0x89); B(0x85 | (reg16 << 3)); W(ENV_RAM_IRAM); }
+    if (reg16 == 0xFF) { B(0xC7); B(0x85); W(SP_DISP); W(imm); }
+    else { B(0x89); B(0x85 | (reg16 << 3)); W(SP_DISP); }
     uint8_t *done = jcc8(0xEB);
     land8(wrap);
     emit_sp_wr_wrap(reg16, imm);
@@ -4319,17 +4333,15 @@ static void stack_read(uint8_t reg16) {
         FLAT_ES(); B(0x8B); B(0x86 | (reg16 << 3)); W(env->ram_delta);
         return;
     }
-    B(0x89); B(0xEF);                                      // mov di, bp
-    B(0x81); B(0xE7); W(ENV_RAM_MASK);                     // and di, ram_mask
-    B(0x81); B(0xFF); W(ENV_RAM_MASK);                     // cmp di, ram_mask
+    sp_check();
     if (COLD_FREE()) {
         uint8_t *j = jcc8(0x74);                           // je cold
-        B(0x8B); B(0x85 | (reg16 << 3)); W(ENV_RAM_IRAM);
+        B(0x8B); B(0x85 | (reg16 << 3)); W(SP_DISP);
         cold_add(j, here(), COLD_SP_RD, reg16, 0, 0, 0);
         return;
     }
     uint8_t *wrap = jcc8(0x74);
-    B(0x8B); B(0x85 | (reg16 << 3)); W(ENV_RAM_IRAM);
+    B(0x8B); B(0x85 | (reg16 << 3)); W(SP_DISP);
     uint8_t *done = jcc8(0xEB);
     land8(wrap);
     emit_sp_rd_wrap(reg16);
@@ -4341,17 +4353,15 @@ static void stack_xchg(uint8_t reg16) {
         FLAT_ES(); B(0x87); B(0x86 | (reg16 << 3)); W(env->ram_delta);
         return;
     }
-    B(0x89); B(0xEF);                                      // mov di, bp
-    B(0x81); B(0xE7); W(ENV_RAM_MASK);                     // and di, ram_mask
-    B(0x81); B(0xFF); W(ENV_RAM_MASK);                     // cmp di, ram_mask
+    sp_check();
     if (COLD_FREE()) {
         uint8_t *j = jcc8(0x74);                           // je cold
-        B(0x87); B(0x85 | (reg16 << 3)); W(ENV_RAM_IRAM);
+        B(0x87); B(0x85 | (reg16 << 3)); W(SP_DISP);
         cold_add(j, here(), COLD_SP_EX, reg16, 0, 0, 0);
         return;
     }
     uint8_t *wrap = jcc8(0x74);
-    B(0x87); B(0x85 | (reg16 << 3)); W(ENV_RAM_IRAM);
+    B(0x87); B(0x85 | (reg16 << 3)); W(SP_DISP);
     uint8_t *done = jcc8(0xEB);
     land8(wrap);
     emit_sp_ex_wrap(reg16);
