@@ -10419,11 +10419,13 @@ done:
     return 1;
 }
 
+uint16_t drc_sp_hint;
+
 int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
                   uint16_t out_off, uint16_t out_max, drc_result_t *res) {
     env_cache(e);
     // (one stack check a block: see sp_fast)
-    uint16_t sp1 = (uint16_t) (z80.sp - 1);
+    uint16_t sp1 = (uint16_t) ((drc_sp_hint ? drc_sp_hint : z80.sp) - 1);
     if (!RAM_LINEAR && !FLAT && !e->no_fast
             && (uint16_t) (sp1 - ENV_RAM_BASE) < ENV_RAM_WIN) {
         drc_result_t r1, r2;

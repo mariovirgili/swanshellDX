@@ -3693,7 +3693,16 @@ static void st_file_read(void) {
  * blocks translated that the file does not have are added at its end
  * (patch 312: the file only grows, also after a flush, and keeps the
  * blocks that could not be translated at the start).
+ * cvswan, sgswan (patch 325): each time blocks are added, one more record
+ * after them, SP and DYN_SP: where the game's stack was. At the start the
+ * last one is read first, and the blocks are translated for that SP
+ * (drc_sp_hint): their stack words in that mirror of the work RAM (drc.c
+ * sp_fast), not in the BIOS's at the start. (pc 2000h-7FFFh, or C000h
+ * and up: not code a plugin translates, so earlier ones skip it.)
  */
+#if defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
+#define DYN_SP 0xFD
+#endif
 #define DYN_CHUNK 510                   // (170 blocks a piece, in st_buf)
 static uint16_t dyn_dot;
 static uint32_t dyn_blocks;             // drc_stat_blocks when the file was read or written
@@ -3720,6 +3729,19 @@ static uint8_t dyn_path(uint8_t on) {
 static void dyn_load(void) {
     UINT br;
     if (gg_cpu_run != drc_z80_run || !dyn_path(1)) return;
+#ifdef DYN_SP
+    // (the last SP record first)
+    drc_sp_hint = 0;
+    if (f_open(&st_fp, rom_path, FA_READ) == FR_OK) {
+        if (f_read(&st_fp, buf, 4, &br) == FR_OK && br == 4
+                && buf[0] == 'D' && buf[1] == 'Y' && buf[2] == 'N' && buf[3] == ST_KIND)
+            while (f_read(&st_fp, buf, DYN_CHUNK, &br) == FR_OK && br >= 3)
+                for (uint16_t i = 0; i + 3 <= br; i += 3)
+                    if (buf[i + 2] == DYN_SP)
+                        drc_sp_hint = (uint16_t) (buf[i] | (buf[i + 1] << 8));
+        f_close(&st_fp);
+    }
+#endif
     if (f_open(&st_fp, rom_path, FA_READ) == FR_OK) {
         if (f_read(&st_fp, buf, 4, &br) == FR_OK && br == 4
                 && buf[0] == 'D' && buf[1] == 'Y' && buf[2] == 'N' && buf[3] == ST_KIND) {
@@ -3737,6 +3759,9 @@ static void dyn_load(void) {
     dyn_path(0);
     st_windows_restore();
     dyn_blocks = drc_stat_blocks;
+#ifdef DYN_SP
+    drc_sp_hint = 0;
+#endif
 }
 static void dyn_save(void) {
     uint16_t pos = 0, k;
@@ -3767,11 +3792,21 @@ static void dyn_save(void) {
             buf[0] = 'D'; buf[1] = 'Y'; buf[2] = 'N'; buf[3] = ST_KIND;
             if (f_write(&st_fp, buf, 4, &br) != FR_OK || br != 4) bad = 1;
         }
+        uint8_t added = 0;
         while (!bad) {
             st_windows_restore();               // (the table is read through them)
             if (!(k = drc_dyn_list(&pos, buf, DYN_CHUNK / 3))) break;
             if (f_write(&st_fp, buf, k * 3, &br) != FR_OK || br != k * 3) bad = 1;
+            added = 1;
         }
+#ifdef DYN_SP
+        if (added && !bad) {
+            buf[0] = (uint8_t) z80.sp; buf[1] = (uint8_t) (z80.sp >> 8); buf[2] = DYN_SP;
+            if (f_write(&st_fp, buf, 3, &br) != FR_OK || br != 3) bad = 1;
+        }
+#else
+        (void) added;
+#endif
         f_close(&st_fp);
         if (!bad)
             dyn_blocks = drc_stat_blocks;

@@ -332,6 +332,9 @@ uint16_t drc_emit_ntw_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off,
 #define DRC_TROW_ENTRY 2
 uint16_t drc_emit_trow_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off);
 
+/// SP to translate for, when not 0 (else z80.sp): the .dyn's blocks,
+/// translated before the game runs (see drc.c sp_fast, main.c dyn_load)
+extern uint16_t drc_sp_hint;
 int drc_translate(const drc_env_t *env, uint16_t pc, uint8_t *out,
                   uint16_t out_off, uint16_t out_max, drc_result_t *res);
 
