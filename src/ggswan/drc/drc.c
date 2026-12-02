@@ -4083,8 +4083,114 @@ static void exact_idle_exit(uint16_t target, uint16_t extra) {
     jmp_near(env->exit_off);
 }
 
+/*
+ * A wait loop that also turns a counter: Super Tennis' (Agassi) main loop,
+ * some 136 turns a frame, a fifth of its time:
+ *   back: DI / LD A,(flag) / CP n / JR NZ,ei        (block 1, idle 2)
+ *   pc:   LD A,(cnt) / INC A / AND 3 / LD (cnt),A / RL A / ADD A,lo /
+ *         LD L,A / LD H,hi / LD E,(HL) / INC HL / LD D,(HL) / PUSH DE /
+ *         POP IY / LD A,(IY+d1) / CP (IY+d2) / JR Z,ei   (block 2)
+ *   ei:   EI / JP back
+ * Each turn looks at one of 4 objects (pointers in ROM); while none of them
+ * changed (IY+d1 == IY+d2 for all 4), a turn only moves cnt on by one. At
+ * the JR Z taken, with flag still n and no interrupt waiting, whole turns
+ * are skipped: m of them, cnt += m (mod 4), cycles -= m T, leaving at least
+ * one full turn and the one the run stops in to run for real (registers,
+ * the stack byte PUSH DE writes, R and where the run stops: as turn by turn)
+ */
+static uint8_t rr_poll;
+static uint16_t rr_target, rr_flag, rr_cnt, rr_obj[4];
+static uint8_t rr_n, rr_d1, rr_d2;
+
+static uint16_t rr_ram(uint16_t a) { return (uint16_t) ((a & 0x1FFF) + 0xC000 + env->ram_delta); }
+
+static uint8_t rr_poll_match(int n, uint16_t pc) {
+#ifdef GGSWAN_COLECO
+    (void) n; (void) pc;
+    return 0;
+#else
+    static const uint8_t sig[] = {
+        0x3A, 0, 0, 0x3C, 0xE6, 0x03, 0x32, 0, 0, 0xCB, 0x17, 0xC6, 0,
+        0x6F, 0x26, 0, 0x5E, 0x23, 0x56, 0xD5, 0xFD, 0xE1,
+        0xFD, 0x7E, 0, 0xFD, 0xBE, 0, 0x28 };
+    if (n != 16 || pc < 8 || (pc & 0x3FFF) > 0x3FC0 || ins[n - 1].pc != (uint16_t) (pc + 28))
+        return 0;
+    for (uint8_t k = 0; k < sizeof sig; k++)
+        if (sig[k] && rd(pc + k) != sig[k]) return 0;
+    uint16_t cnt = rd(pc + 1) | (rd(pc + 2) << 8);
+    if (cnt < 0xC000 || (rd(pc + 7) | (rd(pc + 8) << 8)) != cnt) return 0;
+    uint16_t ei = (uint16_t) (pc + 30 + (int8_t) rd(pc + 29));
+    uint16_t back = (uint16_t) (pc - 8);
+    if ((ei >> 14) != (pc >> 14) || !ROM_CODE_ADDR(ei)
+            || rd(ei) != 0xFB || rd(ei + 1) != 0xC3 || (rd(ei + 2) | (rd(ei + 3) << 8)) != back)
+        return 0;
+    if (rd(back) != 0xF3 || rd(back + 1) != 0x3A || rd(back + 4) != 0xFE || rd(back + 6) != 0x20
+            || (uint16_t) (back + 8 + (int8_t) rd(back + 7)) != ei)
+        return 0;
+    uint16_t flag = rd(back + 2) | (rd(back + 3) << 8);
+    uint16_t tab = (uint16_t) ((rd(pc + 15) << 8) | rd(pc + 12));
+    uint8_t d1 = rd(pc + 24), d2 = rd(pc + 27);
+    if (flag < 0xC000 || (rd(pc + 12) & 0x80) || d1 > 0x7F || d2 > 0x7F
+            || (tab >> 14) != (pc >> 14) || !ROM_CODE_ADDR(tab))
+        return 0;
+    for (uint8_t k = 0; k < 4; k++) {
+        uint16_t o = rd(tab + 2 * k) | (rd(tab + 2 * k + 1) << 8);
+        if (o < 0xC000 || o > 0xDF00) return 0;
+        rr_obj[k] = o;
+    }
+    rr_target = ei; rr_flag = flag; rr_cnt = cnt; rr_n = rd(back + 5);
+    rr_d1 = d1; rr_d2 = d2;
+#ifdef GGSWAN_HOST
+    { extern char *getenv(const char *); extern int printf(const char *, ...);
+      if (getenv("GGSWAN_IDLELOG")) printf("RRPOLL %04X\n", pc); }
+#endif
+    return 1;
+#endif
+}
+
+static void rr_poll_skip(uint16_t extra) {
+    // T: block 1 not taken (DI 4, LD A,(nn) 13, CP n 7, JR NZ 7), this
+    // block, EI 4 / JP 10
+    uint16_t t = (uint16_t) (31 + cyc + extra + 14);
+    if (cyc + extra != 158) return;      // (the block as matched, counted in one go)
+    materialize();
+    uint8_t *no[8];
+    uint8_t k = 0;
+    B(0x80); B(0x3E); W(ZA(irq)); B(0);                  // cmp byte [irq], 0
+    no[k++] = jcc8(0x75);                                // jne no
+    B(0x80); B(0x3E); W(rr_ram(rr_flag)); B(rr_n);       // cmp byte [flag], n
+    no[k++] = jcc8(0x75);                                // jne no
+    B(0x8B); B(0x36); W(SA(cycles));                     // mov si, [cycles]
+    B(0x81); B(0xEE); W((uint16_t) (cyc + extra + 1));   // sub si, block + 1 (c - 1)
+    B(0x81); B(0xFE); W((uint16_t) (2 * t));             // cmp si, 2 T
+    no[k++] = jcc8(0x7C);                                // jl no (no whole turn to skip)
+    B(0x50);                                             // push ax
+    uint8_t *nop[4];
+    for (uint8_t j = 0; j < 4; j++) {
+        B(0xA0); W(rr_ram((uint16_t) (rr_obj[j] + rr_d1)));        // mov al, [o + d1]
+        B(0x3A); B(0x06); W(rr_ram((uint16_t) (rr_obj[j] + rr_d2)));   // cmp al, [o + d2]
+        nop[j] = jcc8(0x75);                             // jne pop
+    }
+    B(0x52);                                             // push dx
+    B(0x89); B(0xF0);                                    // mov ax, si
+    B(0x31); B(0xD2);                                    // xor dx, dx
+    B(0xBE); W(t);                                       // mov si, T
+    B(0xF7); B(0xF6);                                    // div si (ax = (c - 1) / T >= 2)
+    B(0x48);                                             // dec ax (m)
+    B(0x69); B(0xF0); W(t);                              // imul si, ax, T
+    B(0x29); B(0x36); W(SA(cycles));                     // sub [cycles], si
+    B(0x02); B(0x06); W(rr_ram(rr_cnt));                 // add al, [cnt]
+    B(0x24); B(0x03);                                    // and al, 3
+    B(0xA2); W(rr_ram(rr_cnt));                          // mov [cnt], al
+    B(0x5A);                                             // pop dx
+    for (uint8_t j = 0; j < 4; j++) land8(nop[j]);
+    B(0x58);                                             // pop ax
+    for (uint8_t j = 0; j < k; j++) land8(no[j]);
+}
+
 // Taken branch to target: loop back inside the block when possible
 static void branch_to(uint16_t target, uint16_t extra) {
+    if (rr_poll && target == rr_target) rr_poll_skip(extra);
     if ((idle_block == 1 && target == block_pc) || (idle_block == 2 && target == idle_target)) {
         idle_exit(target, extra);
         return;
@@ -9899,6 +10005,7 @@ int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
 
     // generate
     idle_block = is_idle(n, pc, ram);
+    rr_poll = !ram && rr_poll_match(n, pc);
     cold_off = env->no_fast;
     cold_isl = 0;
 retry_gen:

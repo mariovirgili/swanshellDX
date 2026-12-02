@@ -585,6 +585,8 @@ def h_code(uc, addr, size, ud):
         if jst[0] and addr != jst[1]: c += jst[0]     # the jump before this one was taken
         jst[0] = ex; jst[1] = addr + size; jst[2] = addr
     st['cyc'] += c
+    if STUBPROF and 0x40000 <= addr < 0xA0000 and (addr & 0xFFFF) < 0x1110 and st['frame'] >= STUBPROF:
+        stubprof[addr & 0xFFFF] += c; stubprof_n[addr & 0xFFFF] += 1
     # WSRUN_STUCK=cycles: a frame that takes more than that many (a loop
     # that does not end): where it is, and stop
     if STUCK and st['cyc'] - st.get('f0', 0) > STUCK:
@@ -662,6 +664,22 @@ blk_c = collections.Counter(); blk_starts = []; blk_info = []; last_tr = [None]
 PSW = syms['psram_write']
 STUBX = os.environ.get('WSRUN_STUBX'); stub_n = collections.Counter()
 DYNX = os.environ.get('WSRUN_DYNX'); dyn_c = collections.Counter(); dyn_last = {}; dyn_sites = collections.Counter(); prev_addr = [0]
+# WSRUN_STUBPROF=frame: from that frame, the cycles of each instruction of
+# the stubs at the start of the code banks (printed at the end)
+STUBPROF = int(os.environ.get('WSRUN_STUBPROF', '0')); stubprof = collections.Counter(); stubprof_n = collections.Counter()
+def _stubprof_report():
+    import capstone
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_16)
+    code = bytes(uc.mem_read(0x40000, 0x1110)); fr = max(1, st['frame'] - STUBPROF)
+    for lo, hi, nm in STUBS:
+        tot = sum(v for k, v in stubprof.items() if lo <= k < hi)
+        if tot < 100 * fr: continue
+        print('stub %s: %.0f cycles a frame' % (nm, tot / fr))
+        for ins in md.disasm(code[lo:hi], lo):
+            if stubprof_n[ins.address]:
+                print('  %04X %6.1f/f %6.1f cyc/f  %s %s' % (ins.address, stubprof_n[ins.address] / fr, stubprof[ins.address] / fr, ins.mnemonic, ins.op_str))
+if STUBPROF:
+    import atexit; atexit.register(_stubprof_report)
 LINKX = os.environ.get('WSRUN_LINKX'); link_c = collections.Counter(); link_sites = collections.Counter()
 DUMPB = os.environ.get('WSRUN_DUMPBLK'); dump_n = collections.Counter()
 MNEM = os.environ.get('WSRUN_MNEM'); mn_c = collections.Counter(); mn_cache = {}
