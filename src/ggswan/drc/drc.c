@@ -3802,7 +3802,7 @@ static void decode(uint16_t pc, ins_t *I) {
                 // (S, Z, P go through unchanged: live after = live before;
                 // emit reads them from AH only when they are live)
                 I->fwrite = FH | FN | FC; I->fread = y >= 2 ? FC : 0; return;
-            case 4: I->step = 1; I->fread = FALL; return;     // DAA
+            case 4: I->fwrite = FALL; I->fread = FC | FN | FH; return;   // DAA
             case 5: I->fwrite = FH | FN; I->fread = FS | FZ | FP | FC; return;   // CPL
             case 6: I->fwrite = FH | FN | FC; I->fread = FS | FZ | FP; return;   // SCF
             case 7: I->fwrite = FH | FN | FC; I->fread = FS | FZ | FP | FC; return; // CCF
@@ -5909,6 +5909,33 @@ unprefixed:;
                 B(0xD0); B(rot[y]);
                 B(0x9F);
                 B(0x80); B(0xE4); B(0xD5);
+                fkind = K_AH;
+                cyc += 4;
+                return 1;
+            }
+            case 4: {   // DAA
+                /*
+                 * As core/z80.c daa(): the correction (6 if H or the low
+                 * digit > 9, 60h if C or A > 99h) added (N = 0) or taken
+                 * off (N = 1); C as the correction's 60h; H: the low digit
+                 * > 9 (adding), H and the low digit < 6 (taking off); S Z
+                 * P of A; N kept. Checked on its 4096 inputs against the
+                 * interpreter (patch 321). AX = AF in and out; SI, DI.
+                 * Enduro Racer counts its time with it, interpreted 7
+                 * times a frame before.
+                 */
+                static const uint8_t daa_x86[115] = {
+                    0x89, 0xC6, 0x31, 0xFF, 0x88, 0xC4, 0x80, 0xE4, 0x0F, 0x80, 0xFC, 0x0A, 0x72, 0x08, 0x81, 0xCF,
+                    0x00, 0x10, 0xB4, 0x06, 0xEB, 0x1D, 0x80, 0xFC, 0x06, 0xB4, 0x00, 0x73, 0x0E, 0xF7, 0xC6, 0x00,
+                    0x10, 0x74, 0x10, 0x81, 0xCF, 0x00, 0x20, 0xB4, 0x06, 0xEB, 0x08, 0xF7, 0xC6, 0x00, 0x10, 0x74,
+                    0x02, 0xB4, 0x06, 0xF7, 0xC6, 0x00, 0x01, 0x75, 0x04, 0x3C, 0x9A, 0x72, 0x07, 0x80, 0xCC, 0x60,
+                    0x81, 0xCF, 0x00, 0x01, 0xF7, 0xC6, 0x00, 0x02, 0x75, 0x08, 0x00, 0xE0, 0x81, 0xE7, 0x00, 0x11,
+                    0xEB, 0x10, 0x28, 0xE0, 0x81, 0xE7, 0x00, 0x21, 0xF7, 0xC7, 0x00, 0x20, 0x74, 0x04, 0x81, 0xF7,
+                    0x00, 0x30, 0x08, 0xC0, 0x9F, 0x80, 0xE4, 0xC4, 0xF7, 0xC6, 0x00, 0x02, 0x74, 0x03, 0x80, 0xCC,
+                    0x02, 0x09, 0xF8
+                };
+                need_ah(live);
+                for (uint8_t k = 0; k < sizeof daa_x86; k++) B(daa_x86[k]);
                 fkind = K_AH;
                 cyc += 4;
                 return 1;

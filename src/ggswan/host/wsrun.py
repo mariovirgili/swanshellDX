@@ -437,10 +437,52 @@ def st_compare():
             if runs and i - runs[-1][1] <= 8: runs[-1][1] = i
             else: runs.append([i, i])
         print('  %s: %d bytes differ: %s' % (nm, len(d), ' '.join('%04X-%04X' % (x, y) for x, y in runs[:40])))
+# WSRUN_LEPROBE=present_line: why gg_line_event was called (the LINE
+# stub's fast case refused), counted by the reason gg_fast_line would give
+le_hist = {}
+def h_leprobe(uc, a, sz, n):
+    if st['frame'] < 100: return
+    ax = uc.reg_read(UC_X86_REG_AX); dx = uc.reg_read(UC_X86_REG_DX)
+    left = (dx << 16 | ax); left = left - (1 << 32) if left & 0x80000000 else left
+    g = syms['gg']; rd = lambda ad, k=1: int.from_bytes(uc.mem_read(ad, k), 'little')
+    started = rd(g + 30, 2); fg = rd(g + 34, 4)
+    r = rd(g + 10); lc = rd(g + 24); lirq = rd(g) & 0x10; pend = rd(g + 23); e = started + lc
+    pres = int(os.environ['WSRUN_LEPROBE'])
+    why = ('left>0' if left > 0 else 'late' if left <= -228 else 'start' if started == 0 else 'r>=128' if r >= 128
+           else 'nearend' if e + r + 1 >= pres - 1 else 'noirq' if not lirq else 'given' if fg != (e * 228) & 0xFFFF else 'ok?')
+    z = syms['z80']; d = syms['drc_st']
+    if why == 'ok?':
+        why = ('halted' if rd(z + 29) else 'ei_pending' if rd(z + 30) else 'reason%d' % rd(d + 24) if rd(d + 24)
+               else 'im2/stack' if rd(z + 26) and rd(z + 28) == 2 else 'sp=%04X' % rd(z + 20, 2))
+    k = (why, r, started if why in ('given', 'left>0') else e)
+    le_hist[k] = le_hist.get(k, 0) + 1
+if os.environ.get('WSRUN_LEPROBE'):
+    uc.hook_add(UC_HOOK_CODE, h_leprobe, 'le', syms['gg_line_event'], syms['gg_line_event'])
+    import atexit
+    atexit.register(lambda: print('line events (why, reg10, line):', sorted(le_hist.items(), key=lambda x: -x[1])[:25]))
+# WSRUN_STUBTRACE=1: in the LINE stub, which check sent it to the
+# common exit (the offset of the last instruction run before it)
+stub_hist = {}; stub_last = [0]
+def h_stub(uc, a, sz, n):
+    off = a & 0xFFFF
+    if off == 0x780 + 14 and stub_last[0]:
+        stub_hist[stub_last[0]] = stub_hist.get(stub_last[0], 0) + 1
+    stub_last[0] = off if off != 0x780 + 14 else 0
+if os.environ.get('WSRUN_STUBTRACE'):
+    for _b in range(6):
+        uc.hook_add(UC_HOOK_CODE, h_stub, 'stub', 0x40000 + _b * 0x10000 + 0x780, 0x40000 + _b * 0x10000 + 0x8FF)
+    import atexit
+    def _stub_report():
+        print('LINE stub: last offset before common:', sorted(stub_hist.items(), key=lambda x: -x[1])[:12])
+        b = bytes(uc.mem_read(0x40780, 0x180)); print('stub bytes:', b.hex())
+    atexit.register(_stub_report)
 for _n in ('state_save', 'state_load'):
     if _n in syms:
         uc.hook_add(UC_HOOK_CODE, h_state, _n, syms[_n], syms[_n])
 KEYSYM = syms['gg'] + 0   # (gg.keys: found below)
+# gg.keys: 6Ch in gg_t; smsswan's VDP state is longer (the active lines,
+# present_m1 at 6Ch there), so 74h (act_sq: smsswan only)
+KEYOFF = 0x74 if 'act_sq' in syms else 0x6C
 
 trail = collections.deque(maxlen=40)
 jst = [0, 0, 0, 0]   # taken-jump extra, the address after it, the last address, a jump
@@ -479,7 +521,7 @@ def h_code(uc, addr, size, ud):
     if addr in WATCH:
         # WSRUN_WATCH=function,...: every call, with the Game Gear frame and
         # line, the bytes in the log of deferred VRAM writes and the caller
-        gf = int.from_bytes(uc.mem_read(syms['gg'] + 0x6C, 4), 'little')
+        gf = int.from_bytes(uc.mem_read(syms['gg'] + KEYOFF, 4), 'little')
         sp = (uc.reg_read(UC_X86_REG_SS) << 4) + uc.reg_read(UC_X86_REG_SP)
         ret = int.from_bytes(uc.mem_read(sp, 2), 'little') + (int.from_bytes(uc.mem_read(sp + 2, 2), 'little') << 4)
         print('   WATCH %s: frame %d (Game Gear %d), log %d bytes, Z80 pc %04X, called from %s' % (
@@ -512,7 +554,7 @@ def h_code(uc, addr, size, ud):
         for pk in os.environ.get('WSRUN_POKE1', '').split(','):
             if pk and int(pk.split(':')[0]) == fr:
                 uc.mem_write(syms[pk.split(':')[1]], bytes([int(pk.split(':')[2], 16)]))
-        uc.mem_write(syms['gg'] + 0x6C, bytes([pending_keys[0]]))   # gg.keys (read_keys: none here)
+        uc.mem_write(syms['gg'] + KEYOFF, bytes([pending_keys[0]]))   # gg.keys (read_keys: none here)
         if fr in WS_KEYS: ws_keys[0] = WS_KEYS[fr]
         if os.environ.get('WSRUN_STDBG') and 'st_held' in syms and fr % 10 == 0: print('ST', fr, ws_keys[0], [uc.mem_read(syms[n], 1)[0] for n in ('st_held', 'st_req', 'st_wait', 'st_t0', 'vblanks')])
         if SF_TYPE: sf_type(fr)
@@ -774,7 +816,7 @@ while st['frame'] < FRAMES:
         if DUMP:
             # WSRUN_DUMP=dir: the Game Gear RAM (8000h) at every 50th
             # Game Gear frame (gg.frame), to compare two builds
-            gf = int.from_bytes(uc.mem_read(syms['gg'] + 0x6C, 4), 'little')
+            gf = int.from_bytes(uc.mem_read(syms['gg'] + KEYOFF, 4), 'little')
             if gf % 50 == 0 and gf not in dumped:
                 dumped.add(gf)
                 open('%s/ram%05d.bin' % (DUMP, gf), 'wb').write(bytes(uc.mem_read(0x8000, 0x2000)))
