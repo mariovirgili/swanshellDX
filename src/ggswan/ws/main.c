@@ -3591,6 +3591,16 @@ static void read_keys(uint16_t k) {
     if (k & WS_KEY_B) g |= GG_KEY_1;
     if (k & WS_KEY_A) g |= GG_KEY_2;
 #endif
+#ifdef GGSWAN_MSX
+    // (msxswan: X2 and X4, or X1 and X3, held together - easy on the WS's
+    // four X buttons, a diagonal with the thumb - are none of the two, as
+    // on a joystick: Konami's games take left and right at once for F1,
+    // their pause (Parodius, 4ED4h), and up and down for nothing)
+    if ((g & (GG_KEY_LEFT | GG_KEY_RIGHT)) == (GG_KEY_LEFT | GG_KEY_RIGHT))
+        g &= (uint8_t) ~(GG_KEY_LEFT | GG_KEY_RIGHT);
+    if ((g & (GG_KEY_UP | GG_KEY_DOWN)) == (GG_KEY_UP | GG_KEY_DOWN))
+        g &= (uint8_t) ~(GG_KEY_UP | GG_KEY_DOWN);
+#endif
 #if defined(GGSWAN_SF7000) && !defined(GGSWAN_HOST)
     // sfswan: START shows and hides the keyboard, when it is let go
     // (unless a Y button was held with it: START + Y1 (Y up) is the way
