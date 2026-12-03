@@ -407,6 +407,9 @@ uint32_t msx_cache_hits, msx_cache_misses, msx_cache_evictions;
 #define MSX_CACHE_COUNT(x) ((void)0)
 #endif
 static uint16_t msx_cart_seg[8];
+/// the PSRAM bank behind linear segment MSX_LIN_SEG (main: before the ROM
+/// is loaded)
+uint16_t msx_lin_bank;
 
 #ifndef GGSWAN_HOST
 static void msx_copy_8k_asm(uint16_t dst_off, uint16_t src_off) {
@@ -437,6 +440,11 @@ static void msx_win_reset(void) {
 }
 
 const uint8_t GGFAR *gg_platform_msx_bank8(uint8_t page8, uint8_t bank8) {
+    if (msx.rom_banks8 > 8 && msx.rom_banks8 <= MSX_LIN_BANKS * 8) {
+        // (a MegaROM of up to 128 KiB: in the linear area, all its banks)
+        msx_cart_seg[page8] = (uint16_t) (MSX_LIN_SEG + ((uint16_t) bank8 << 9) - ((uint16_t) page8 << 9));
+        return MK_FP((uint16_t) (MSX_LIN_SEG + ((uint16_t) bank8 << 9)), 0);
+    }
     if (msx.rom_banks8 <= 8) {
         outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
         msx_cart_seg[page8] = (uint16_t) (0x3000u + ((uint16_t) bank8 << 9) - ((uint16_t) page8 << 9));
@@ -3956,7 +3964,8 @@ static uint16_t load_rom(const char *path) {
         fail("ROM SIZE", size);
     uint8_t banks8 = (uint8_t) ((size + 0x1FFFUL) >> 13);
     if (!banks8) banks8 = 1;
-    uint16_t dst_first = banks8 <= 8 ? MSX_CART_BANK : MSX_ROM_FIRST_BANK;
+    uint16_t dst_first = banks8 <= 8 ? MSX_CART_BANK
+        : banks8 <= MSX_LIN_BANKS * 8 ? msx_lin_bank : MSX_ROM_FIRST_BANK;
     uint32_t total = (uint32_t) banks8 << 13;
     for (uint32_t done = 0; done < total; done += 0x2000) {
         unsigned int br = 0;
@@ -4242,7 +4251,11 @@ static void exit_check(uint16_t k) {
 // kept wrote over its code (patch 302: a hang), so cvswan and sgswan had
 // their second part in the code cache's last bank, one bank less for the
 // cache. main() checks that the game's banks end below them.
+#ifdef GGSWAN_MSX
+#define ST_BANK(p) (drc_code_bank() - 1u - MSX_LIN_BANKS - (p))   // (below the cartridge's linear banks)
+#else
 #define ST_BANK(p) (drc_code_bank() - 1u - (p))
+#endif
 static void st_window(uint8_t p) {
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, ST_BANK(p));
@@ -5597,6 +5610,10 @@ int main(void) {
     text_print("SD OK");
     t_sd = t_frames();
 
+#ifdef GGSWAN_MSX
+    msx_lin_bank = (((uint16_t) inportb(0xC0 /* linear bank */) << 4)
+        | (MSX_LIN_SEG >> 12)) & (old_mask & NILE_SEG_MASK_ROM_MASK);
+#endif
     uint16_t banks = load_rom(rom_path);
     t_rom = t_frames();
 #ifdef GGSWAN_SF7000
@@ -5675,7 +5692,8 @@ int main(void) {
         if (low < GG_PSRAM_FIRST_BANK + SF_BANKS)
             fail("CODE BANK", code_bank);
 #elif defined(GGSWAN_MSX)
-        if (code_bank < MSX_ROM_FIRST_BANK + (banks > 8 ? ((banks + 7) >> 3) : 0))
+        if (low - MSX_LIN_BANKS < MSX_ROM_FIRST_BANK + (banks > 8 ? ((banks + 7) >> 3) : 0)
+                || msx_lin_bank + MSX_LIN_BANKS != code_bank)
             fail("CODE BANK", code_bank);
 #else
         if (low < GG_PSRAM_FIRST_BANK + ((banks + 3) >> 2))

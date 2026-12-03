@@ -51,7 +51,9 @@ uint16_t drc_entry[2];   // far pointer used by drc_enter: offset, segment
 #define STUB_TROW   0x0E90   // OUTI x 3 / OUT (BEh),A: a tile row (drc.c)
 #define STUB_CRAM   0x01E0   // a byte to CRAM
 #define STUB_OUTI   0x0240   // (OUTD: + DRC_OUTD_DELTA)
-#ifdef GGSWAN_SG1000
+#if defined(GGSWAN_MSX)
+#define STUB_LDI    0x05C0   // (LDD: + DRC_LDD_DELTA; msxswan: its low RAM path)
+#elif defined(GGSWAN_SG1000)
 #define STUB_LDI    0x0600   // (LDD: + DRC_LDD_DELTA)
 #else
 #define STUB_LDI    0x1220   // (LDD: + DRC_LDD_DELTA; GG/SMS: word-copy + LDD fast)
@@ -2674,7 +2676,7 @@ static void check_end(uint16_t pc, int16_t used) {
 #ifndef GGSWAN_HOST
 _Static_assert(HASH_SIZE == 8192 && T_PC == 0 && T_OFF == 0x4000
                && T_BANK == 0x8000 && T_CODE == 0xA000, "G3 asm: table layout");
-_Static_assert(DRC_TABLE_SEG == 0xA000 && DRC_CODE_SEG == 0x4000, "G3 asm: segments");
+_Static_assert(DRC_TABLE_SEG == 0xA000 && (DRC_CODE_SEG >> 8) == DRC_CODE_SEG_HI, "G3 asm: segments");
 _Static_assert(RAM_KEY == 0xFE && DRC_NOT_TRANSLATED == 1, "G3 asm: keys");
 _Static_assert(PROF_CODE == 1 && PROF_DISPATCH == 2, "G3 asm: prof_phase");
 #ifdef GGSWAN_SG1000
@@ -3051,7 +3053,7 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
         "movb %%es:0xA000(%%bx), %%ch\n\t"
         "popw %%es\n\t"
         "shlb $4, %%ch\n\t"
-        "addb $0x40, %%ch\n\t"
+        "addb $" DRC_CODE_SEG_HI_S ", %%ch\n\t"
         "xorb %%cl, %%cl\n\t"
         "movw %%cx, %c[ent]+2\n\t"
         "movw %%ax, %%bx\n\t"

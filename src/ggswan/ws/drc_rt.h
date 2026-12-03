@@ -14,8 +14,25 @@
 
 /// Segments of the linear ROM area where the code cache is executed
 /// (DRC_CODE_BANKS banks of 64 KiB)...
+#ifdef GGSWAN_MSX
+// msxswan: the code cache in 6000h-9FFFh (four banks); in 4000h-5FFFh, the
+// cartridge's ROM when it is a MegaROM of up to 128 KiB (MSX_LIN_SEG):
+// all of its 8 KiB banks are seen at once there, none copied (main.c
+// gg_platform_msx_bank8)
+#define DRC_CODE_SEG 0x6000u
+#define DRC_CODE_BANKS 4
+#define DRC_CODE_SEG_HI 0x60
+#define MSX_LIN_SEG 0x4000u
+#define MSX_LIN_BANKS 2
+#else
 #define DRC_CODE_SEG 0x4000u
 #define DRC_CODE_BANKS 6
+#define DRC_CODE_SEG_HI 0x40
+#endif
+#define DRC_STR_(x) #x
+#define DRC_STR(x) DRC_STR_(x)
+/// (the code segment's high byte, for the dispatcher's asm)
+#define DRC_CODE_SEG_HI_S DRC_STR(DRC_CODE_SEG_HI)
 /// (the banks the cache fills: all of them since patch 314, the state kept
 /// is below the cache's banks, main.c ST_BANK; before, sgswan and cvswan
 /// left the last one to it)
@@ -133,6 +150,8 @@ int32_t drc_z80_run(int32_t cycles);
 #define MSX_RAM_BANK       2
 #define MSX_CART_BANK      3
 #define MSX_ROM_FIRST_BANK 4
+/// the PSRAM bank behind linear segment MSX_LIN_SEG (main.c)
+extern uint16_t msx_lin_bank;
 #endif
 #ifndef GGSWAN_SF7000
 /// .dyn (main.c): translate the block at pc of bank now (1: it is there)

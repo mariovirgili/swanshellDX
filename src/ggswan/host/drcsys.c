@@ -41,10 +41,12 @@ void *MK_FP(uint16_t seg, uint16_t off) {
         return sram + (uint32_t) (b & 7) * 65536 + off;
     case 0x2000: return psram + (uint32_t) (inportw(0xD2) & 31) * 65536 + off;
     case 0x3000: return psram + (uint32_t) (inportw(0xD4) & 31) * 65536 + off;
-    case 0x4000: case 0x5000: case 0x6000: case 0x7000: case 0x8000: case 0x9000:
-    case 0xA000: case 0xB000:
-        return psram + (20 + ((seg - 0x4000) >> 12)) * 65536 + off;
-    default: return iram + seg * 16 + off;
+    default:
+        // the linear area: from bank 20 at 4000h (any segment: msxswan's
+        // cartridge banks are at 4000h + 200h a bank)
+        if (seg >= 0x4000 && seg < 0xC000)
+            return psram + 20 * 65536 + (uint32_t) (seg - 0x4000) * 16 + off;
+        return iram + seg * 16 + off;
     }
 }
 uint16_t ws_keypad_scan(void) { return 0; }
@@ -377,7 +379,9 @@ int sys_init(const char *path, int use_drc, int every_line) {
         static uint8_t tmp_cart[512 * 1024];
         n = fread(tmp_cart, 1, sizeof(tmp_cart), f);
         fclose(f);
-        uint16_t dst_bank = n <= 65536 ? MSX_CART_BANK : MSX_ROM_FIRST_BANK;
+        msx_lin_bank = 20;   // (MK_FP above: the linear area's first bank)
+        uint16_t dst_bank = n <= 65536 ? MSX_CART_BANK
+            : n <= MSX_LIN_BANKS * 65536UL ? msx_lin_bank : MSX_ROM_FIRST_BANK;
         memcpy(psram + dst_bank * 65536, tmp_cart, n);
     }
     uint16_t banks = n ? (uint16_t) ((n + 0x1FFF) >> 13) : 0;
@@ -393,7 +397,7 @@ int sys_init(const char *path, int use_drc, int every_line) {
     sound_init();
     if (use_drc) {
         drc_no_fast = getenv("GGSWAN_NOFAST") != NULL;   // (X4 at start on the WS)
-        drc_rt_init(20);
+        drc_rt_init(20 + ((DRC_CODE_SEG - 0x4000) >> 12));
         // the same start-up checks as main.c
         if (*((const uint8_t __far*) MK_FP(DRC_CODE_SEG, 0)) != 0xC6) { printf("CODE READ failed\n"); return 0; }
         { uint8_t bad = drc_rt_test_banks(); if (bad) { printf("BANK TEST failed: %d\n", bad); return 0; } }

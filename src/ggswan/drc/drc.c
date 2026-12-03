@@ -2894,7 +2894,53 @@ uint16_t drc_emit_ldi_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0x59);                                     // pop cx
         B(0x29); B(0xC1);                            // sub cx, ax (BC - k)
         B(0xE9); W((uint16_t) (flags - (o + 2)));    // jmp flags
+#ifdef GGSWAN_MSX
+        /*
+         * msxswan: a destination in the low RAM (0000h-DFFFh, a page of
+         * the slot of the RAM: key FFh), the run inside one page, the
+         * source inside one: rep movsb through the RAM window (segment
+         * 1000h, the Z80's addresses), as the writes of MSX_LOW_RAM_NATIVE
+         * (byte after byte forwards: the same as the LDIs, overlapping or
+         * not). Saves the STEP helper for Salamander's LDIRs of 2 bytes,
+         * some 650 a frame in play.
+         */
+        land8(n1);
+        B(0x89); B(0xD6);                            // mov si, dx
+        B(0xC1); B(0xEE); B(13);                     // shr si, 13 (the page)
+        B(0x80); B(0xBC); W(SA(msx_keys)); B(0xFF);  // cmp byte [si + msx_keys], FFh
+        uint8_t *m0 = jcc8(0x75);                    // jne loop
+        B(0x89); B(0xD6);                            // mov si, dx
+        B(0x81); B(0xE6); W(0x1FFF);                 // and si, 1FFFh
+        B(0x01); B(0xFE);                            // add si, di
+        B(0x81); B(0xFE); W(0x2000);
+        uint8_t *m1 = jcc8(0x77);                    // ja loop (next page)
+        B(0x89); B(0xDE);                            // mov si, bx
+        B(0x81); B(0xE6); W(0x1FFF);                 // and si, 1FFFh
+        B(0x01); B(0xFE);                            // add si, di
+        B(0x81); B(0xFE); W(0x2000);
+        uint8_t *m2 = jcc8(0x77);                    // ja loop (next page)
+        B(0x51);                                     // push cx
+        B(0x89); B(0xF9);                            // mov cx, di (k)
+        B(0x89); B(0xD7);                            // mov di, dx
+        B(0x89); B(0xDE);                            // mov si, bx
+        B(0x1E); B(0x06); B(0x1F);                   // push ds; push es; pop ds (the source's)
+        B(0x68); W(0x1000); B(0x07);                 // push 1000h; pop es (the RAM window)
+        B(0xFC);                                     // cld
+        B(0xF3); B(0xA4);                            // rep movsb
+        B(0x1F);                                     // pop ds (data)
+        B(0x1E); B(0x07);                            // push ds; pop es
+        B(0x89); B(0xF0);                            // mov ax, si
+        B(0x29); B(0xD8);                            // sub ax, bx (k)
+        B(0x89); B(0xF3);                            // mov bx, si (HL + k)
+        B(0x01); B(0xC2);                            // add dx, ax (DE + k)
+        B(0x59);                                     // pop cx
+        B(0x29); B(0xC1);                            // sub cx, ax (BC - k)
+        B(0xE9); W((uint16_t) (flags - (o + 2)));    // jmp flags
+        land8(m0); land8(m1); land8(m2);
+        land8(n0); land8(n2); land8(n3);
+#else
         land8(n0); land8(n1); land8(n2); land8(n3);
+#endif
         B(0xE9); W((uint16_t) (loop - (o + 2)));     // jmp loop
 #endif
     }
@@ -3165,6 +3211,18 @@ static void sf_ram_bank(uint16_t bank) {
     B(0x58);                                         // pop ax
 }
 #endif
+#ifdef GGSWAN_MSX
+// msxswan: the RAM window on the VRAM's bank (1) or back on the RAM's (0),
+// AX kept (the run stubs below: the VRAM is written through it)
+static void msx_win_vram(uint8_t on) {
+    if (env->msx_vbank == 0xFFFF)
+        return;
+    B(0x50);                                         // push ax
+    B(0xB8); W(on ? env->msx_vbank : env->msx_rbank); // mov ax, bank
+    B(0xE7); B(0xD0);                                // out D0h, ax
+    B(0x58);                                         // pop ax
+}
+#endif
 static void sg_addr_next(void) {
     B(0x46);                                         // inc si
     B(0x81); B(0xE6); W(0x3FFF);                     // and si, 3FFFh
@@ -3332,6 +3390,15 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0x81); B(0xFE); W((uint16_t) (smask + 1u)); // cmp si, smask + 1
         uint8_t *b0 = jcc8(0x77);                    // ja bail
         uint8_t *b1 = 0;
+#ifdef GGSWAN_MSX
+        // (a source in the RAM window, the MSX's low RAM: not here, the
+        // window is the VRAM's while copying)
+        B(0x89); B(0xDE);                            // mov si, bx
+        B(0xC1); B(0xC6); B(0x04);                   // rol si, 4
+        B(0x83); B(0xE6); B(0x0E);                   // and si, 0Eh
+        B(0x81); B(0xBC); W(ENV_SEGTAB); W(0x1000);  // cmp word [si + segtab], 1000h
+        b1 = jcc8(0x74);                             // je bail
+#endif
         if (c_cv_megacart) {
             B(0x81); B(0xFB); W(0xFC00);             // cmp bx, FC00h
             b1 = jcc8(0x73);                         // jae bail
@@ -3359,8 +3426,16 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0xC1); B(0xC6); B(ENV_SEGTAB_1K ? 0x07 : 0x04); // rol si, 7 / 4
         B(0x83); B(0xE6); B(ENV_SEGTAB_1K ? 0x7E : 0x0E); // and si, 7Eh / 0Eh
         B(0x8B); B(0xB4); W(ENV_SEGTAB);             // mov si, [si + segtab]
+#ifdef GGSWAN_MSX
+        // (msxswan: the RAM window on the VRAM's bank; the PC tools, no
+        // banks: the VRAM's own segment, as the data port's routine)
+        B(0xB8); W(env->msx_vbank == 0xFFFF && env->msx_vseg ? env->msx_vseg : SG_VRAM_SEG);
+        B(0x8E); B(0xC0);                            // mov es, ax
+        msx_win_vram(1);
+#else
         B(0xB8); W(SG_VRAM_SEG);                     // mov ax, 1000h
         B(0x8E); B(0xC0);                            // mov es, ax
+#endif
         B(0x1E);                                     // push ds
         B(0x8E); B(0xDE);                            // mov ds, si (src_seg)
         B(0x89); B(0xDE);                            // mov si, bx (HL)
@@ -3374,6 +3449,9 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0xD1); B(0xE9);                            // shr cx, 1
         B(0xF3); B(0xA5);                            // rep movsw
         B(0x73); B(0x01); B(0xA4);                   // jnc +1; movsb
+#ifdef GGSWAN_MSX
+        msx_win_vram(0);
+#endif
         B(0x8A); B(0x5C); B(0xFF);                   // mov bl, [si - 1] (last byte)
         B(0x1F);                                     // pop ds (DS = 0)
         B(0x88); B(0x1E); W(VS(read_buffer));        // mov [read_buffer], bl
@@ -3402,6 +3480,9 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0x58);                                     // pop ax
         B(0xF8); B(0xC3);                            // clc; ret
         land8(same_run);
+#ifdef GGSWAN_MSX
+        msx_win_vram(0);
+#endif
         B(0x8A); B(0x5C); B(0xFF);                   // mov bl, [si - 1] (last byte)
         B(0x1F);                                     // pop ds (DS = 0)
         B(0x88); B(0x1E); W(VS(read_buffer));        // mov [read_buffer], bl
@@ -3429,8 +3510,16 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0x25); W(0x3FFF);                          // and ax, 3FFFh
         B(0xA3); W(VS(addr));                        // mov [addr], ax
         B(0xC6); B(0x06); W(VS(latch_full)); B(0);   // latch_full = 0
+#ifdef GGSWAN_MSX
+        // (msxswan: the RAM window on the VRAM's bank; the PC tools, no
+        // banks: the VRAM's own segment, as the data port's routine)
+        B(0xB8); W(env->msx_vbank == 0xFFFF && env->msx_vseg ? env->msx_vseg : SG_VRAM_SEG);
+        B(0x8E); B(0xC0);                            // mov es, ax
+        msx_win_vram(1);
+#else
         B(0xB8); W(SG_VRAM_SEG);                     // mov ax, 1000h
         B(0x8E); B(0xC0);                            // mov es, ax
+#endif
         B(0x58); B(0x50);                            // pop ax; push ax (restore AL)
         B(0xA2); W(VS(read_buffer));                 // mov [read_buffer], al
         B(0x51);                                     // push cx
@@ -3447,6 +3536,9 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0xD1); B(0xE9);                            // shr cx, 1
         B(0xF3); B(0xAB);                            // rep stosw
         B(0x73); B(0x01); B(0xAA);                   // jnc +1; stosb
+#ifdef GGSWAN_MSX
+        msx_win_vram(0);
+#endif
         B(0x4F);                                     // dec di (last_di)
         B(0x81); B(0xE6); W(0x3FFF);                 // and si, 3FFFh (first_diff_va)
         B(0x81); B(0xE7); W(0x3FFF);                 // and di, 3FFFh (last_va)
@@ -3469,6 +3561,9 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
         B(0xB0); B(1);                               // mov al, 1
         B(0xF3); B(0xAA);                            // rep stosb
         land8(same_fill);
+#ifdef GGSWAN_MSX
+        msx_win_vram(0);
+#endif
         B(0x59);                                     // pop cx
         B(0x58);                                     // pop ax
         B(0xF8); B(0xC3);                            // clc; ret
@@ -8623,7 +8718,7 @@ static void emit_otir_trow(uint8_t fill, uint8_t step) {
     }
 }
 
-#if defined(GGSWAN_SG1000) && !defined(GGSWAN_MSX)
+#ifdef GGSWAN_SG1000
 /*
  * TMS9918A OUTI VRAM upload loops (SG-1000 & ColecoVision):
  *   OUTI / [0..4 NOPs] / (JR|JP) NZ,start
@@ -8677,21 +8772,21 @@ static void emit_sg_outi_loop(int n) {
     B(0x81); B(0xC7); W((uint16_t) (smask + 1u));        // add di, smask + 1
     B(0x39); B(0xFE);                                    // cmp si, di
     B(0x76); B(2); B(0x89); B(0xFE);                     // jbe +2; mov si, di
+    uint8_t *e4 = 0;
 #ifdef GGSWAN_MSX
-    uint8_t *e3 = 0;
-    if (env->msx_vbank != 0xFFFF && !env->msx_tmp_addr) {
-        // Fallback guard when no IRAM staging buffer is configured
-        B(0x89); B(0xDF);                                // mov di, bx (HL)
-        B(0xC1); B(0xC7); B(0x04);                       // rol di, 4
-        B(0x83); B(0xE7); B(0x0E);                       // and di, 0Eh
-        B(0x81); B(0xBD); W(ENV_SEGTAB); W(0x2000);      // cmp word [di + segtab], 2000h
-        e3 = jcc8(0x72);                                 // jb early_done
-    }
+    // (msxswan: a source in the RAM window - the low RAM - or an empty
+    // slot is not copied by sg_out_run_off: the window is the VRAM's then)
+    B(0x89); B(0xDF);                                    // mov di, bx (HL)
+    B(0xC1); B(0xC7); B(0x04);                           // rol di, 4
+    B(0x83); B(0xE7); B(0x0E);                           // and di, 0Eh
+    B(0x81); B(0xBD); W(ENV_SEGTAB); W(0x2000);          // cmp word [di + segtab], 2000h
+    e4 = jcc8(0x72);                                     // jb early_done
 #endif
     uint8_t *enter_body = jcc8(0xEB);                    // jmp enter_body
 
     land8(e0); land8(e1); land8(e2);
     if (e3) land8(e3);
+    if (e4) land8(e4);
     B(0xE9); W(0);                                       // jmp done_nopop
     uint8_t *to_done_nopop = o - 2;
 
@@ -8858,10 +8953,23 @@ static void emit_sg_vram_loop(int n) {
         B(0x39); B(0xFE);                                // cmp si, di
         B(0x76); B(2); B(0x89); B(0xFE);                 // jbe +2; mov si, di
     }
+    uint8_t *e3 = 0;
+#ifdef GGSWAN_MSX
+    if (is_copy) {
+        // (msxswan: not from the RAM window nor an empty slot, as
+        // emit_sg_outi_loop)
+        B(0x89); B(0xDF);                                // mov di, bx (HL)
+        B(0xC1); B(0xC7); B(0x04);                       // rol di, 4
+        B(0x83); B(0xE7); B(0x0E);                       // and di, 0Eh
+        B(0x81); B(0xBD); W(ENV_SEGTAB); W(0x2000);      // cmp word [di + segtab], 2000h
+        e3 = jcc8(0x72);                                 // jb early_done
+    }
+#endif
     uint8_t *enter_body = jcc8(0xEB);                    // jmp enter_body
 
     land8(e0); land8(e1);
     if (e2) land8(e2);
+    if (e3) land8(e3);
     B(0xE9); W(0);                                       // jmp done_nopop
     uint8_t *to_done_nopop = o - 2;
 
@@ -10634,7 +10742,7 @@ retry_gen:
         emit_rlc_mul(rm_base, rm_delta);
     if (otir_trow)
         emit_otir_trow(otir_fill, otir_step);
-#if defined(GGSWAN_SG1000) && !defined(GGSWAN_MSX)
+#ifdef GGSWAN_SG1000
     if (n >= 2 && n <= 6 && ins[0].pre == 0xED && ins[0].op == 0xA3
         && !ins[n - 1].pre && (ins[n - 1].op == 0x20 || ins[n - 1].op == 0xC2))
         emit_sg_outi_loop(n);
@@ -10719,7 +10827,7 @@ retry_gen:
                     continue;
                 }
             }
-#if defined(GGSWAN_SG1000) && !defined(GGSWAN_MSX)
+#ifdef GGSWAN_SG1000
             // Unrolled TMS9918A bursts: k >= 3 consecutive OUT (data),A or
             // LD A,(HL) / OUT (data),A / INC HL (or INC HL before OUT)
             if (!FLAT && !env->no_fast && env->sg_fill_run_off && env->sg_out_run_off

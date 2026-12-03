@@ -38,7 +38,11 @@ void *MK_FP(uint16_t seg, uint16_t off) {
         return sram + (uint32_t) (bank(0xD0) & 7) * 65536 + off;
     case 0x2000: return psram + (uint32_t) (bank(0xD2) & 15) * 65536 + off;
     case 0x3000: return psram + (uint32_t) (bank(0xD4) & 15) * 65536 + off;
-    default: return iram + seg * 16 + off;
+    default:
+        // (msxswan: the cartridge's linear banks, from bank 12 here)
+        if (seg >= 0x4000 && seg < 0x6000)
+            return psram + 12 * 65536 + (uint32_t) (seg - 0x4000) * 16 + off;
+        return iram + seg * 16 + off;
     }
 }
 uint16_t ws_keypad_scan(void) { return 0; }
@@ -387,7 +391,9 @@ int main(int argc, char **argv) {
         static uint8_t tmp_cart[512 * 1024];
         n = fread(tmp_cart, 1, sizeof(tmp_cart), f);
         fclose(f);
-        uint16_t dst_bank = n <= 65536 ? MSX_CART_BANK : MSX_ROM_FIRST_BANK;
+        msx_lin_bank = 12;
+        uint16_t dst_bank = n <= 65536 ? MSX_CART_BANK
+            : n <= MSX_LIN_BANKS * 65536UL ? msx_lin_bank : MSX_ROM_FIRST_BANK;
         memcpy(psram + dst_bank * 65536, tmp_cart, n);
     }
     uint16_t banks8 = n ? (uint16_t) ((n + 0x1FFF) >> 13) : 0;

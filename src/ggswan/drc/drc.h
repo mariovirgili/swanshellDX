@@ -306,7 +306,9 @@ typedef struct {
 } drc_env_t;
 
 #define DRC_OUTD_DELTA 0xD30   // (after the other routines: OUTI's has the room up to LDI's)
-#ifdef GGSWAN_SG1000
+#if defined(GGSWAN_MSX)
+#define DRC_LDD_DELTA 0xF0   // (the low RAM path of LDI's)
+#elif defined(GGSWAN_SG1000)
 #define DRC_LDD_DELTA 0xC0
 #else
 #define DRC_LDD_DELTA 0x110
