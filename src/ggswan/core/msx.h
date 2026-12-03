@@ -18,6 +18,7 @@ enum {
     MSX_MAP_KONAMI_SCC,     // Konami 8K with SCC (5000/7000/9000/B000 + 9800h)
     MSX_MAP_ASCII8,         // ASCII 8K (6000/6800/7000/7800)
     MSX_MAP_ASCII16,        // ASCII 16K (6000/7000)
+    MSX_MAP_RTYPE,          // IREM R-Type: 4000h-7FFFh the last 16 KiB bank, 8000h-BFFFh written at 7000h-7FFFh
 };
 
 #define MSX_KEY_ROWS 11
@@ -58,6 +59,8 @@ extern uint8_t msx_map_pages;
 /// (on = 1; 0 if it cannot: a cartridge of more than 128 KiB, whose
 /// banks go through the cache), and as before again (on = 0)
 uint8_t msx_dyn_map(uint8_t p8, uint8_t bank8, uint8_t on);
+/// PSG R15 (the joystick port's select) written by the recompiled code
+void msx_psg_r15_set(uint8_t v);
 extern uint16_t msx_psg_revision; /* transient; not part of save state */
 
 /*

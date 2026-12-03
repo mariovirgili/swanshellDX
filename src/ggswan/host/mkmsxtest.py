@@ -547,9 +547,78 @@ def build_lowram():
     return code + bytes([0xFF]) * (32768 - len(code))
 
 
+def build_ascii16():
+    """128 KiB (8 x 16 KiB) ASCII16 MegaROM: 8000h-BFFFh switched at 7000h
+    from code at 4000h, every bank checked, then a bank a frame shown."""
+    a = Z80Asm(0x4000)
+    a.emit(0x41, 0x42)
+    a.dw('start')
+    a.dw(0); a.dw(0); a.dw(0)
+    a.emit(0, 0, 0, 0, 0, 0)
+
+    a.label('start')
+    a.emit(0xF3)                    # di
+    a.emit(0x31); a.dw(0xF380)      # ld sp, 0xF380
+    # page 2 on the cartridge's slot, as page 1 (RSLREG, ENASLT)
+    a.emit(0xCD); a.dw(0x0138)
+    a.emit(0x0F); a.emit(0x0F)
+    a.emit(0xE6, 0x03)
+    a.emit(0x26, 0x80)
+    a.emit(0xCD); a.dw(0x0024)
+    a.emit(0x3E, 0x01)
+    a.emit(0xCD); a.dw(CHGMOD)
+    # (77FFh writes: the heuristic's ASCII16 mark)
+    for v in (1, 2, 3):
+        a.emit(0x3E, v); a.emit(0x32); a.dw(0x77FF)
+    # D = 1..7: bank D at 8000h; [8000h] == A0h ^ 2D, [BFFFh] == 50h + 2D + 1
+    a.emit(0x16, 0x01)
+    a.label('bank_loop')
+    a.emit(0x7A); a.emit(0x32); a.dw(0x7000)
+    a.emit(0x7A); a.emit(0x87); a.emit(0xEE, 0xA0); a.emit(0x47)   # ld a,d; add a,a; xor A0h; ld b,a
+    a.emit(0x3A); a.dw(0x8000); a.emit(0xB8)
+    a.emit(0xC2); a.dw('fail')
+    a.emit(0x7A); a.emit(0x87); a.emit(0xC6, 0x51); a.emit(0x47)   # ld a,d; add a,a; add a,51h
+    a.emit(0x3A); a.dw(0xBFFF); a.emit(0xB8)
+    a.emit(0xC2); a.dw('fail')
+    a.emit(0x7A); a.emit(0x32); a.dw(0xE000)
+    a.emit(0x14)
+    a.emit(0x7A); a.emit(0xFE, 8)
+    a.emit(0x20); a.rel('bank_loop')
+    a.emit(0x3E, 0xAA); a.emit(0x32); a.dw(0xE001)
+    # then: each frame, bank (E002h & 7) at 8000h, its [8000h] to VRAM 1800h + (E002h & 1Fh)
+    a.emit(0xFB)
+    a.label('frame')
+    a.emit(0x76)                    # halt
+    a.emit(0x3A); a.dw(0xE002); a.emit(0x3C); a.emit(0x32); a.dw(0xE002)
+    a.emit(0x4F)                    # ld c, a
+    a.emit(0xE6, 0x07); a.emit(0x32); a.dw(0x7000)
+    a.emit(0x79); a.emit(0xE6, 0x1F); a.emit(0x6F); a.emit(0x26, 0x18)   # hl = 1800h + (c & 1Fh)
+    a.emit(0x3A); a.dw(0x8000)
+    a.emit(0xCD); a.dw(0x004D)      # WRTVRM
+    a.emit(0x3A); a.dw(0xBFFF); a.emit(0x32); a.dw(0xE003)
+    a.emit(0x18); a.rel('frame')
+
+    a.label('fail')
+    a.emit(0x06, 0x08); a.emit(0x0E, 0x07); a.emit(0xCD); a.dw(WRTVDP)
+    a.emit(0x3E, 0xEE); a.emit(0x32); a.dw(0xE001)
+    a.label('fail_loop')
+    a.emit(0x76)
+    a.emit(0x18); a.rel('fail_loop')
+
+    code = a.finalize()
+    assert len(code) <= 8192
+    rom = bytearray([0xFF] * (16 * 8192))
+    rom[:len(code)] = code
+    for k in range(2, 16):
+        base = k * 8192
+        rom[base + 0x0000] = 0xA0 ^ k
+        rom[base + 0x1FFF] = 0x50 + k
+    return bytes(rom)
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ('plain', 'mega', 'scc', 'boundary', 'lowram'):
-        sys.stderr.write("usage: mkmsxtest.py <plain|mega|scc|boundary|lowram> <out.mx1>\n")
+    if len(sys.argv) != 3 or sys.argv[1] not in ('plain', 'mega', 'scc', 'boundary', 'lowram', 'ascii16'):
+        sys.stderr.write("usage: mkmsxtest.py <plain|mega|scc|boundary|lowram|ascii16> <out.mx1>\n")
         sys.exit(1)
     if sys.argv[1] == 'plain':
         data = build_plain()
@@ -559,6 +628,8 @@ def main():
         data = build_scc()
     elif sys.argv[1] == "boundary":
         data = build_boundary()
+    elif sys.argv[1] == "ascii16":
+        data = build_ascii16()
     else:
         data = build_lowram()
     with open(sys.argv[2], 'wb') as f:

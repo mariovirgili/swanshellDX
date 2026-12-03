@@ -1133,12 +1133,19 @@ static void drc_map_sync(void) {
         return;
     drc_st.map_pend = 0;
 #ifdef GGSWAN_MSX
-    // (Konami SCC bank registers written by the generated code, drc.c
+    // (bits 0-3: MegaROM bank registers written by the generated code, drc.c
     // write_const: the mapper's C state the same now; the segments and
     // keys are already these)
-    for (uint8_t s = 0; s < 4; s++)
-        if (p & (1u << s))
-            z80_write((uint16_t) (0x5000u + ((uint16_t) s << 13)), drc_st.rec_pad[4 + s]);
+    for (uint8_t s = 0; s < 4; s++) {
+        if (!(p & (1u << s)))
+            continue;
+        uint16_t a = msx.mapper == MSX_MAP_KONAMI_SCC ? (uint16_t) (0x5000u + ((uint16_t) s << 13))
+            : msx.mapper == MSX_MAP_KONAMI ? (uint16_t) (0x4000u + ((uint16_t) s << 13))
+            : (uint16_t) (0x6000u + ((uint16_t) s << 11));   // (ASCII8: 6000h-7800h; ASCII16: 6000h, 7000h)
+        z80_write(a, drc_st.rec_pad[4 + s]);
+    }
+    if (p & 0x10)
+        msx_psg_r15_set(drc_st.msx_psg_r15);   // (OUT (A1h),A to R15: drc.c)
     return;
 #endif
 #ifdef GGSWAN_SMS
@@ -1752,7 +1759,12 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
 #endif
     {
         uint8_t n = msx.rom_banks8;
-        env.msx_scc_lin = msx.mapper == MSX_MAP_KONAMI_SCC && n && !(n & (n - 1u)) && n <= MSX_LIN_BANKS * 8;
+        uint8_t lin = n >= 2 && !(n & (n - 1u)) && n <= MSX_LIN_BANKS * 8;
+        env.msx_map_lin = !lin ? 0
+            : msx.mapper == MSX_MAP_KONAMI_SCC ? MSX_LIN_SCC
+            : msx.mapper == MSX_MAP_KONAMI ? MSX_LIN_KONAMI
+            : msx.mapper == MSX_MAP_ASCII8 ? MSX_LIN_ASCII8
+            : msx.mapper == MSX_MAP_ASCII16 ? MSX_LIN_ASCII16 : 0;
         env.msx_bank_mask = (uint8_t) (n - 1u);
         env.msx_bank_base = n > 8 ? MSX_LIN_SEG : 0x3000u;
     }

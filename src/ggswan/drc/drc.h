@@ -196,6 +196,12 @@ static inline uint8_t msx_hle_entry(uint16_t pc) {
     return pc == 0x004A || pc == 0x004D || pc == 0x0056 || pc == 0x0059
         || pc == 0x005C || pc == 0x00D5 || pc == 0x00D8 || pc == 0x0141;
 }
+// (drc_env_t msx_map_lin: the mappers whose bank registers the generated
+// code writes; drc_rt.c drc_map_sync writes them again in C)
+#define MSX_LIN_SCC     1   // 5000h/7000h/9000h/B000h: pages 2-5
+#define MSX_LIN_KONAMI  2   // 6000h/8000h/A000h (their 8 KiB): pages 3-5
+#define MSX_LIN_ASCII8  3   // 6000h/6800h/7000h/7800h: pages 2-5
+#define MSX_LIN_ASCII16 4   // 6000h/7000h (2 KiB each): pages 2-3, 4-5
 #define MSX_TMP_ADDR 0xDA00   // 256-byte free IRAM staging buffer for low-RAM OUTI burst
 #endif
 
@@ -271,7 +277,7 @@ typedef struct {
     uint16_t msx_vseg, msx_vbank, msx_rbank;
     uint16_t msx_tmp_addr; // 256-byte IRAM staging buffer (MSX_TMP_ADDR) for low-RAM OUTI burst
     uint8_t msx_hle;       // C-BIOS HLE active for current translation (Page 0 = Slot 0 BIOS)
-    uint8_t msx_scc_lin;   // Konami SCC, up to 128 KiB, banks a power of 2: its bank registers in the generated code (drc.c write_const)
+    uint8_t msx_map_lin;   // MSX_LIN_*: a MegaROM of up to 128 KiB, banks a power of 2: its bank registers in the generated code (drc.c write_const)
     uint8_t msx_bank_mask; // its banks - 1
     uint16_t msx_bank_base; // the segment of its bank 0 (MSX_LIN_SEG, or 3000h: ROM1)
 #endif

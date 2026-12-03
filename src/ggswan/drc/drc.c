@@ -1193,47 +1193,87 @@ static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
     uint8_t *same = 0;
 #ifdef GGSWAN_MSX
     uint8_t *msx_done = 0;
-    if (env->msx_scc_lin && !env->no_fast && (addr & 0x1800) == 0x1000
-        && addr >= 0x5000 && addr < 0xB800 && (addr >> 13) != (block_pc >> 13)) {
+    // msx_reg: the register (0-3, rec_pad[4 + reg], map_pend bit), the
+    // first page it maps, how many (2: ASCII16)
+    uint8_t msx_reg = 0xFF, msx_pg = 0, msx_np = 1;
+    switch (env->no_fast ? 0 : env->msx_map_lin) {
+    case MSX_LIN_SCC:
+        if ((addr & 0x1800) == 0x1000 && addr >= 0x5000 && addr < 0xB800) {
+            msx_reg = (uint8_t) ((addr - 0x5000) >> 13); msx_pg = (uint8_t) (addr >> 13);
+        }
+        break;
+    case MSX_LIN_KONAMI:
+        if (addr >= 0x6000 && addr < 0xC000) {
+            msx_reg = (uint8_t) ((addr - 0x4000) >> 13); msx_pg = (uint8_t) (addr >> 13);
+        }
+        break;
+    case MSX_LIN_ASCII8:
+        if (addr >= 0x6000 && addr < 0x8000) {
+            msx_reg = (uint8_t) ((addr >> 11) & 3); msx_pg = (uint8_t) (2 + msx_reg);
+        }
+        break;
+    case MSX_LIN_ASCII16:
+        if (addr >= 0x6000 && addr < 0x7800) {
+            msx_reg = addr >= 0x7000 ? 2 : 0; msx_pg = (uint8_t) (2 + msx_reg); msx_np = 2;
+        }
+        break;
+    }
+    if (msx_reg != 0xFF && msx_pg != (block_pc >> 13)
+        && (msx_np == 1 || msx_pg + 1 != (block_pc >> 13))) {
         /*
-         * msxswan, Konami SCC up to 128 KiB (all its banks reached by a
-         * segment: linear area or ROM1): a bank register of another
-         * page than the block's, written here. The page's segment and key
-         * (when the page shows the cartridge: key 1..FCh), the value kept
-         * in rec_pad[4 + s] and map_pend bit s: drc_map_sync writes it
+         * msxswan, a MegaROM of up to 128 KiB with a power of 2 of banks
+         * (all its banks reached by a segment: the linear area, or ROM1 up
+         * to 64 KiB): a bank register of other pages than the block's,
+         * written here. The pages' segments and keys (when the register's
+         * page and theirs show the cartridge: key 1..FCh), the value kept
+         * in rec_pad[4 + reg] and map_pend bit reg: drc_map_sync writes it
          * again in C (z80_write, the mapper's state) before the next
-         * helper, lookup or interpreter step. 9000h with 3Fh in its 6 low
-         * bits (the SCC on): the helper. Salamander: some 30 a frame.
+         * helper, lookup or interpreter step. Konami SCC's 9000h with 3Fh
+         * in its 6 low bits (the SCC on): the helper. Salamander: some 30
+         * a frame.
          */
-        uint8_t p = (uint8_t) (addr >> 13), s = (uint8_t) ((addr - 0x5000) >> 13);
+        uint8_t s = msx_reg, p = msx_pg, ap = (uint8_t) (addr >> 13);
         B(0x88); B(0x06 | (src << 3)); W(SA(rec_pad) + 4 + s);   // mov [rec_pad + 4 + s], src
         B(0x50);                                                 // push ax
         B(0xA0); W(SA(rec_pad) + 4 + s);                         // mov al, [rec_pad + 4 + s]
-        uint8_t *h0 = 0;
-        if (s == 2) {
+        uint8_t *h[4] = { 0, 0, 0, 0 };
+        uint8_t nh = 0;
+        if (env->msx_map_lin == MSX_LIN_SCC && s == 2) {
             B(0x88); B(0xC4);                                    // mov ah, al
             B(0x80); B(0xE4); B(0x3F);                           // and ah, 3Fh
             B(0x80); B(0xFC); B(0x3F);                           // cmp ah, 3Fh
-            h0 = jcc8(0x74);                                     // je helper
+            h[nh++] = jcc8(0x74);                                // je helper
         }
-        B(0x8A); B(0x26); W(SA(msx_keys) + p);                   // mov ah, [msx_keys + p]
-        B(0xFE); B(0xCC);                                        // dec ah
-        B(0x80); B(0xFC); B(0xFC);                               // cmp ah, FCh
-        uint8_t *h1 = jcc8(0x73);                                // jae helper (BIOS, empty, RAM)
+        // (the register's page, then the pages it maps: on the cartridge)
+        for (uint8_t q = 0; q <= msx_np; q++) {
+            uint8_t pg = q == 0 ? ap : (uint8_t) (p + q - 1);
+            if (q > 0 && pg == ap)
+                continue;
+            B(0x8A); B(0x26); W(SA(msx_keys) + pg);              // mov ah, [msx_keys + pg]
+            B(0xFE); B(0xCC);                                    // dec ah
+            B(0x80); B(0xFC); B(0xFC);                           // cmp ah, FCh
+            h[nh++] = jcc8(0x73);                                // jae helper (BIOS, empty, RAM)
+        }
+        if (msx_np == 2) { B(0xD0); B(0xE0); }                   // shl al, 1 (16 KiB banks)
         B(0x24); B(env->msx_bank_mask);                          // and al, mask (the bank)
         B(0x80); B(0x0E); W(SA(map_pend)); B((uint8_t) (1u << s));   // or byte [map_pend], 1 << s
         B(0x88); B(0xC4);                                        // mov ah, al
         B(0xFE); B(0xC4);                                        // inc ah
         B(0x88); B(0x26); W(SA(msx_keys) + p);                   // mov [msx_keys + p], ah
+        if (msx_np == 2) {
+            B(0xFE); B(0xC4);                                    // inc ah (the bank after it)
+            B(0x88); B(0x26); W(SA(msx_keys) + p + 1);           // mov [msx_keys + p + 1], ah
+        }
         B(0x88); B(0xC4);                                        // mov ah, al
         B(0x30); B(0xC0);                                        // xor al, al
         B(0xD1); B(0xE0);                                        // shl ax, 1 (bank << 9)
         B(0x05); W((uint16_t) (env->msx_bank_base - ((uint16_t) p << 9)));   // add ax, base - (p << 9)
         B(0xA3); W(SA(segtab) + 2u * p);                         // mov [segtab + 2p], ax
+        if (msx_np == 2) { B(0xA3); W(SA(segtab) + 2u * (p + 1)); }   // (bank + 1, page + 1: the same)
         B(0x58);                                                 // pop ax
         msx_done = jcc8(0xEB);                                   // jmp done
-        if (h0) land8(h0);
-        land8(h1);
+        for (uint8_t i = 0; i < nh; i++)
+            land8(h[i]);
         B(0x58);                                                 // pop ax
     }
 #endif
@@ -3994,9 +4034,8 @@ static void decode(uint16_t pc, ins_t *I) {
             return;
         }
         if ((op & 0xC7) == 0x41 && op != 0x71) {                            // OUT (C),r
-#ifdef GGSWAN_MSX
-            I->term = T_END_AFTER;   // (may write the PPI's port A8h: the slots)
-#endif
+            // (msxswan: C = A8h, the PPI's slots, ends the block at run
+            // time, see emit; any other port goes on)
             return;
         }
         if ((op == 0xA1 || op == 0xA9) && !FLAT && !env->no_fast) {
@@ -5421,6 +5460,29 @@ static int emit1(int i) {
             clobber(live);
 #endif
             uint8_t src = r8x[(op >> 3) & 7];
+#ifdef GGSWAN_MSX
+            {
+                /*
+                 * msxswan: C = A8h (the PPI's port A, the slots): the
+                 * helper, then the block ends (other slots may be mapped
+                 * in, this one's too). Any other port (the VDP's: Super
+                 * Bubble Bobble's uploads, LD A,(HL) / INC HL / OUT (C),A
+                 * / ... / JP NZ) goes on in the block; all of them ended
+                 * it up to patch 333, a trip to the runtime a byte.
+                 */
+                materialize();
+                B(0x80); B(0xF9); B(0xA8);                   // cmp cl, A8h
+                uint8_t *not_ppi = jcc8(0x75);               // jne not_ppi
+                B(0x88); B(0x06 | (src << 3)); W(SA(val));   // mov [val], r
+                B(0xC7); B(0x06); W(SA(arg)); W(0x00A8);     // mov word [arg], A8h
+                helper(DRC_H_OUT);
+                uint8_t keep_nolink = force_nolink;
+                force_nolink = 1;
+                exit_const(next, 12);
+                force_nolink = keep_nolink;
+                land8(not_ppi);
+            }
+#endif
 #if defined(GGSWAN_MSX) && defined(MSX_DRC_IO_FAST)
             /* MSX_R8_KNOWN_OUT_BEGIN: constant port proven within this block. */
             if (I->d == 2 && msx_known_out(I->nn, I->pre, op)) {
@@ -6653,7 +6715,18 @@ unprefixed:;
                         clobber(live);
                         B(0x8B); B(0x36); W(SA(msx_psg_idx)); // mov si, [msx_psg_idx]
                         B(0x83); B(0xE6); B(0x0F);            // and si, 0Fh
-                        B(0x83); B(0xFE); B(13);              // cmp si, 13 (R13..R15 always via helper)
+                        // (R15, the joystick port's select: only its mirror,
+                        // which IN A,(A2h) reads here, and map_pend bit 4:
+                        // drc_map_sync gives it to C. C-BIOS's GTSTCK and
+                        // GTTRIG write it each call: Super Bubble Bobble,
+                        // some 80 helpers a frame)
+                        B(0x83); B(0xFE); B(15);              // cmp si, 15
+                        uint8_t *n15 = jcc8(0x75);            // jne n15
+                        B(0xA2); W(SA(msx_psg_r15));          // mov [msx_psg_r15], al
+                        B(0x80); B(0x0E); W(SA(map_pend)); B(0x10);   // or byte [map_pend], 10h
+                        uint8_t *r15 = jcc8(0xEB);            // jmp skip
+                        land8(n15);
+                        B(0x83); B(0xFE); B(13);              // cmp si, 13 (R13, R14 via helper)
                         uint8_t *h1 = jcc8(0x73);             // jae do_helper
                         B(0x3A); B(0x84); W(SA(msx_psg_reg)); // cmp al, [si + msx_psg_reg]
                         uint8_t *skip = jcc8(0x74);           // je skip
@@ -6662,6 +6735,7 @@ unprefixed:;
                         B(0xC7); B(0x06); W(SA(arg)); W(0x00A1);
                         helper(DRC_H_OUT);
                         land8(skip);
+                        land8(r15);
                         cyc += 11;
                         return 1;
                     }

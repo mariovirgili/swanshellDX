@@ -146,6 +146,16 @@ static void detect_mapper(void) {
         return;
     }
 
+    /* IREM R-Type (384 KiB): its "AB" header in the last 16 KiB bank, the
+     * one 4000h-7FFFh always shows (8 KiB banks 2Eh-2Fh), not in the first */
+    if (nb == 48 && !ab0) {
+        const uint8_t GGFAR *h = gg_platform_msx_bank8(2, 0x2E);
+        if (h[0] == 'A' && h[1] == 'B') {
+            msx.mapper = MSX_MAP_RTYPE;
+            return;
+        }
+    }
+
     /* MegaROM heuristic: scan first 16 KiB for LD (nn), A (0x32 lo hi) */
     uint16_t sc_konami = 0, sc_scc = 0, sc_ascii8 = 0, sc_ascii16 = 0;
     for (uint8_t blk = 0; blk < 2; blk++) {
@@ -261,7 +271,13 @@ void msx_reset(void) {
     memset(msx.scc_freq, 0, sizeof(msx.scc_freq));
     memset(msx.scc_wave, 0, sizeof(msx.scc_wave));
 
-    if (msx.mapper == MSX_MAP_ASCII8 || msx.mapper == MSX_MAP_ASCII16) {
+    if (msx.mapper == MSX_MAP_RTYPE) {
+        /* 4000h-7FFFh: 16 KiB bank 17h (8 KiB 2Eh-2Fh) for ever; 8000h-BFFFh: bank 0 */
+        msx.bank[0] = 0x2E;
+        msx.bank[1] = 0x2F;
+        msx.bank[2] = 0;
+        msx.bank[3] = 1;
+    } else if (msx.mapper == MSX_MAP_ASCII8 || msx.mapper == MSX_MAP_ASCII16) {
         msx.bank[0] = 0;
         msx.bank[1] = (msx.mapper == MSX_MAP_ASCII16) ? 1 : 0;
         msx.bank[2] = 0;
@@ -366,6 +382,13 @@ static void scc_write(uint16_t a, uint8_t v) {
 }
 
 static uint8_t dyn_ppi_a, dyn_bank_id;
+void msx_psg_r15_set(uint8_t v) {
+    if (msx.psg_reg[15] != v) {
+        msx.psg_reg[15] = v;   /* (ay_mask[15]: FFh; no sound in it) */
+        ++msx_psg_revision;
+    }
+}
+
 uint8_t msx_dyn_map(uint8_t p8, uint8_t bank8, uint8_t on) {
     uint8_t sh = (uint8_t) (p8 & 6u);
     if (on) {
@@ -445,6 +468,22 @@ static void cart_write(uint16_t a, uint8_t v) {
                 msx.bank[pair + 1] = b1;
                 p0 = (uint8_t) (2u + pair);
                 p1 = (uint8_t) (3u + pair);
+                cart_map_page(p0, b0);
+                cart_map_page(p1, b1);
+            }
+        }
+        break;
+    case MSX_MAP_RTYPE:
+        if (a >= 0x7000 && a < 0x8000) {
+            /* 16 KiB bank: 5 bits, or 4 with bit 4 (0-0Fh, 10h-17h) */
+            uint8_t k = (uint8_t) (v & ((v & 0x10u) ? 0x17u : 0x1Fu));
+            uint8_t b0 = wrap_bank((uint16_t) k * 2u);
+            uint8_t b1 = wrap_bank((uint16_t) k * 2u + 1u);
+            if (msx.bank[2] != b0 || msx.bank[3] != b1) {
+                msx.bank[2] = b0;
+                msx.bank[3] = b1;
+                p0 = 4;
+                p1 = 5;
                 cart_map_page(p0, b0);
                 cart_map_page(p1, b1);
             }
