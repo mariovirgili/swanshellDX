@@ -1068,6 +1068,36 @@ SG_KIND_STORAGE uint8_t sg_kind_live[SG_KINDS];   // on the screen in this frame
 SG_KIND_STORAGE uint16_t sg_kind_empty[SG_KINDS];
 static uint8_t sg_kind_max;              // how many fit (the tiles each takes)
 static uint8_t sg_kind_rover;            // rotating eviction cursor (avoids thrashing)
+// bit 0: in the sprite table on the WS's screen, bit 1: in the one built
+// and not shown yet (sprites_publish): their tiles are not written over
+// while another kind is free (they were: a sprite of the table on the
+// screen drawn for less than a frame with another kind's tiles, or half
+// its own new ones: Salamander's ship)
+static uint8_t sg_kind_hold[SG_KINDS];
+
+// a kind for a new key: one without a key or not in this frame, from the
+// rover on, one not held first
+static uint8_t sg_kind_slot(void) {
+    uint8_t r = sg_kind_rover, other = 0xFF;
+    for (uint8_t n = 0; n < sg_kind_max; n++) {
+        if (sg_kind_key[r] == SG_NONE || !sg_kind_live[r]) {
+            if (!sg_kind_hold[r])
+                break;
+            if (other == 0xFF)
+                other = r;
+        }
+        if (++r >= sg_kind_max) r = 0;
+    }
+    if (sg_kind_key[r] != SG_NONE && sg_kind_live[r])
+        r = other;
+    else if (sg_kind_hold[r])
+        r = other;
+    if (r != 0xFF) {
+        sg_kind_rover = r + 1;
+        if (sg_kind_rover >= sg_kind_max) sg_kind_rover = 0;
+    }
+    return r;
+}
 
 static void sg_kinds_reset(void) {
     uint8_t tiles = (sg_big ? 4 : 1) * (sg_mag ? 4 : 1);
@@ -1224,29 +1254,15 @@ static void build_sprites(void) {
             if (k == 0xFF) {
                 uint8_t color = e[3] & 0x0F;
                 uint16_t key = ((sg_spg >> 3) + (sg_big ? e[2] & 0xFC : e[2])) | ((uint16_t) color << 12);
-                uint8_t spare, dead;
+                uint8_t spare;
             find:
-                k = 0; spare = 0xFF; dead = 0xFF;
+                k = 0;
                 for (; k < sg_kind_max; k++) {
                     if (sg_kind_key[k] == key && (!lim || sg_kind_mask[k] == mask))
                         break;
-                    if (sg_kind_key[k] == SG_NONE && spare == 0xFF)
-                        spare = k;
                 }
                 if (k == sg_kind_max) {
-                    if (spare == 0xFF) {
-                        // evict a kind not used in this frame, advancing rover
-                        uint8_t r = sg_kind_rover;
-                        for (uint8_t n = 0; n < sg_kind_max; n++) {
-                            if (!sg_kind_live[r]) { dead = r; break; }
-                            if (++r >= sg_kind_max) r = 0;
-                        }
-                        spare = dead;
-                        if (spare != 0xFF) {
-                            sg_kind_rover = spare + 1;
-                            if (sg_kind_rover >= sg_kind_max) sg_kind_rover = 0;
-                        }
-                    }
+                    spare = sg_kind_slot();
                     if (spare == 0xFF) {
                         if (mask) {
                             mask = 0;
@@ -1332,29 +1348,15 @@ static void build_sprites(void) {
         uint8_t k = vis_k[i];
         if (k == 0xFF) {
             uint16_t key = ((sg_spg >> 3) + (sg_big ? e[2] & 0xFC : e[2])) | ((uint16_t) color << 12);
-            uint8_t spare, dead;
+            uint8_t spare;
         find:
-            k = 0; spare = 0xFF; dead = 0xFF;
+            k = 0;
             for (; k < sg_kind_max; k++) {
                 if (sg_kind_key[k] == key && (!lim || sg_kind_mask[k] == mask))
                     break;
-                if (sg_kind_key[k] == SG_NONE && spare == 0xFF)
-                    spare = k;
             }
             if (k == sg_kind_max) {
-                if (spare == 0xFF) {
-                    // evict a kind not used in this frame, advancing rover
-                    uint8_t r = sg_kind_rover;
-                    for (uint8_t n = 0; n < sg_kind_max; n++) {
-                        if (!sg_kind_live[r]) { dead = r; break; }
-                        if (++r >= sg_kind_max) r = 0;
-                    }
-                    spare = dead;
-                    if (spare != 0xFF) {
-                        sg_kind_rover = spare + 1;
-                        if (sg_kind_rover >= sg_kind_max) sg_kind_rover = 0;
-                    }
-                }
+                spare = sg_kind_slot();
                 if (spare == 0xFF) {
                     // more kinds than tiles for them: one with lines left
                     // out is drawn whole, if that kind is there
@@ -1396,6 +1398,8 @@ static void build_sprites(void) {
     spr_ready = 1;
     spr_back ^= 1;
     sg_spr_dirty = 0;
+    for (uint8_t k = 0; k < sg_kind_max; k++)
+        sg_kind_hold[k] = (uint8_t) ((sg_kind_hold[k] & 1) | (sg_kind_live[k] ? 2 : 0));
 }
 
 // the sprite table built to the WS (it copies it at the end of the screen)
@@ -1403,6 +1407,8 @@ static void sprites_publish(void) {
     if (!spr_ready)
         return;
     spr_ready = 0;
+    for (uint8_t k = 0; k < sg_kind_max; k++)
+        sg_kind_hold[k] >>= 1;   // (the table built is the one shown now)
     outportb(0x04, spr_port04);
     outportb(0x05, 0);
     outportb(0x06, spr_count);

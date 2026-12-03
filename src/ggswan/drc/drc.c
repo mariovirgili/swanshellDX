@@ -587,6 +587,11 @@ static void ix_addr(uint8_t pre, int8_t d) {
 }
 
 static void helper(uint8_t op) {
+#ifdef GGSWAN_MSX
+    // (msxswan: a write's helper is told the page of the block: a bank
+    // switch of another page lets the run go on, drc_rt.c)
+    if (op == DRC_H_WRITE) { B(0xC6); B(0x06); W(SA(rec_pad)); B((uint8_t) (block_pc >> 13)); }
+#endif
     B(0xC6); B(0x06); W(SA(op)); B(op);   // mov byte [op], op
     call_near(env->helper_off);
     hl_es = 0;   // the mapping may have changed

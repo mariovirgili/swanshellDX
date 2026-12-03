@@ -237,12 +237,15 @@ void msx_remap_after_load(void) {
     gg_platform_msx_scc_sync();
 }
 
+uint8_t msx_map_pages;
+
 void msx_reset(void) {
     msx.ppi_a = 0x00;       /* all 4 pages -> Slot 0 (C-BIOS) */
     msx.ppi_c = 0x00;
     msx.ppi_ctrl = 0x82;
     msx.p3_ram = 0;
     msx.map_seq++;
+    msx_map_pages = 0xFF;
     msx.psg_idx = 0;
     memset(msx.psg_reg, 0, sizeof(msx.psg_reg));
     ++msx_psg_revision;
@@ -390,6 +393,7 @@ static void cart_write(uint16_t a, uint8_t v) {
                 if (msx.scc_enable != en) {
                     msx.scc_enable = en;
                     msx.map_seq++;
+                    msx_map_pages |= 1u << 4;   /* (9800h-9FFFh) */
                 }
             }
             uint8_t b = wrap_bank(v);
@@ -431,6 +435,9 @@ static void cart_write(uint16_t a, uint8_t v) {
     }
     if (p0 != 0xFF) {
         msx.map_seq++;
+        msx_map_pages |= (uint8_t) (1u << p0);
+        if (p1 != 0xFF)
+            msx_map_pages |= (uint8_t) (1u << p1);
         gg_platform_msx_map_page(p0);
         if (p1 != 0xFF)
             gg_platform_msx_map_page(p1);
@@ -506,6 +513,7 @@ void msx_out(uint8_t port, uint8_t v) {
             msx.ppi_a = v;
             msx.p3_ram = ((v >> 6) == 3);
             msx.map_seq++;
+            msx_map_pages = 0xFF;
             uint8_t slots = changed;
             for (uint8_t p = 0; p < 8 && slots; p += 2, slots >>= 2) {
                 if (slots & 3u) {

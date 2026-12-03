@@ -2332,8 +2332,23 @@ static void drc_helper_body(void) {
     uint8_t msx_seq = msx.map_seq;
     uint16_t psg_before = msx_psg_revision;
     msx_drc_sync_out();
+    msx_map_pages = 0;
 #endif
     drc_helper_op();
+#ifdef GGSWAN_MSX
+    /*
+     * A bank switch by a write (cart_write: the pages it changed) of
+     * pages other than the block's (rec_pad[0], drc.c helper): the run
+     * goes on. Its links to other pages check their page's key (guarded,
+     * the DYN and inline cache lookups too), those in the block's page
+     * are to blocks of the bank still there; segtab and msx_keys are
+     * the new ones already (gg_platform_msx_map_page), and ES for HL is
+     * loaded again after the helper. (Salamander: some 30 a frame.)
+     */
+    if (msx_seq != msx.map_seq && drc_st.op == DRC_H_WRITE
+        && !(msx_map_pages & (uint8_t) (1u << (drc_st.rec_pad[0] & 7))))
+        msx_seq = msx.map_seq;
+#endif
 #ifdef GGSWAN_MSX
     msx_drc_sync_helper_in(psg_before);
 #endif

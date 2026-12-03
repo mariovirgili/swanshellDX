@@ -51,6 +51,9 @@ typedef struct {
 } msx_t;
 
 extern msx_t msx;
+/// the 8 KiB pages whose cartridge bank cart_write changed (bits; a
+/// slot change or a reset: all): drc_rt.c clears it before a helper
+extern uint8_t msx_map_pages;
 extern uint16_t msx_psg_revision; /* transient; not part of save state */
 
 /*
