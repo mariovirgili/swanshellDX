@@ -1191,6 +1191,52 @@ static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
         return;   // writes outside work RAM (BIOS, expansion, ROM) are ignored
     clobber(live);
     uint8_t *same = 0;
+#ifdef GGSWAN_MSX
+    uint8_t *msx_done = 0;
+    if (env->msx_scc_lin && !env->no_fast && (addr & 0x1800) == 0x1000
+        && addr >= 0x5000 && addr < 0xB800 && (addr >> 13) != (block_pc >> 13)) {
+        /*
+         * msxswan, Konami SCC up to 128 KiB (all its banks reached by a
+         * segment: linear area or ROM1): a bank register of another
+         * page than the block's, written here. The page's segment and key
+         * (when the page shows the cartridge: key 1..FCh), the value kept
+         * in rec_pad[4 + s] and map_pend bit s: drc_map_sync writes it
+         * again in C (z80_write, the mapper's state) before the next
+         * helper, lookup or interpreter step. 9000h with 3Fh in its 6 low
+         * bits (the SCC on): the helper. Salamander: some 30 a frame.
+         */
+        uint8_t p = (uint8_t) (addr >> 13), s = (uint8_t) ((addr - 0x5000) >> 13);
+        B(0x88); B(0x06 | (src << 3)); W(SA(rec_pad) + 4 + s);   // mov [rec_pad + 4 + s], src
+        B(0x50);                                                 // push ax
+        B(0xA0); W(SA(rec_pad) + 4 + s);                         // mov al, [rec_pad + 4 + s]
+        uint8_t *h0 = 0;
+        if (s == 2) {
+            B(0x88); B(0xC4);                                    // mov ah, al
+            B(0x80); B(0xE4); B(0x3F);                           // and ah, 3Fh
+            B(0x80); B(0xFC); B(0x3F);                           // cmp ah, 3Fh
+            h0 = jcc8(0x74);                                     // je helper
+        }
+        B(0x8A); B(0x26); W(SA(msx_keys) + p);                   // mov ah, [msx_keys + p]
+        B(0xFE); B(0xCC);                                        // dec ah
+        B(0x80); B(0xFC); B(0xFC);                               // cmp ah, FCh
+        uint8_t *h1 = jcc8(0x73);                                // jae helper (BIOS, empty, RAM)
+        B(0x24); B(env->msx_bank_mask);                          // and al, mask (the bank)
+        B(0x80); B(0x0E); W(SA(map_pend)); B((uint8_t) (1u << s));   // or byte [map_pend], 1 << s
+        B(0x88); B(0xC4);                                        // mov ah, al
+        B(0xFE); B(0xC4);                                        // inc ah
+        B(0x88); B(0x26); W(SA(msx_keys) + p);                   // mov [msx_keys + p], ah
+        B(0x88); B(0xC4);                                        // mov ah, al
+        B(0x30); B(0xC0);                                        // xor al, al
+        B(0xD1); B(0xE0);                                        // shl ax, 1 (bank << 9)
+        B(0x05); W((uint16_t) (env->msx_bank_base - ((uint16_t) p << 9)));   // add ax, base - (p << 9)
+        B(0xA3); W(SA(segtab) + 2u * p);                         // mov [segtab + 2p], ax
+        B(0x58);                                                 // pop ax
+        msx_done = jcc8(0xEB);                                   // jmp done
+        if (h0) land8(h0);
+        land8(h1);
+        B(0x58);                                                 // pop ax
+    }
+#endif
     if (!env->codemasters && addr >= 0xFFFD && env->psg_queue) {
         // a bank register written with the bank it maps already (a
         // quarter of the mapper writes in Super Monaco GP II, Aladdin,
@@ -1231,6 +1277,9 @@ static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
     helper(is_map && map_write_safe(addr) ? DRC_H_WRITE_MAP : DRC_H_WRITE);
     land8(mapped);
     land8(same);
+#ifdef GGSWAN_MSX
+    if (msx_done) { land8(msx_done); hl_es = 0; }   // (HL's segment may be the page's)
+#endif
 }
 
 // Read a byte from a constant address into an 8-bit register

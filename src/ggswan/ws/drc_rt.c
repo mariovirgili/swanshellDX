@@ -1132,6 +1132,15 @@ static void drc_map_sync(void) {
     if (!p)
         return;
     drc_st.map_pend = 0;
+#ifdef GGSWAN_MSX
+    // (Konami SCC bank registers written by the generated code, drc.c
+    // write_const: the mapper's C state the same now; the segments and
+    // keys are already these)
+    for (uint8_t s = 0; s < 4; s++)
+        if (p & (1u << s))
+            z80_write((uint16_t) (0x5000u + ((uint16_t) s << 13)), drc_st.rec_pad[4 + s]);
+    return;
+#endif
 #ifdef GGSWAN_SMS
     if (gg.codemasters) {
         if (p & 4) z80_write(0x4000, drc_st.map_val[0]);
@@ -1741,6 +1750,12 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
 #else
     env.msx_hle = 0;
 #endif
+    {
+        uint8_t n = msx.rom_banks8;
+        env.msx_scc_lin = msx.mapper == MSX_MAP_KONAMI_SCC && n && !(n & (n - 1u)) && n <= MSX_LIN_BANKS * 8;
+        env.msx_bank_mask = (uint8_t) (n - 1u);
+        env.msx_bank_base = n > 8 ? MSX_LIN_SEG : 0x3000u;
+    }
 #endif
     if (!drc_translate(&env, pc, buf, cache_top, BUF_SIZE, &r)) {
         // remember that this one is left to the interpreter

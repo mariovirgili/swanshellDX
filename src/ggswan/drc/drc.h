@@ -271,6 +271,9 @@ typedef struct {
     uint16_t msx_vseg, msx_vbank, msx_rbank;
     uint16_t msx_tmp_addr; // 256-byte IRAM staging buffer (MSX_TMP_ADDR) for low-RAM OUTI burst
     uint8_t msx_hle;       // C-BIOS HLE active for current translation (Page 0 = Slot 0 BIOS)
+    uint8_t msx_scc_lin;   // Konami SCC, up to 128 KiB, banks a power of 2: its bank registers in the generated code (drc.c write_const)
+    uint8_t msx_bank_mask; // its banks - 1
+    uint16_t msx_bank_base; // the segment of its bank 0 (MSX_LIN_SEG, or 3000h: ROM1)
 #endif
 #endif
 #ifdef GGSWAN_SF7000
