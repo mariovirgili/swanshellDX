@@ -15,18 +15,22 @@
 /// Segments of the linear ROM area where the code cache is executed
 /// (DRC_CODE_BANKS banks of 64 KiB)...
 #ifdef GGSWAN_MSX
-// msxswan: the code cache in 6000h-9FFFh (four banks); in 4000h-5FFFh, the
-// cartridge's ROM when it is a MegaROM of up to 128 KiB (MSX_LIN_SEG):
-// all of its 8 KiB banks are seen at once there, none copied (main.c
-// gg_platform_msx_bank8)
+// msxswan: the code cache in 6000h-AFFFh (five banks: Salamander's code
+// takes some 264 KiB translated, more than four; the block table in
+// B000h, where the others have the self-check copy, which msxswan has
+// not: DRC_CHECK_BANK); in 4000h-5FFFh, the cartridge's ROM when it is a
+// MegaROM of up to 128 KiB (MSX_LIN_SEG): all of its 8 KiB banks are
+// seen at once there, none copied (main.c gg_platform_msx_bank8)
 #define DRC_CODE_SEG 0x6000u
-#define DRC_CODE_BANKS 4
+#define DRC_CODE_BANKS 5
+#define DRC_CHECK_BANK 0
 #define DRC_CODE_SEG_HI 0x60
 #define MSX_LIN_SEG 0x4000u
 #define MSX_LIN_BANKS 2
 #else
 #define DRC_CODE_SEG 0x4000u
 #define DRC_CODE_BANKS 6
+#define DRC_CHECK_BANK 1   // (the self-check copy after the table: drc_rt.c CHECK_SEG)
 #define DRC_CODE_SEG_HI 0x40
 #endif
 #define DRC_STR_(x) #x
@@ -40,6 +44,12 @@
 /// ... and the block table (the PSRAM bank after them; unsigned: past
 /// 0x7FFF on a 16-bit int)
 #define DRC_TABLE_SEG (DRC_CODE_SEG + DRC_CODE_BANKS * 0x1000u)
+#define DRC_TABLE_SEG_S DRC_STR(DRC_TABLE_SEG_N)
+#ifdef GGSWAN_MSX
+#define DRC_TABLE_SEG_N 0xB000
+#else
+#define DRC_TABLE_SEG_N 0xA000
+#endif
 
 extern drc_state_t drc_st;
 extern uint16_t drc_entry[2];

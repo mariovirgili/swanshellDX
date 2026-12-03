@@ -246,6 +246,8 @@ ph_c = collections.Counter(); fn_c = collections.Counter(); tr_pcs = collections
 PROF = syms['prof_phase']
 # the code cache's first linear segment (msxswan: 6000h; its cartridge is at 4000h)
 CODE_BASE = 0x60000 if 'msx_lin_bank' in syms else 0x40000
+# (the code cache's end: msxswan's five banks since patch 337, the others' six)
+CODE_END = 0xB0000 if 'msx_lin_bank' in syms else 0xA0000
 PCSYM = syms['z80'] + 22   # z80.pc
 # WSRUN_WSKEYS="frame:hex,frame:hex": the WonderSwan's own keys from that
 # frame on, as ws_keypad_scan gives them (002 START, 004 A, 008 B, 010-080
@@ -503,7 +505,7 @@ WATCH = dict((syms[n], n) for n in os.environ.get('WSRUN_WATCH', '').split(',') 
 long_n = collections.Counter(); long_max = collections.Counter(); rep_run = [0, 0]
 LONGX = os.environ.get('WSRUN_LONGX'); long_hist = collections.Counter()   # (WSRUN_LONGX=1: those REPs by length and frame)
 def blk_name(addr):
-    if CODE_BASE <= addr < 0xA0000:
+    if CODE_BASE <= addr < CODE_END:
         off = addr & 0xFFFF
         for lo, hi, nm in STUBS:
             if lo <= off < hi: return nm
@@ -566,7 +568,7 @@ def h_code(uc, addr, size, ud):
         if fr % EVERY == 0: report(fr)
         if fr >= FRAMES: uc.emu_stop()
     if DYNX:
-        if CODE_BASE <= addr < 0xA0000 and (addr & 0xFFFF) == 0x4B:
+        if CODE_BASE <= addr < CODE_END and (addr & 0xFFFF) == 0x4B:
             site = prev_addr[0]; tgt = int.from_bytes(uc.mem_read(PCSYM, 2), 'little')
             last = dyn_last.get(site)
             dyn_c['same' if last == tgt else ('first' if last is None else 'other')] += 1
@@ -590,7 +592,7 @@ def h_code(uc, addr, size, ud):
         if jst[0] and addr != jst[1]: c += jst[0]     # the jump before this one was taken
         jst[0] = ex; jst[1] = addr + size; jst[2] = addr
     st['cyc'] += c
-    if STUBPROF and CODE_BASE <= addr < 0xA0000 and (addr & 0xFFFF) < 0x1110 and st['frame'] >= STUBPROF:
+    if STUBPROF and CODE_BASE <= addr < CODE_END and (addr & 0xFFFF) < 0x1110 and st['frame'] >= STUBPROF:
         stubprof[addr & 0xFFFF] += c; stubprof_n[addr & 0xFFFF] += 1
     # WSRUN_STUCK=cycles: a frame that takes more than that many (a loop
     # that does not end): where it is, and stop
@@ -628,7 +630,7 @@ def h_code(uc, addr, size, ud):
     ph = uc.mem_read(PROF, 1)[0]
     ph_c[ph] += c
     if ph == 2: di_c[fname(addr)] += c
-    if CODE_BASE <= addr < 0xA0000:
+    if CODE_BASE <= addr < CODE_END:
         i = bisect.bisect_right(blk_starts, addr) - 1
         if i >= 0 and addr < blk_info[i][0]:
             blk_c[blk_info[i][1]] += c

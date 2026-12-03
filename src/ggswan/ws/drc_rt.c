@@ -1839,9 +1839,10 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
         return 0;
 #endif
 #ifdef GGSWAN_MSX
-    // (msxswan: 4 code banks; with 3 of them filled at the start,
-    // Salamander's play flushed the cache sooner than without its .dyn)
-    if (cache_bank >= DRC_CACHE_BANKS - 2)
+    // (msxswan: with 3 code banks of 4 filled at the start, Salamander's
+    // play flushed the cache sooner than without its .dyn: 2 of them, of
+    // the 5 there are since patch 337)
+    if (cache_bank >= 2)
 #else
     if (cache_bank >= DRC_CACHE_BANKS - 1)
 #endif
@@ -2558,7 +2559,7 @@ static void drc_helper_op(void) {
 /// Check that every PSRAM bank used is the one seen through the linear
 /// area: returns 0, or 1 + the index of the first bad bank.
 uint8_t drc_rt_test_banks(void) {
-    for (uint8_t i = 0; i <= DRC_CODE_BANKS + 1; i++) {
+    for (uint8_t i = 0; i <= DRC_CODE_BANKS + DRC_CHECK_BANK; i++) {
         uint8_t pattern[2] = { 0x5A, i };
         psram_write(i, 0xFFF0, pattern, 2);
         const uint8_t __far *p = MK_FP(DRC_CODE_SEG + ((uint16_t) i << 12), 0xFFF0);
@@ -2666,6 +2667,8 @@ static uint16_t ram_sum(void) {
     return s;
 }
 
+// (msxswan: no bank for the copy, DRC_CHECK_BANK 0: drc_check never set,
+// main.c, drcsys.c)
 static void check_begin(void) {
     check_z = z80;
     check_vdp = gg.vdp;
@@ -2784,7 +2787,7 @@ static void msx_low_set(uint8_t low) {
 #ifndef GGSWAN_HOST
 _Static_assert(HASH_SIZE == 8192 && T_PC == 0 && T_OFF == 0x4000
                && T_BANK == 0x8000 && T_CODE == 0xA000, "G3 asm: table layout");
-_Static_assert(DRC_TABLE_SEG == 0xA000 && (DRC_CODE_SEG >> 8) == DRC_CODE_SEG_HI, "G3 asm: segments");
+_Static_assert(DRC_TABLE_SEG == DRC_TABLE_SEG_N && (DRC_CODE_SEG >> 8) == DRC_CODE_SEG_HI, "G3 asm: segments");
 _Static_assert(RAM_KEY == 0xFE && DRC_NOT_TRANSLATED == 1, "G3 asm: keys");
 _Static_assert(PROF_CODE == 1 && PROF_DISPATCH == 2, "G3 asm: prof_phase");
 #ifdef GGSWAN_SG1000
@@ -3138,7 +3141,7 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
         "xorw %%si, %%bx\n\t"
         "andw $0x1FFC, %%bx\n\t"
         "pushw %%es\n\t"
-        "movw $0xA000, %%di\n\t"
+        "movw $" DRC_TABLE_SEG_S ", %%di\n\t"
         "movw %%di, %%es\n\t"
         "movw %%bx, %%si\n\t"
         "shlw $1, %%si\n\t"

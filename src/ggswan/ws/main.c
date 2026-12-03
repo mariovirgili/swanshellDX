@@ -5753,8 +5753,13 @@ int main(void) {
 
         if (ws_keypad_scan() & WS_KEY_Y3) {
             drc_rt_set_no_links(1);
+#if DRC_CHECK_BANK
             drc_check = 1;
             text_print("CPU: RECOMPILER, SELF-CHECK");
+#else
+            // (msxswan: no bank for the self-check's copy, drc_rt.h)
+            text_print("CPU: RECOMPILER, NO LINKS");
+#endif
         } else if (ws_keypad_scan() & WS_KEY_Y2) {
             drc_rt_set_no_links(1);
             text_print("CPU: RECOMPILER, NO LINKS");

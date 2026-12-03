@@ -58,7 +58,7 @@ void drc_check_failed(uint16_t pc, const z80_t *before, const z80_t *drc,
            pc, drc->pc, ref->pc, used, used_ref, sum_drc, sum_ref);
     exit(1);
 }
-void sys_check(int on) { drc_check = on; drc_rt_set_no_links(on); }
+void sys_check(int on) { drc_check = DRC_CHECK_BANK ? on : 0; drc_rt_set_no_links(on); }
 int trace_on;
 static uint32_t step_op[256], step_ed[256];
 void host_step(uint16_t pc) {
