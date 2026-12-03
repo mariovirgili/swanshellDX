@@ -4751,11 +4751,26 @@ static void cfg_defaults(void);
 static uint8_t last_fps;
 
 static uint16_t menu_blank;
+// menu_draw makes the page a row at a time (menu_row, menu_row_buf) and
+// writes to screen 2 only the entries that differ: it cleared all of it
+// and wrote the page again on each key, which flickered (Gio)
+#define MENU_H 18
+static uint16_t *menu_row_buf;
+static uint8_t menu_row;
 static void menu_text(uint8_t row, uint8_t col, const char __far *t) {
+    if (menu_row_buf) {
+        if (row != menu_row)
+            return;
+        while (*t && col < MENU_W)
+            menu_row_buf[col++] = font_entry(*(t++));
+        return;
+    }
     while (*t && col < MENU_W)
         map2[row * 32 + col++] = font_entry(*(t++));
 }
 static void menu_clear(void) {
+    if (menu_row_buf)
+        return;   // (the row starts blank: menu_draw)
     for (uint16_t i = 0; i < 32 * 32; i++)
         map2[i] = menu_blank;
 }
@@ -4940,7 +4955,22 @@ static const char __far *menu_label(uint8_t item) {
     return "";
 }
 
+static void menu_draw_page(uint8_t page, uint8_t sel);
 static void menu_draw(uint8_t page, uint8_t sel) {
+    uint16_t row[MENU_W];
+    menu_row_buf = row;
+    for (menu_row = 0; menu_row < MENU_H; menu_row++) {
+        for (uint8_t c = 0; c < MENU_W; c++)
+            row[c] = menu_blank;
+        menu_draw_page(page, sel);
+        uint16_t *m = &map2[menu_row * 32];
+        for (uint8_t c = 0; c < MENU_W; c++)
+            if (m[c] != row[c])
+                m[c] = row[c];
+    }
+    menu_row_buf = 0;
+}
+static void menu_draw_page(uint8_t page, uint8_t sel) {
     uint8_t it[8];
     menu_clear();
     menu_text(1, 2, page == MP_VIDEO ? "VIDEO" : page == MP_AUDIO ? "AUDIO" : page == MP_OPTIONS ? "OPTIONS" : page == MP_STATES ? "STATES" : page == MP_ABOUT ? "ABOUT" : "MENU");
