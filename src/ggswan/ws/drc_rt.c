@@ -1984,6 +1984,64 @@ static inline void msx_drc_sync_helper_in(uint16_t psg_before) {
 #include "msx_loop_slice.inc"
 #endif
 // one instruction (or an interrupt) with the interpreter
+#ifdef GGSWAN_MSX
+/*
+ * C-BIOS's RAM test (0A2Ah, built-in C-BIOS only), the pages that pass it
+ * at once. It runs before the RAM is found (the stack is not in it): on
+ * the interpreter, a turn at a time, 5376 of its turns cost about 13
+ * seconds on the WonderSwan at the start. Its loop:
+ *   0A2A ld a,0Fh / ld (hl),a / cp (hl) / jr nz,0A38h
+ *   0A30 cpl / ld (hl),a / cp (hl) / jr nz,0A38h / dec h / jr 0A2Ah
+ * The same reads and writes as the interpreter's, in its order; a page
+ * that does not pass is left where its first or second cp (hl) is next
+ * (flags dead there: cp sets them all), the interpreter does the rest.
+ * 69 cycles and 10 instructions (R) a page; always some cycles left.
+ */
+static const uint8_t __far msx_ramtest_code[14] = {
+    0x3E, 0x0F, 0x77, 0xBE, 0x20, 0x08, 0x2F, 0x77, 0xBE, 0x20, 0x03, 0x25, 0x18, 0xF2
+};
+static uint8_t msx_ramtest(void) {
+    if (z80.pc != 0x0A2A || drc_msx_bios_own || drc_check || z80.iff1 || z80.ei_pending
+            || z80.halted || z80_break || (msx.ppi_a & 3) || z80.cycles <= 69 * 2)
+        return 0;
+    for (uint8_t i = 0; i < 14; i++)
+        if (z80_read((uint16_t) (0x0A2A + i)) != msx_ramtest_code[i])
+            return 0;
+    uint16_t m1 = 0;
+    for (;;) {
+        uint16_t hl = (uint16_t) ((z80.h << 8) | z80.l);
+        if (z80.cycles <= 69 + 1)
+            break;
+        z80_write(hl, 0x0F);
+        if (z80_read(hl) != 0x0F) {
+            z80.a = 0x0F;
+            z80.pc = 0x0A2D;
+            z80.cycles -= 7 + 7;
+            m1 += 2;
+            break;
+        }
+        z80_write(hl, 0xF0);
+        if (z80_read(hl) != 0xF0) {
+            z80.a = 0xF0;
+            z80.f = 0x72;   // (cp equal, then cpl)
+            z80.pc = 0x0A32;
+            z80.cycles -= 7 + 7 + 7 + 7 + 4 + 7;
+            m1 += 6;
+            break;
+        }
+        uint8_t h = (uint8_t) (z80.h - 1);
+        z80.h = h;
+        z80.a = 0xF0;
+        z80.f = (uint8_t) (0x02 | (h & 0xA8) | (h ? 0 : 0x40) | ((h & 0x0F) == 0x0F ? 0x10 : 0)
+                           | (h == 0x7F ? 0x04 : 0));
+        z80.cycles -= 69;
+        m1 += 10;
+    }
+    z80.r = (uint8_t) ((z80.r & 0x80) | ((z80.r + m1) & 0x7F));
+    return 1;
+}
+#endif
+
 static void interp_one(void) {
     prof_phase = PROF_INTERP;
 #ifdef GGSWAN_MSX
@@ -2003,6 +2061,9 @@ static void interp_one(void) {
         return; /* no I/O or slot changes; mirrors already synchronized */
     }
 #endif
+#endif
+#ifdef GGSWAN_MSX
+    if (!msx_ramtest())
 #endif
     z80_step();
 #ifdef GGSWAN_MSX

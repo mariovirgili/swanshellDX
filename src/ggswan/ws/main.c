@@ -2754,7 +2754,7 @@ static inline void msx_ay_vol_port(uint8_t ch, uint8_t v) {
 #endif
     outportb(0x88 + ch, v);
 }
-static uint8_t msx_scc_en = 1;       /* plugin menu AUDIO: SCC AUDIO ON/OFF */
+static uint8_t msx_scc_en = 0;       /* plugin menu AUDIO: SCC AUDIO ON/OFF (off at the start) */
 static uint8_t msx_scc_mode;         /* bitmask of WS ch 0..3 currently loaded with SCC wave */
 
 static void msx_wave_square(uint8_t ch) {
@@ -3267,46 +3267,73 @@ static void cv_kp_frame(uint16_t k) {
     gg.cv_keypad = (k & WS_KEY_A) ? cv_kp_vals[cv_kp_row * 3 + cv_kp_col] : 0xFF;
 }
 #elif defined(GGSWAN_MSX) && !defined(GGSWAN_HOST)
-/* === msxswan: MSX quick-keys overlay on screen 2 (START + Y2) === */
+/* === msxswan: the keyboard on the screen === */
+
+/*
+ * START + Y2 (Y right) shows and hides it, at the bottom of the screen
+ * (screen 2, over the picture), as sfswan's: four rows of 12 keys (the
+ * MSX's international keyboard, as C-BIOS reads it) and two rows of nine
+ * others:
+ *   SH  SHIFT for the next key     CT  CTRL for the next key
+ *   ES  ESC   TB  TAB   BS  BS     SP  the space bar   CR  RETURN
+ *   GR  GRAPH   CA  CAPS
+ *   F1-F5   ST  STOP   SE  SELECT   IN  INS   DL  DEL
+ * X1-X4 move over them, A is the finger (down while A is down), B (or
+ * START + Y2) closes it. While it is shown the joypad is not the game's.
+ * The 47 characters of the keys take the place of the diagnostics' font
+ * in its tiles (C-BIOS's own font), and the diagnostics are not written.
+ */
 #define MSX_KP_PAL_SEL 15
 #define MSX_KP_PAL_GAP 13
-#define MSX_KP_ROW0    14
-#define MSX_KP_COL0    15
-
-static const char __far msx_kp_labels[16][2] = {
-    {'1',' '}, {'2',' '}, {'3',' '}, {'0',' '},
-    {'F','1'}, {'F','2'}, {'F','3'}, {'F','4'},
-    {'F','5'}, {'C','R'}, {'S','P'}, {'E','S'},
-    {'Y',' '}, {'N',' '}, {'S','H'}, {'C','T'},
+#define MSX_KP_ROW0    12
+#define MSX_KP_GLYPHS  48
+static const char __far msx_kp_keys[] = "1234567890-=" "QWERTYUIOP[]" "ASDFGHJKL;'\\" "ZXCVBNM,./` ";
+static const char __far msx_kp_items[] = "SHCTESTBBSSPCRGRCA" "F1F2F3F4F5STSEINDL";
+// (the matrix: row << 3 | bit; the characters' order is C-BIOS's table)
+static const char __far msx_kp_order[] = "0123456789-=\\[];'`,./";
+static const uint8_t __far msx_kp_item_key[18] = {
+    0xFF, 0xFF, 7 << 3 | 2, 7 << 3 | 3, 7 << 3 | 5, 8 << 3 | 0, 7 << 3 | 7, 6 << 3 | 2, 6 << 3 | 3,
+    6 << 3 | 5, 6 << 3 | 6, 6 << 3 | 7, 7 << 3 | 0, 7 << 3 | 1, 7 << 3 | 4, 7 << 3 | 6, 8 << 3 | 2, 8 << 3 | 3,
 };
-/* { msx_row, msx_bit } for each quick key */
-static const uint8_t __far msx_kp_mat[16][2] = {
-    {0, 1}, {0, 2}, {0, 3}, {0, 0},   /* 1, 2, 3, 0 */
-    {6, 5}, {6, 6}, {6, 7}, {7, 0},   /* F1, F2, F3, F4 */
-    {7, 1}, {7, 7}, {8, 0}, {7, 2},   /* F5, RET, SPACE, ESC */
-    {5, 6}, {4, 3}, {6, 0}, {6, 1},   /* Y, N, SHIFT, CTRL */
-};
-static uint8_t msx_kp_open, msx_kp_row, msx_kp_col, msx_kp_b_wait;
+static uint8_t msx_kp_open, msx_kp_row, msx_kp_col, msx_kp_b_wait, msx_kp_shift, msx_kp_ctrl, msx_kp_was_a;
 static uint16_t msx_kp_prev;
 
-static uint16_t msx_kp_tile(char ch, uint8_t pal) {
-    uint8_t g = 0;
-    for (uint8_t i = 0; font_chars[i]; i++)
-        if (font_chars[i] == ch) { g = i; break; }
-    return TILE_ENTRY(FONT_TILE + g) | PAL_ENTRY(pal);
+// a character of the keys: where it is in the matrix
+static uint8_t msx_kp_mat(char ch) {
+    if (ch == ' ')
+        return 8 << 3 | 0;
+    if (ch >= 'A' && ch <= 'Z')
+        return (uint8_t) (22 + ch - 'A');   // (row 2 bit 6: A)
+    for (uint8_t i = 0; msx_kp_order[i]; i++)
+        if (msx_kp_order[i] == ch)
+            return i;
+    return 0xFF;
+}
+
+static uint16_t msx_kp_glyph(char ch, uint8_t pal) {
+    for (uint8_t i = 0; i < MSX_KP_GLYPHS; i++)
+        if (msx_kp_keys[i] == ch && ch != ' ')
+            return TILE_ENTRY(FONT_TILE + i) | PAL_ENTRY(pal);
+    return TILE_ENTRY(FONT_TILE + MSX_KP_GLYPHS - 1) | PAL_ENTRY(pal);
 }
 
 static void msx_kp_draw(void) {
-    uint16_t gap = TILE_ENTRY(FONT_TILE) | PAL_ENTRY(MSX_KP_PAL_GAP);
-    for (uint8_t r = 0; r < 4; r++) {
-        uint16_t *m = map2 + (MSX_KP_ROW0 + r) * 32 + MSX_KP_COL0;
-        for (uint8_t x = 0; x < 13; x++)
-            m[x] = gap;
-        for (uint8_t c = 0; c < 4; c++) {
-            uint8_t idx = (uint8_t) (r * 4 + c);
-            uint8_t pal = (r == msx_kp_row && c == msx_kp_col) ? MSX_KP_PAL_SEL : FONT_PALETTE;
-            m[1 + c * 3] = msx_kp_tile(msx_kp_labels[idx][0], pal);
-            m[2 + c * 3] = msx_kp_tile(msx_kp_labels[idx][1], pal);
+    for (uint8_t row = 0; row < 6; row++) {
+        uint16_t *m = map2 + (MSX_KP_ROW0 + row) * 32;
+        for (uint8_t x = 0; x < 28; x++)
+            m[x] = TILE_ENTRY(FONT_TILE + MSX_KP_GLYPHS - 1) | PAL_ENTRY(MSX_KP_PAL_GAP);
+        if (row < 4) {
+            for (uint8_t c = 0; c < 12; c++)
+                m[2 + c * 2] = msx_kp_glyph(msx_kp_keys[row * 12 + c],
+                    row == msx_kp_row && c == msx_kp_col ? MSX_KP_PAL_SEL : FONT_PALETTE);
+        } else {
+            for (uint8_t c = 0; c < 9; c++) {
+                uint8_t i = (uint8_t) ((row - 4) * 9 + c);
+                uint8_t pal = (msx_kp_row == row && c == msx_kp_col)
+                    || (i == 0 && msx_kp_shift) || (i == 1 && msx_kp_ctrl) ? MSX_KP_PAL_SEL : FONT_PALETTE;
+                m[c * 3] = msx_kp_glyph(msx_kp_items[i * 2], pal);
+                m[c * 3 + 1] = msx_kp_glyph(msx_kp_items[i * 2 + 1], pal);
+            }
         }
     }
 }
@@ -3314,12 +3341,27 @@ static void msx_kp_draw(void) {
 static void msx_kp_show(uint8_t on) {
     msx_kp_open = on;
     if (!on) {
-        for (uint8_t r = 0; r < 4; r++)
-            for (uint8_t x = 0; x < 13; x++)
-                map2[(MSX_KP_ROW0 + r) * 32 + MSX_KP_COL0 + x] = WS_PRIO_BLANK;
+        for (uint8_t row = 0; row < 6; row++)
+            for (uint8_t x = 0; x < 28; x++)
+                map2[(MSX_KP_ROW0 + row) * 32 + x] = WS_PRIO_BLANK;
+        font_load();
         return;
     }
     msx_kp_prev = 0xFFFF;
+    // the keys' characters: C-BIOS's font (CGTABL, 0004h), a pixel to the right
+    uint16_t cg = (uint16_t) (msx_bios_main0[4] | (msx_bios_main0[5] << 8));
+    for (uint8_t i = 0; i < MSX_KP_GLYPHS; i++) {
+        uint16_t at = (uint16_t) (cg + (uint8_t) msx_kp_keys[i] * 8u);
+        uint8_t *t = TILE_PTR(FONT_TILE + i);
+        for (uint8_t r = 0; r < 8; r++) {
+            uint16_t a = (uint16_t) (at + r);
+            uint8_t v = (uint8_t) ((a < 0x4000 ? msx_bios_main0[a] : msx_bios_main1[a - 0x4000]) >> 1);
+            t[r * 4] = v;
+            t[r * 4 + 1] = (uint8_t) ~v;
+            t[r * 4 + 2] = 0;
+            t[r * 4 + 3] = 0;
+        }
+    }
     WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[1] = 0xFFF;
     WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[2] = 0x000;
     WS_DISPLAY_COLOR_MEM(MSX_KP_PAL_SEL)[1] = 0x000;
@@ -3327,6 +3369,11 @@ static void msx_kp_show(uint8_t on) {
     WS_DISPLAY_COLOR_MEM(MSX_KP_PAL_GAP)[1] = 0x000;
     WS_DISPLAY_COLOR_MEM(MSX_KP_PAL_GAP)[2] = 0x000;
     msx_kp_draw();
+}
+
+static void msx_kp_key(uint8_t key) {
+    if (key != 0xFF)
+        msx_key_down(key >> 3, key & 7);
 }
 
 static void msx_kp_frame(uint16_t k) {
@@ -3337,17 +3384,44 @@ static void msx_kp_frame(uint16_t k) {
         msx_kp_show(0);
         return;
     }
-    uint8_t moved = 0;
-    if (pressed & WS_KEY_X2) { msx_kp_col = msx_kp_col < 3 ? msx_kp_col + 1 : 0; moved = 1; }
-    if (pressed & WS_KEY_X4) { msx_kp_col = msx_kp_col ? msx_kp_col - 1 : 3; moved = 1; }
-    if (pressed & WS_KEY_X1) { msx_kp_row = msx_kp_row ? msx_kp_row - 1 : 3; moved = 1; }
-    if (pressed & WS_KEY_X3) { msx_kp_row = msx_kp_row < 3 ? msx_kp_row + 1 : 0; moved = 1; }
+    uint8_t cols = msx_kp_row >= 4 ? 9 : 12, moved = 0;
+    if (pressed & WS_KEY_X2) { msx_kp_col = msx_kp_col + 1 < cols ? msx_kp_col + 1 : 0; moved = 1; }
+    if (pressed & WS_KEY_X4) { msx_kp_col = msx_kp_col ? msx_kp_col - 1 : cols - 1; moved = 1; }
+    if (pressed & (WS_KEY_X1 | WS_KEY_X3)) {
+        uint8_t row = (pressed & WS_KEY_X1) ? (msx_kp_row ? msx_kp_row - 1 : 5) : (msx_kp_row < 5 ? msx_kp_row + 1 : 0);
+        // (the last two rows have 9 places for the others' 12)
+        if (row >= 4 && msx_kp_row < 4) msx_kp_col = (uint8_t) (msx_kp_col * 3 / 4);
+        else if (row < 4 && msx_kp_row >= 4) msx_kp_col = (uint8_t) ((msx_kp_col * 4 + 2) / 3);
+        if (msx_kp_col > 11) msx_kp_col = 11;
+        msx_kp_row = row;
+        moved = 1;
+    }
+    if (k & WS_KEY_A) {
+        uint8_t edge = !msx_kp_was_a;
+        if (msx_kp_row < 4) {
+            msx_kp_key(msx_kp_mat(msx_kp_keys[msx_kp_row * 12 + msx_kp_col]));
+            if (msx_kp_shift) msx_key_down(6, 0);
+            if (msx_kp_ctrl) msx_key_down(6, 1);
+        } else {
+            uint8_t i = (uint8_t) ((msx_kp_row - 4) * 9 + msx_kp_col);
+            if (i == 0) {
+                if (edge) { msx_kp_shift ^= 1; moved = 1; }
+            } else if (i == 1) {
+                if (edge) { msx_kp_ctrl ^= 1; moved = 1; }
+            } else {
+                msx_kp_key(msx_kp_item_key[i]);
+                if (msx_kp_shift) msx_key_down(6, 0);
+                if (msx_kp_ctrl) msx_key_down(6, 1);
+            }
+        }
+    } else if (msx_kp_was_a && (msx_kp_row < 4 || msx_kp_col > 1 || msx_kp_row == 5)
+               && (msx_kp_shift || msx_kp_ctrl)) {
+        msx_kp_shift = msx_kp_ctrl = 0;   // (SHIFT and CTRL were for that key)
+        moved = 1;
+    }
+    msx_kp_was_a = (k & WS_KEY_A) != 0;
     if (moved)
         msx_kp_draw();
-    if (k & WS_KEY_A) {
-        uint8_t idx = (uint8_t) (msx_kp_row * 4 + msx_kp_col);
-        msx_key_down(msx_kp_mat[idx][0], msx_kp_mat[idx][1]);
-    }
 }
 #endif
 
@@ -4999,7 +5073,7 @@ static void cfg_get(struct cfg *c) {
     c->sprites = menu_on(MI_SPRITES);
 #ifdef GGSWAN_MSX
     c->pad[0] = msx.mapper_override;
-    c->pad[1] = msx_scc_en ? 0 : 1;
+    c->pad[1] = msx_scc_en;
     c->pad[2] = msx_states_en ? 0 : 1;
     c->pad[3] = drc_msx_hle ? 2 : 0;
 #endif
@@ -5015,7 +5089,7 @@ static void cfg_set(const struct cfg *c) {
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
     if (menu_on(MI_SPRITES) != c->sprites) menu_change(MI_SPRITES, 0);
 #ifdef GGSWAN_MSX
-    msx_scc_en = c->pad[1] ? 0 : 1;
+    msx_scc_en = c->pad[1] ? 1 : 0;
     msx_states_en = c->pad[2] ? 0 : 1;
     if (drc_msx_hle != (c->pad[3] == 2))
         drc_rt_set_msx_hle(c->pad[3] == 2);
@@ -5778,6 +5852,8 @@ int main(void) {
 #endif
 #ifdef GGSWAN_SF7000
             if (!kb_open)   // (the keyboard has the font's tiles)
+#elif defined(GGSWAN_MSX)
+            if (!msx_kp_open)
 #endif
             if (!stats_hide) {
             show_fps(frames);

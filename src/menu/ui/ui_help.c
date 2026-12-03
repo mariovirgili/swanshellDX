@@ -164,18 +164,18 @@ static const char __far s_help_msx_1[] =
     "A: trigger 1 / SPACE   B: trigger 2 / GRAPH\n"
     "START: F1 (pause in many games)\n"
     "Y1, Y2, Y3, Y4: move the view over the picture\n\n"
-    "START + Y2 (Y right): quick keys on the screen\n"
+    "START + Y2 (Y right): the keyboard on the screen\n"
     "START + Y1 (Y up), a second: back to the menu\n"
     "START + Y3 (Y down): the menu (video, sound, options)";
 
 static const char __far s_help_msx_2[] =
-    "MSX1: quick keys and BIOS\n\n"
-    "Quick keys: X pad selects, A holds it down, B or START + Y2 closes "
-    "(1-3, 0, F1-F5, CR, SP, ES, Y, N, SH, CT).\n\n"
+    "MSX1: keyboard and BIOS\n\n"
+    "START + Y2 (Y right): the keyboard. X pad selects, A holds the key "
+    "down, B or START + Y2 closes it. SH and CT are for the next key.\n\n"
     "START + Y4 (Y left): the numbers, on and off\n"
     "Y2 + Y4 (Y right + Y left): pause; Y3 (Y down) then runs one frame\n\n"
     "Uses built-in C-BIOS (MSX1); put a 32 KB /NILESWAN/MSX.ROM on the "
-    "card to use your own BIOS. Plain and MegaROM (.mx1, up to 512 KB).";
+    "card to use your own BIOS. Plain and MegaROM (.rom or .mx1, up to 512 KB).";
 
 #define HELP_MAX_PAGES 3
 typedef struct {
@@ -191,6 +191,7 @@ static const help_topic_t __far help_topics[] = {
     { s_file_ext_gb, { s_help_gb_1, s_help_gb_2, NULL } },
     { s_file_ext_col, { s_help_cv_1, s_help_cv_2, NULL } },
     { s_file_ext_mx1, { s_help_msx_1, s_help_msx_2, NULL } },
+    { s_file_ext_rom, { s_help_msx_1, s_help_msx_2, NULL } },
     { NULL, { s_help_menu_1, s_help_menu_2, NULL } },
 };
 

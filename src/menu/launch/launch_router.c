@@ -89,7 +89,8 @@ exit_no_launch:
             return launch_bfb(path);
         } else if (!strcasecmp(ext, s_file_ext_com)) {
             return launch_com(path);
-        } else if (!strcasecmp(ext, s_file_ext_rom)) {
+        } else if (!strcasecmp(ext, s_file_ext_uxn)) {
+            // Uxn ROM (.uxn: .rom is the MSX's)
             return launch_plugin_via_ipc(s_path_plugin_uxn, path);
         } else if (!strcasecmp(ext, s_file_ext_sg)) {
             // SG-1000 ROM: sgswan, from ggswan's sources (no cartridge RAM
@@ -101,9 +102,9 @@ exit_no_launch:
             // RAM to save)
             if (flags & LAUNCH_ROUTER_USE_SERIAL_OUT) return ERR_FILE_NOT_EXECUTABLE;
             return launch_plugin_via_ipc(s_path_plugin_cv, path);
-        } else if (!strcasecmp(ext, s_file_ext_mx1)) {
-            // MSX1 cartridge ROM: msxswan, from ggswan's sources (built-in
-            // C-BIOS, or /NILESWAN/MSX.ROM if present)
+        } else if (!strcasecmp(ext, s_file_ext_mx1) || !strcasecmp(ext, s_file_ext_rom)) {
+            // MSX1 cartridge ROM (.rom or .mx1): msxswan, from ggswan's
+            // sources (built-in C-BIOS, or /NILESWAN/MSX.ROM if present)
             if (flags & LAUNCH_ROUTER_USE_SERIAL_OUT) return ERR_FILE_NOT_EXECUTABLE;
             return launch_plugin_via_ipc(s_path_plugin_msx, path);
         } else if (!strcasecmp(ext, s_file_ext_sf)) {

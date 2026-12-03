@@ -50,6 +50,7 @@ DEFINE_STRING(s_file_ext_il, ".il");
 DEFINE_STRING(s_file_ext_pc2, ".pc2");
 DEFINE_STRING(s_file_ext_raw, ".raw");
 DEFINE_STRING(s_file_ext_rom, ".rom");
+DEFINE_STRING(s_file_ext_uxn, ".uxn");
 DEFINE_STRING(s_file_ext_gb, ".gb");
 DEFINE_STRING(s_file_ext_sf, ".sf");
 DEFINE_STRING(s_file_ext_sg, ".sg");
