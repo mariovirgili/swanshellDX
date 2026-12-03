@@ -1792,11 +1792,24 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
     if (pc >= 0xC000 || (pc >= 0x8000 && (drc_st.keys[0] & 0x08)))
         return 0;
 #endif
+#ifdef GGSWAN_MSX
+    // (msxswan: 4 code banks; with 3 of them filled at the start,
+    // Salamander's play flushed the cache sooner than without its .dyn)
+    if (cache_bank >= DRC_CACHE_BANKS - 2)
+#else
     if (cache_bank >= DRC_CACHE_BANKS - 1)
+#endif
         return 0;
     uint8_t slot = (uint8_t) (pc >> 14), moved = 0, r;
     if (bank_key(pc) != bank) {
-#if defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
+#if defined(GGSWAN_MSX)
+        // (msxswan: the .dyn is read while C-BIOS starts, every page on
+        // its slot: a cartridge block translated with its bank on its
+        // page for the time, msx_dyn_map, up to 128 KiB)
+        if (pc >= 0xC000 || !bank || bank >= 0xFD || !msx_dyn_map((uint8_t) (pc >> 13), (uint8_t) (bank - 1), 1))
+            return 0;
+        moved = 1;
+#elif defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
         return 0;
 #else
         // Game Gear / Master System: a block of a bank not mapped now, in
@@ -1820,7 +1833,11 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
         for (h = h0; h < h0 + 4 && tw[(T_OFF / 2) + h]; h++) {}
         r = h < h0 + 4 && translate(pc, bank, h) != DRC_NOT_TRANSLATED;
     }
-#if !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
+#if defined(GGSWAN_MSX)
+    (void) slot;
+    if (moved)
+        msx_dyn_map((uint8_t) (pc >> 13), 0, 0);
+#elif !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
     if (moved) {
         // the game's bank back (as gg.c map_slot)
         uint16_t b = gg.mapper[1 + slot];

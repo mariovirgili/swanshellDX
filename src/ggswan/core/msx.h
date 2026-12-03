@@ -54,6 +54,10 @@ extern msx_t msx;
 /// the 8 KiB pages whose cartridge bank cart_write changed (bits; a
 /// slot change or a reset: all): drc_rt.c clears it before a helper
 extern uint8_t msx_map_pages;
+/// drc_dyn_pre (.dyn): page p8 shows bank8 of the cartridge for the time
+/// (on = 1; 0 if it cannot: a cartridge of more than 128 KiB, whose
+/// banks go through the cache), and as before again (on = 0)
+uint8_t msx_dyn_map(uint8_t p8, uint8_t bank8, uint8_t on);
 extern uint16_t msx_psg_revision; /* transient; not part of save state */
 
 /*

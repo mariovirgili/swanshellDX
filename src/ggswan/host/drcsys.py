@@ -270,7 +270,7 @@ def main():
     open(PREFIX + '_ram.bin', 'wb').write(drc.ram())
     if "--dyn-save" in sys.argv:
         # (the .dyn the plugin would write now: its kind by the library)
-        kind = 'C' if '_cv' in LIB else '1' if '_sg' in LIB else 'S' if '_sms' in LIB else 'G'
+        kind = 'M' if '_msx' in LIB else 'F' if '_sf' in LIB else 'C' if '_cv' in LIB else '1' if '_sg' in LIB else 'S' if '_sms' in LIB else 'G'
         print("dyn: %d blocks added" % drc.sys_dyn_save(sys.argv[sys.argv.index("--dyn-save") + 1].encode(), ord(kind)))
 
 main()

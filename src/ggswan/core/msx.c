@@ -365,6 +365,26 @@ static void scc_write(uint16_t a, uint8_t v) {
     }
 }
 
+static uint8_t dyn_ppi_a, dyn_bank_id;
+uint8_t msx_dyn_map(uint8_t p8, uint8_t bank8, uint8_t on) {
+    uint8_t sh = (uint8_t) (p8 & 6u);
+    if (on) {
+        if (!msx.rom_banks8 || msx.rom_banks8 > 16 || bank8 >= msx.rom_banks8 || p8 > 5)
+            return 0;
+        dyn_ppi_a = msx.ppi_a;
+        dyn_bank_id = msx.cart_bank_id[p8];
+        msx.ppi_a = (uint8_t) ((msx.ppi_a & ~(3u << sh)) | (1u << sh));   /* slot 1 */
+        cart_map_page(p8, bank8);
+    } else {
+        msx.ppi_a = dyn_ppi_a;
+        cart_map_page(p8, dyn_bank_id);
+    }
+    msx_rd_update_page(p8 ^ 1u);
+    gg_platform_msx_map_page(p8);
+    gg_platform_msx_map_page(p8 ^ 1u);
+    return 1;
+}
+
 static void cart_write(uint16_t a, uint8_t v) {
     uint8_t p0 = 0xFF, p1 = 0xFF;
     if (!msx.rom_banks8) return;
