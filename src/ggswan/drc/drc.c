@@ -398,6 +398,27 @@ static void sub_cycles(uint16_t n) {
     else { B(0x81); B(0x2E); W(SA(cycles)); W(n); }
 }
 
+/*
+ * X, the exit to the runtime with z80.pc = target and the link l (0: none):
+ * mov word [pc], target / mov word [link], l / jmp exit, 15 bytes; with
+ * the runtime's short form (env exit_lnk_off, exit_nl_off: msxswan), call
+ * there / dw target, 5 bytes (the routine takes the target after the call,
+ * and for l the jump 5 bytes before X: l is always X - 5 there). X runs
+ * once to be linked, and when the cycles are out: the code the cache
+ * holds 10 bytes shorter an exit.
+ */
+static void exit_x(uint16_t target, uint16_t l) {
+    if (env->exit_lnk_off && (!l || l == here() - 5)) {
+        uint16_t to = l ? env->exit_lnk_off : env->exit_nl_off;
+        B(0xE8); W((uint16_t) (to - (here() + 2)));      // call lnk / nl
+        W(target);                                       // dw target
+        return;
+    }
+    B(0xC7); B(0x06); W(ZA(pc)); W(target);              // mov word [pc], target
+    set_link(l);
+    jmp_near(env->exit_off);
+}
+
 static uint8_t idle_block;
 static uint16_t idle_target;   // (is_idle 2: the EI the loop goes through; 3: the JR back)
 static void idle_exit(uint16_t target, uint16_t extra);
@@ -416,9 +437,7 @@ static void exit_const(uint16_t target, uint16_t extra) {
         uint16_t l = here();
         B(0xEB); B(3);                        // L: jmp X until the runtime
         B(0x90); B(0x90); B(0x90);            // links it (near or far jump)
-        B(0xC7); B(0x06); W(ZA(pc)); W(target);   // X: mov word [pc], target
-        set_link(l);
-        jmp_near(env->exit_off);
+        exit_x(target, l);
     } else if (guarded(target)) {
         // to another slot: cycles left, then (slot 2: no cartridge RAM
         // there) the bank the link was made for; the CMPs come after the
@@ -444,13 +463,9 @@ static void exit_const(uint16_t target, uint16_t extra) {
         B(0xEB); B(3);                                    // L: jmp X until the runtime
         B(0x90); B(0x90); B(0x90);                        // links it and sets the bank
         land8(x1); if (x2) land8(x2); land8(x3);          // X:
-        B(0xC7); B(0x06); W(ZA(pc)); W(target);
-        set_link(l);
-        jmp_near(env->exit_off);
+        exit_x(target, l);
     } else {
-        B(0xC7); B(0x06); W(ZA(pc)); W(target);
-        set_link(0);
-        jmp_near(env->exit_off);
+        exit_x(target, 0);
     }
 }
 
@@ -763,9 +778,7 @@ static void cold_emit_all(void) {
             // the next instruction (a: cycles, resume_off: next; no return)
             B(0xC6); B(0x06); W(ZA(ei_pending)); B(1);
             sub_cycles(c->a | (c->b << 8));
-            B(0xC7); B(0x06); W(ZA(pc)); W(c->resume_off);
-            set_link(0);
-            jmp_near(env->exit_off);
+            exit_x(c->resume_off, 0);
             continue;
         case COLD_PSG:
             helper(DRC_H_PSG);
@@ -4463,9 +4476,7 @@ static void idle_exit(uint16_t target, uint16_t extra) {
         B(0x7E); B(0x06);                     // jle +6
     }
     B(0xC7); B(0x06); W(SA(cycles)); W(0);    // mov word [cycles], 0
-    B(0xC7); B(0x06); W(ZA(pc)); W(target);
-    set_link(0);
-    jmp_near(env->exit_off);
+    exit_x(target, 0);
 }
 
 // Exact-cycle wait loop exit: after the first taken turn, skips all remaining
@@ -4488,9 +4499,7 @@ static void exact_idle_exit(uint16_t target, uint16_t extra) {
     B(0x89); B(0x16); W(SA(cycles));                 // mov [cycles], dx
     B(0x5A); B(0x58);                                // pop dx; pop ax
     land8(done);
-    B(0xC7); B(0x06); W(ZA(pc)); W(target);
-    set_link(0);
-    jmp_near(env->exit_off);
+    exit_x(target, 0);
 }
 
 /*
@@ -4616,9 +4625,7 @@ static void branch_to(uint16_t target, uint16_t extra) {
         int16_t rel = (int16_t) (block_start_off - (here() + 2));
         if (rel >= -128) { B(0x7F); B((uint8_t) rel); }
         else { B(0x7E); B(0x03); jmp_near(block_start_off); }
-        B(0xC7); B(0x06); W(ZA(pc)); W(target);
-        set_link(0);
-        jmp_near(env->exit_off);
+        exit_x(target, 0);
         return;
     }
     exit_const(target, extra);
@@ -7209,9 +7216,7 @@ checked:;
     for (int i = 0; i < nf; i++) land8(fail[i]);
     // changed: back to the runtime, which leaves this address to the interpreter
     B(0xC6); B(0x06); W(SA(ram_fail)); B(1);
-    B(0xC7); B(0x06); W(ZA(pc)); W(pc);
-    set_link(0);
-    jmp_near(env->exit_off);
+    exit_x(pc, 0);
     land8(body);
 }
 

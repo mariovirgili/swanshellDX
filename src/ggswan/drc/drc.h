@@ -230,6 +230,9 @@ typedef struct {
     uint16_t z80_addr;     // IRAM address of the z80_t structure
     uint16_t state_addr;   // IRAM address of the drc_state_t structure
     uint16_t exit_off;     // code-segment offset of the exit routine
+    uint16_t exit_lnk_off; // the exits' short form (0: none): call there, dw
+    uint16_t exit_nl_off;  // target after it; lnk: link = the jump 8 bytes
+                           // before the dw, nl: link = 0 (drc.c exit_const)
     uint16_t helper_off;   // code-segment offset of the helper routine
     int16_t ram_delta;     // IRAM address - Z80 address, for C000-DFFF
     uint16_t dyn_off;      // offset of the routine that looks up the block

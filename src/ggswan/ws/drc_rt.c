@@ -44,7 +44,9 @@ _Static_assert(sizeof(gg_vdp_t) <= HOST_ST_ADDR - HOST_VDP_ADDR, "gg_vdp_t too b
 uint16_t drc_entry[2];   // far pointer used by drc_enter: offset, segment
 
 #define STUB_EXIT   0x0000
+#define STUB_EXIT_LNK 0x0008   // msxswan: the exits' short form (drc.c exit_x), 18 bytes
 #define STUB_HELPER 0x0020
+#define STUB_EXIT_NL  0x002C   // (after HELPER's 12 bytes), 18 bytes
 #define STUB_DYN    0x0040
 #define STUB_CLS    0x0DA0   // a VRAM byte outside tile data (drc.c)
 #define STUB_NTW    0x1010   // OUTI / OUTI to a name table entry (drc.c)
@@ -727,6 +729,23 @@ static uint16_t put_dyn(uint8_t *stub, uint8_t bank_index) {
         PB(0x58);                                    // pop ax (preserves flags)
         PB(0x75); fmiss[nf++] = p++;                 // jne fast_miss
         *fgo = (uint8_t) (p - fgo - 1);
+        PB(0xFF); PB(0xAD); PW(L0_ADDR + 4);         // jmp far [di + L0 + 4]
+#elif defined(GGSWAN_MSX)
+        // msxswan: the key of the target's 8 KiB page, as the slow part
+        // (it took the Game Gear's: below 4000h no key looked at - a slot
+        // change, SP in low RAM, MSX_LOW_KEY - and keys[2], keys[3], 0
+        // here, for the cartridge: each one missed, the lookup twice);
+        // RAM (C000h-FFFFh): the slow part
+        PB(0x81); PB(0xFE); PW(0xC000);              // cmp si, C000h
+        PB(0x73); fmiss[nf++] = p++;                 // jae fast_miss
+        PB(0x53);                                    // push bx
+        PB(0x89); PB(0xF3);                          // mov bx, si
+        PB(0xC1); PB(0xC3); PB(0x03);                // rol bx, 3
+        PB(0x83); PB(0xE3); PB(0x07);                // and bx, 7
+        PB(0x8A); PB(0x9F); PW(mkeys);               // mov bl, [bx + msx_keys]
+        PB(0x3A); PB(0x9D); PW(L0_ADDR + 2);         // cmp bl, [di + L0 + 2]
+        PB(0x5B);                                    // pop bx (the flags kept)
+        PB(0x75); fmiss[nf++] = p++;                 // jne fast_miss
         PB(0xFF); PB(0xAD); PW(L0_ADDR + 4);         // jmp far [di + L0 + 4]
 #else
         // Slot 0 (<4000h) never changes bank without flush() -> l0_clear()
@@ -1441,6 +1460,31 @@ void drc_rt_init(uint16_t bank) {
         *p++ = 0xE9; *p++ = (uint8_t) (STUB_LINE - (STUB_EXIT + 8));            // jmp LINE stub
         *p++ = (uint8_t) ((STUB_LINE - (STUB_EXIT + 8)) >> 8);
         uint16_t common = put_line(stub);
+#ifdef GGSWAN_MSX
+        {
+            // the exits' short form (drc.c exit_x): call here / dw target,
+            // in the free bytes after EXIT and after HELPER
+            uint16_t zpc = env.z80_addr + offsetof(z80_t, pc);
+            uint16_t lnk = env.state_addr + offsetof(drc_state_t, link);
+            for (uint8_t k = 0; k < 2; k++) {
+                uint16_t at = k ? STUB_EXIT_NL : STUB_EXIT_LNK;
+                p = stub + at;
+                *p++ = 0x5E;                                                     // pop si (the dw)
+                *p++ = 0x2E; *p++ = 0x8B; *p++ = 0x3C;                           // mov di, cs:[si]
+                *p++ = 0x89; *p++ = 0x3E; *p++ = zpc; *p++ = zpc >> 8;           // mov [pc], di
+                if (!k) {
+                    *p++ = 0x8D; *p++ = 0x74; *p++ = 0xF8;                       // lea si, [si - 8] (L)
+                    *p++ = 0x89; *p++ = 0x36; *p++ = lnk; *p++ = lnk >> 8;       // mov [link], si
+                } else {
+                    *p++ = 0xC7; *p++ = 0x06; *p++ = lnk; *p++ = lnk >> 8; *p++ = 0; *p++ = 0;   // mov word [link], 0
+                }
+                uint16_t rel = STUB_EXIT - (uint16_t) (p + 3 - stub);
+                *p++ = 0xE9; *p++ = (uint8_t) rel; *p++ = (uint8_t) (rel >> 8);  // jmp EXIT
+            }
+            env.exit_lnk_off = STUB_EXIT_LNK;
+            env.exit_nl_off = STUB_EXIT_NL;
+        }
+#endif
         p = stub + STUB_HELPER;
         *p++ = 0x8F; *p++ = 0x06; *p++ = resume; *p++ = resume >> 8;             // pop [resume]
         *p++ = 0xC6; *p++ = 0x06; *p++ = reason; *p++ = reason >> 8; *p++ = 1;   // reason = 1
