@@ -865,6 +865,18 @@ void gg_reset(void) {
     z80_reset();
 }
 
+// the frame shown (the present line), whichever path started it:
+// vdp_line, vdp_lines or event_step. (msxswan: the AY's envelope steps
+// once a frame here; up to patch 334 only vdp_line did it, a line at a
+// time, which the aggregated paths, the usual ones, skip: the envelope
+// stood still)
+static inline void frame_end(void) {
+#ifdef GGSWAN_MSX
+    gg_platform_msx_psg_frame();
+#endif
+    gg_platform_frame_end();
+}
+
 static void vdp_line(uint16_t line) {
     gg.vdp.vcounter = line;
     if (line == 0) {
@@ -891,12 +903,8 @@ static void vdp_line(uint16_t line) {
     }
 
     update_irq();
-    if (line == GG_PRESENT_LINE) {
-#ifdef GGSWAN_MSX
-        gg_platform_msx_psg_frame();
-#endif
-        gg_platform_frame_end();
-    }
+    if (line == GG_PRESENT_LINE)
+        frame_end();
 }
 
 // start lines from .. to - 1 at once (the same as vdp_line on each, in
@@ -946,7 +954,7 @@ static void vdp_lines(uint16_t from, uint16_t to) {
     gg.vdp.vcounter = to - 1;
     update_irq();
     if (from <= GG_PRESENT_LINE && to > GG_PRESENT_LINE)
-        gg_platform_frame_end();
+        frame_end();
 }
 
 // the next line (from l, the first one not started yet) whose start must
@@ -1239,7 +1247,7 @@ static int32_t event_step(uint16_t pos) {
 #endif
             gg.vdp.vcounter = pres;
             update_irq();
-            gg_platform_frame_end();
+            frame_end();
             started = pres + 1;
             gg.vdp.line_pos = ppos + GG_CYCLES_PER_LINE;
 #ifdef GGSWAN_SG1000
