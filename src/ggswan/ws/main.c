@@ -476,6 +476,11 @@ const uint8_t GGFAR *gg_platform_msx_bank8(uint8_t page8, uint8_t bank8) {
     return MK_FP(0x3000, (uint16_t) slot << 13);
 }
 
+// (the BIOS's and cartridge's keys with MSX_LOW_KEY while SP is in low RAM:
+// drc_rt.c msx_low_set)
+extern uint8_t drc_msx_low;
+#define MSX_KEY(k) ((uint8_t) ((k) | drc_msx_low))
+
 void gg_platform_msx_map_page(uint8_t p) {
     uint8_t slot = (msx.ppi_a >> (p & 6)) & 3;
     uint16_t open_seg = (uint16_t) (0x1E00u - ((uint16_t) p << 9));
@@ -483,7 +488,7 @@ void gg_platform_msx_map_page(uint8_t p) {
     case 0:
         if (p < 6) {
             drc_st.segtab[p] = 0x2000;
-            drc_st.msx_keys[p] = 0;
+            drc_st.msx_keys[p] = MSX_KEY(0);
         } else {
             drc_st.segtab[p] = open_seg;
             drc_st.msx_keys[p] = 0xFD;
@@ -492,7 +497,7 @@ void gg_platform_msx_map_page(uint8_t p) {
     case 1:
         if (msx.cart_bank_id[p] != 0xFF) {
             drc_st.segtab[p] = msx_cart_seg[p];
-            drc_st.msx_keys[p] = (uint8_t) (1u + msx.cart_bank_id[p]);
+            drc_st.msx_keys[p] = MSX_KEY(1u + msx.cart_bank_id[p]);
         } else {
             drc_st.segtab[p] = open_seg;
             drc_st.msx_keys[p] = 0xFD;

@@ -94,7 +94,8 @@ typedef struct {
     uint8_t rec_n;
     uint8_t map_val[2];   // smsswan Codemasters: last bank written to slot 1 / 2
 #ifdef GGSWAN_MSX
-    uint8_t msx_keys[8];     // bank key per 8 KiB page (0 BIOS, 1..64 cart, FD empty, FF RAM)
+    uint8_t msx_keys[8];     // bank key per 8 KiB page (0 BIOS, 1..64 cart, FD empty, FF RAM;
+                             // the first two with MSX_LOW_KEY while SP is in low RAM)
     uint8_t msx_ppi_a;       // mirror of msx.ppi_a (inline IN A,(A8h))
     uint8_t msx_ppi_c;       // mirror of msx.ppi_c (inline OUT (AAh), IN A,(A9h/AAh))
     uint8_t msx_psg_idx;     // mirror of msx.psg_idx (inline OUT (A0h), OUT (A1h))
@@ -103,6 +104,9 @@ typedef struct {
     uint8_t msx_joy_in;      // precomputed Joystick 1 byte (R14 when R15 bit 6 == 0)
     uint8_t msx_psg_r15;     // mirror of msx.psg_reg[15] (joy select & R15 readback)
     uint8_t rec_pad[8];      // 8+1+1+1+11+14+1+1+8 = 46 bytes (exact struct offsets preserved)
+                             // ([0]: the block's page, a write helper; [2]: the key of
+                             // the blocks in RAM for DYN, MSX_RAM_KEY_PAD; [4-7]: the
+                             // MegaROM registers, map_pend)
 #else
     uint8_t rec_pad[46];  // (the lists were here, 24 entries each: now at
                           // the end; the offsets after them, which the PC
@@ -203,6 +207,23 @@ static inline uint8_t msx_hle_entry(uint16_t pc) {
 #define MSX_LIN_ASCII8  3   // 6000h/6800h/7000h/7800h: pages 2-5
 #define MSX_LIN_ASCII16 4   // 6000h/7000h (2 KiB each): pages 2-3, 4-5
 #define MSX_TMP_ADDR 0xDA00   // 256-byte free IRAM staging buffer for low-RAM OUTI burst
+/*
+ * msxswan, SP in low RAM (drc_rt.c msx_low_set): the stack of C-BIOS and of
+ * the ROM games is in E000h-FFFFh (IRAM, [bp - 6000h]); SDCC's homebrew put
+ * it in C000h-DFFFh (L'Abbaye des Morts: C59Bh-C615h), where each
+ * instruction was interpreted. With SP in MSX_LOW_LO..MSX_LOW_HI and page 6
+ * RAM, the blocks are made for it: their stack at 1000h:SP (the RAM
+ * window), their keys with MSX_LOW_KEY (the BIOS's and the cartridge's,
+ * below MSX_LOW_KEYS), so that they are found, linked and reached by DYN
+ * only while SP is there. (32 bytes from each end: a few PUSHes or POPs
+ * go on in the same block before SP is looked at again.)
+ */
+#define MSX_LOW_KEY  0x80
+#define MSX_LOW_KEYS 0x7D     // keys below it get MSX_LOW_KEY (the flagged ones stay below FDh)
+#define MSX_LOW_LO   0xC020u
+#define MSX_LOW_HI   0xDFEEu
+#define MSX_SP_LOW(sp) ((uint16_t) ((sp) - MSX_LOW_LO) <= (uint16_t) (MSX_LOW_HI - MSX_LOW_LO))
+#define MSX_RAM_KEY_PAD 2     // rec_pad[2]: the key DYN gives RAM code (FEh; FDh: none)
 #endif
 
 typedef struct {
@@ -280,6 +301,8 @@ typedef struct {
     uint8_t msx_map_lin;   // MSX_LIN_*: a MegaROM of up to 128 KiB, banks a power of 2: its bank registers in the generated code (drc.c write_const)
     uint8_t msx_bank_mask; // its banks - 1
     uint16_t msx_bank_base; // the segment of its bank 0 (MSX_LIN_SEG, or 3000h: ROM1)
+    uint8_t msx_low;       // a block for SP in low RAM (MSX_LOW_KEY on its key):
+                           // its stack at 1000h:SP (drc.c stack_write)
 #endif
 #endif
 #ifdef GGSWAN_SF7000

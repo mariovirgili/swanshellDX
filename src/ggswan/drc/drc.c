@@ -191,6 +191,13 @@ static inline void env_cache(const drc_env_t *e) { env = e; }
 #define FENV(f) 0
 #endif
 #define FLAT_ES() do { if (FLAT) B(0x26); } while (0)
+// msxswan: a block for SP in low RAM (drc.h MSX_LOW_KEY): its stack at
+// ES:[bp] with ES = 1000h (stack_write)
+#ifdef GGSWAN_MSX
+#define LOW_SP (env->msx_low)
+#else
+#define LOW_SP 0
+#endif
 /*
  * Code that writes over code. Disk BASIC wipes its own start-up, and
  * machine code routines keep their variables in their instructions (LD
@@ -270,7 +277,8 @@ enum { K_AH = 0, K_ADD, K_SUB, K_AND, K_OR, K_INC, K_DEC, K_CARRY };
 static uint8_t fkind;      // where the flags are (K_AH: in AH)
 static uint8_t cf_valid;   // K_INC / K_DEC: x86 CF holds Z80 C
 static uint8_t hl_es;      // 1: ES is set up for the slot of HL; 2: for that
-                           // of HL - 1 (INC HL just before: emit, seg_hl)
+                           // of HL - 1 (INC HL just before: emit, seg_hl);
+                           // 3: ES = 1000h, a low RAM stack's (LOW_SP: es_low)
 
 // The flags in AH; need: the ones read later (the others may be left
 // wrong: nobody reads them before they are written again)
@@ -341,7 +349,7 @@ static uint16_t block_pc;
 
 // (the stack where the translated code can reach it: see sp_loaded_exit)
 #ifdef GGSWAN_MSX
-#define SP_IN_RAM(v) ((uint16_t) ((v) - 0xE002u) <= 0x1FFCu)
+#define SP_IN_RAM(v) (LOW_SP ? MSX_SP_LOW(v) : (uint16_t) ((v) - 0xE002u) <= 0x1FFCu)
 #else
 #define SP_IN_RAM(v) (FLAT || (uint16_t) ((v) - (uint16_t) (ENV_RAM_BASE + 2u)) <= (uint16_t) (ENV_RAM_WIN - 2u))
 #endif
@@ -352,7 +360,8 @@ static uint8_t force_nolink;   // the next exit must return to the runtime
 static int linkable(uint16_t target) {
 #ifdef GGSWAN_MSX
     if (force_nolink) return 0;
-    if (env->ram_blocks && target >= 0xE000 && target < 0xFFC0) return 1;
+    // (LOW_SP: RAM code is interpreted, drc_rt.c)
+    if (env->ram_blocks && target >= 0xE000 && target < 0xFFC0) return !LOW_SP;
     if (target >= 0xC000) return 0;
     return (target >> 13) == (block_pc >> 13);
 #endif
@@ -1250,15 +1259,22 @@ static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
             if (q > 0 && pg == ap)
                 continue;
             B(0x8A); B(0x26); W(SA(msx_keys) + pg);              // mov ah, [msx_keys + pg]
-            B(0xFE); B(0xCC);                                    // dec ah
-            B(0x80); B(0xFC); B(0xFC);                           // cmp ah, FCh
+            if (LOW_SP) {
+                // (the cartridge's keys with MSX_LOW_KEY: 81h-FCh)
+                B(0x80); B(0xEC); B(MSX_LOW_KEY + 1);            // sub ah, 81h
+                B(0x80); B(0xFC); B(MSX_LOW_KEYS - 1);           // cmp ah, 7Ch
+            } else {
+                B(0xFE); B(0xCC);                                // dec ah
+                B(0x80); B(0xFC); B(0xFC);                       // cmp ah, FCh
+            }
             h[nh++] = jcc8(0x73);                                // jae helper (BIOS, empty, RAM)
         }
         if (msx_np == 2) { B(0xD0); B(0xE0); }                   // shl al, 1 (16 KiB banks)
         B(0x24); B(env->msx_bank_mask);                          // and al, mask (the bank)
         B(0x80); B(0x0E); W(SA(map_pend)); B((uint8_t) (1u << s));   // or byte [map_pend], 1 << s
         B(0x88); B(0xC4);                                        // mov ah, al
-        B(0xFE); B(0xC4);                                        // inc ah
+        if (LOW_SP) { B(0x80); B(0xC4); B(MSX_LOW_KEY + 1); }   // add ah, 81h (the key, flagged)
+        else { B(0xFE); B(0xC4); }                               // inc ah
         B(0x88); B(0x26); W(SA(msx_keys) + p);                   // mov [msx_keys + p], ah
         if (msx_np == 2) {
             B(0xFE); B(0xC4);                                    // inc ah (the bank after it)
@@ -4626,8 +4642,15 @@ static void sp_loaded_exit(uint16_t next, uint8_t bad) {
     if (!bad) {
         materialize();
 #ifdef GGSWAN_MSX
-        B(0x8D); B(0xB6); W((uint16_t) (0u - 0xE002u));
-        B(0x81); B(0xFE); W(0x1FFCu);
+        if (LOW_SP) {
+            // (out of low RAM: back to the runtime, which takes the
+            // ordinary blocks again with SP in E002h-FFFEh)
+            B(0x8D); B(0xB6); W((uint16_t) (0u - MSX_LOW_LO));
+            B(0x81); B(0xFE); W((uint16_t) (MSX_LOW_HI - MSX_LOW_LO));
+        } else {
+            B(0x8D); B(0xB6); W((uint16_t) (0u - 0xE002u));
+            B(0x81); B(0xFE); W(0x1FFCu);
+        }
 #else
         B(0x8D); B(0xB6); W((uint16_t) (0u - (ENV_RAM_BASE + 2u)));
         B(0x81); B(0xFE); W((uint16_t) (ENV_RAM_WIN - 2u));
@@ -4761,7 +4784,25 @@ static void sp_check(void) {
 // splits the 03FFh boundary write/read across ram_iram+ram_mask and ram_iram
 // so the byte after RAM (open bus at 8400h) is never touched. Callers must
 // preserve live x86 flags (clobber/materialize) before calling when !RAM_LINEAR.
+/*
+ * LOW_SP: the stack word at 1000h:SP (the RAM window: the Z80's RAM pages
+ * at their addresses), ES:[bp] after push 1000h / pop es (no flags, no
+ * register; 4 bytes). ES stays so (hl_es 3) through a run of PUSHes and
+ * POPs (translate_1): POP DE / POP BC / POP HL load it once.
+ */
+static void es_low(void) {
+    if (hl_es == 3) return;
+    B(0x68); W(0x1000); B(0x07);                         // push 1000h; pop es
+    hl_es = 3;
+}
+
 static void stack_write(uint8_t reg16, uint16_t imm) {
+    if (LOW_SP) {
+        es_low();
+        if (reg16 == 0xFF) { B(0x26); B(0xC7); B(0x46); B(0); W(imm); }      // mov word es:[bp], imm
+        else { B(0x26); B(0x89); B(0x46 | (reg16 << 3)); B(0); }            // mov es:[bp], r
+        return;
+    }
     if (RAM_LINEAR) {
         FLAT_ES();
         if (reg16 == 0xFF) { B(0xC7); B(0x86); W(env->ram_delta); W(imm); }
@@ -4791,6 +4832,11 @@ static void stack_write(uint8_t reg16, uint16_t imm) {
 }
 
 static void stack_read(uint8_t reg16) {
+    if (LOW_SP) {
+        es_low();
+        B(0x26); B(0x8B); B(0x46 | (reg16 << 3)); B(0);                      // mov r, es:[bp]
+        return;
+    }
     if (RAM_LINEAR) {
         FLAT_ES(); B(0x8B); B(0x86 | (reg16 << 3)); W(env->ram_delta);
         return;
@@ -4812,6 +4858,11 @@ static void stack_read(uint8_t reg16) {
 }
 
 static void stack_xchg(uint8_t reg16) {
+    if (LOW_SP) {
+        es_low();
+        B(0x26); B(0x87); B(0x46 | (reg16 << 3)); B(0);                      // xchg r, es:[bp]
+        return;
+    }
     if (RAM_LINEAR) {
         FLAT_ES(); B(0x87); B(0x86 | (reg16 << 3)); W(env->ram_delta);
         return;
@@ -7264,7 +7315,8 @@ static int emit_row(int i, uint16_t off) {
  * Kind bits: bit 0 = LD A,(nn) (vs LD A,n), bit 1 = has PUSH AF, bit 2 = POP AF after.
  */
 static int ntpair_at(int i, int n, uint8_t *out_kind, uint16_t *out_arg) {
-    if (FLAT || env->no_fast || !env->vdp_addr || !env->nt_stub_off || i + 3 > n)
+    // (LOW_SP: its PUSH AF is written at [bp + ram], not in low RAM)
+    if (FLAT || env->no_fast || LOW_SP || !env->vdp_addr || !env->nt_stub_off || i + 3 > n)
         return 0;
     const ins_t *I = &ins[i];
     if (I->pre || I->op != 0xD3 || (I->nn & 0xC1) != 0x80
@@ -7780,7 +7832,8 @@ static void emit_vdjnz(int n) {
  */
 static int vcopy_at(int i, int n, uint8_t *out_k, uint8_t *out_src,
                     uint8_t *out_push_reg, uint8_t *out_push_delta, uint8_t *out_np) {
-    if (FLAT || env->no_fast || !env->vdp_addr || !env->cls_off || i + 9 > n)
+    // (LOW_SP: its last PUSH is written at [bp + ram], not in low RAM)
+    if (FLAT || env->no_fast || LOW_SP || !env->vdp_addr || !env->cls_off || i + 9 > n)
         return 0;
     const ins_t *I = &ins[i];
     if (I->pre || I->dyn || I->trace || I->step || I->term)
@@ -10935,6 +10988,10 @@ retry_gen:
         const ins_t *I = ins;
         for (i = 0; i < n; i++, I++) {
             if (sp_fast && sp_changes(I)) sp_known = 0;
+            // (LOW_SP: ES = 1000h kept only through a run of PUSH and POP;
+            // anything else may load ES on paths of its own)
+            if (hl_es == 3 && !(I->pre == 0 || I->pre == 0xDD || I->pre == 0xFD)) hl_es = 0;
+            if (hl_es == 3 && (I->trace || I->step || I->dyn || (I->op & 0xCB) != 0xC1)) hl_es = 0;
             // (before an instruction that may leave the block, whose exit
             // can be longer than the jumps reach, an island in any case)
             if (cold_isl && cold_n && !cold_fail

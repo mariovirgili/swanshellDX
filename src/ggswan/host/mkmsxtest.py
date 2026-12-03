@@ -547,6 +547,79 @@ def build_lowram():
     return code + bytes([0xFF]) * (32768 - len(code))
 
 
+def build_lowsp():
+    """32 KiB plain ROM. The stack in low RAM (D000h, SDCC's homebrew):
+    PUSH, POP, CALL, RET, EX (SP),HL, PUSH IX / POP IY, ADD HL,SP, LD SP,HL
+    inside low RAM and back to E000h-FFFFh, interrupts taken with SP there,
+    each frame; C200h counts the frames, C202h the checks passed."""
+    a = Z80Asm(0x4000)
+    a.emit(0x41, 0x42); a.dw('start'); a.emit(*([0] * 12))
+    a.label('start'); a.emit(0xF3, 0xDB, 0xA8, 0xE6, 0x3F, 0xF6, 0xC0, 0xD3, 0xA8)
+    a.emit(0x31); a.dw(0xF380)                       # ld sp, F380h
+    a.emit(0x21); a.dw(0); a.emit(0x22); a.dw(0xC200); a.emit(0x22); a.dw(0xC202)
+    a.label('main')
+    a.emit(0xFB, 0x76)                               # ei; halt (SP high)
+    a.emit(0x31); a.dw(0xD000)                       # ld sp, D000h
+    # 1: PUSH / POP
+    a.emit(0x01); a.dw(0x1234); a.emit(0x11); a.dw(0x5678); a.emit(0x21); a.dw(0x9ABC)
+    a.emit(0xC5, 0xD5, 0xE5, 0xC1, 0xD1, 0xE1)       # push bc, de, hl; pop bc, de, hl
+    a.emit(0x78, 0xFE, 0x9A, 0xC2); a.dw('fail')     # ld a,b; cp 9Ah
+    a.emit(0x7D, 0xFE, 0x34, 0xC2); a.dw('fail')     # ld a,l; cp 34h
+    a.emit(0x7A, 0xFE, 0x56, 0xC2); a.dw('fail')     # ld a,d; cp 56h
+    # 2: CALL / RET, nested; SP seen by the inner one
+    a.emit(0xCD); a.dw('sub1')
+    a.emit(0x21); a.dw(0); a.emit(0x39)              # ld hl,0; add hl,sp
+    a.emit(0x7C, 0xFE, 0xD0, 0xC2); a.dw('fail')     # ld a,h; cp D0h
+    a.emit(0x7D, 0xFE, 0x00, 0xC2); a.dw('fail')
+    # 3: EX (SP),HL
+    a.emit(0x21); a.dw(0x1111); a.emit(0xE5); a.emit(0x21); a.dw(0x2222)
+    a.emit(0xE3, 0xD1)                               # ex (sp),hl; pop de
+    a.emit(0x7A, 0xFE, 0x22, 0xC2); a.dw('fail')
+    a.emit(0x7C, 0xFE, 0x11, 0xC2); a.dw('fail')
+    # 4: PUSH IX / POP IY; PUSH AF / POP BC (the flags)
+    a.emit(0xDD, 0x21); a.dw(0x4321); a.emit(0xDD, 0xE5, 0xFD, 0xE1)
+    a.emit(0xFD, 0xE5, 0xE1, 0x7C, 0xFE, 0x43, 0xC2); a.dw('fail')   # push iy; pop hl; ld a,h
+    a.emit(0x3E, 0x5A, 0x37, 0xF5, 0xC1)             # ld a,5Ah; scf; push af; pop bc
+    a.emit(0x78, 0xFE, 0x5A, 0xC2); a.dw('fail')
+    a.emit(0xCB, 0x41, 0xCA); a.dw('fail')           # bit 0,c; jp z
+    # 5: an interrupt taken with SP in low RAM
+    a.emit(0xFB, 0x76, 0xF3)                         # ei; halt; di
+    a.emit(0x21); a.dw(0); a.emit(0x39)
+    a.emit(0x7C, 0xFE, 0xD0, 0xC2); a.dw('fail')
+    # 6: 32 words pushed in a loop, popped and added
+    a.emit(0x06, 32, 0x21); a.dw(0x0101)
+    a.label('pl'); a.emit(0xE5, 0x23, 0x10); a.rel('pl')       # push hl; inc hl; djnz
+    a.emit(0x06, 32, 0x11); a.dw(0)
+    a.label('ql'); a.emit(0xE1, 0x19, 0xEB, 0x10); a.rel('ql') # pop hl; add hl,de; ex de,hl; djnz
+    a.emit(0x7A, 0xFE, (32 * 0x0101 + 32 * 31 // 2) >> 8 & 255, 0xC2); a.dw('fail')
+    a.emit(0x7B, 0xFE, (32 * 0x0101 + 32 * 31 // 2) & 255, 0xC2); a.dw('fail')
+    # 7: LD SP,HL in low RAM, then up to F000h and back (SDCC's frames)
+    a.emit(0x21); a.dw(0xC900); a.emit(0xF9)         # ld hl,C900h; ld sp,hl
+    a.emit(0x01); a.dw(0xBEEF); a.emit(0xC5, 0xE1)   # push bc; pop hl
+    a.emit(0x7C, 0xFE, 0xBE, 0xC2); a.dw('fail')
+    a.emit(0x21); a.dw(0xF000); a.emit(0xF9, 0xC5, 0xD1)       # ld sp,hl (high); push bc; pop de
+    a.emit(0x7A, 0xFE, 0xBE, 0xC2); a.dw('fail')
+    a.emit(0x21); a.dw(0xD000); a.emit(0xF9)
+    a.emit(0xCD); a.dw('sub1')
+    # passed: count, then SP high again
+    a.emit(0x2A); a.dw(0xC202); a.emit(0x23, 0x22); a.dw(0xC202)
+    a.emit(0x31); a.dw(0xF380)
+    a.emit(0x2A); a.dw(0xC200); a.emit(0x23, 0x22); a.dw(0xC200)
+    a.emit(0x7D, 0xD3, 0x99, 0x3E, 0x87, 0xD3, 0x99) # the backdrop: the count
+    a.emit(0xC3); a.dw('main')
+    a.label('sub1'); a.emit(0xC5, 0xCD); a.dw('sub2'); a.emit(0xC1, 0xC9)
+    a.label('sub2')
+    a.emit(0x21); a.dw(0); a.emit(0x39)              # SP = D000h - 6 (or C900h... - 6)
+    a.emit(0x7D, 0xE6, 0x0F, 0xFE, 0x0A, 0xC2); a.dw('fail')
+    a.emit(0xC9)
+    a.label('done'); a.emit(0x76, 0x18); a.rel('done')
+    a.label('fail'); a.emit(0x31); a.dw(0xF380); a.emit(0x3E, 0xEE, 0x32); a.dw(0xE001)
+    a.emit(0x3E, 8, 0xD3, 0x99, 0x3E, 0x87, 0xD3, 0x99)
+    a.emit(0xC3); a.dw('done')
+    code = a.finalize()
+    return code + bytes([0xFF]) * (32768 - len(code))
+
+
 def build_ascii16():
     """128 KiB (8 x 16 KiB) ASCII16 MegaROM: 8000h-BFFFh switched at 7000h
     from code at 4000h, every bank checked, then a bank a frame shown."""
@@ -617,8 +690,8 @@ def build_ascii16():
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ('plain', 'mega', 'scc', 'boundary', 'lowram', 'ascii16'):
-        sys.stderr.write("usage: mkmsxtest.py <plain|mega|scc|boundary|lowram|ascii16> <out.mx1>\n")
+    if len(sys.argv) != 3 or sys.argv[1] not in ('plain', 'mega', 'scc', 'boundary', 'lowram', 'ascii16', 'lowsp'):
+        sys.stderr.write("usage: mkmsxtest.py <plain|mega|scc|boundary|lowram|ascii16|lowsp> <out.mx1>\n")
         sys.exit(1)
     if sys.argv[1] == 'plain':
         data = build_plain()
@@ -630,6 +703,8 @@ def main():
         data = build_boundary()
     elif sys.argv[1] == "ascii16":
         data = build_ascii16()
+    elif sys.argv[1] == "lowsp":
+        data = build_lowsp()
     else:
         data = build_lowram()
     with open(sys.argv[2], 'wb') as f:

@@ -118,6 +118,10 @@ static uint8_t cache_bank;   // code bank being filled (0..DRC_CODE_BANKS-1)
 static uint16_t cache_top;
 static uint8_t victim;
 static uint16_t pending_link, pending_seg;   // exit to link to the next block
+#ifdef GGSWAN_MSX
+// SP in low RAM: MSX_LOW_KEY on the keys (msx_low_set); _off: never (a test)
+uint8_t drc_msx_low, drc_msx_low_off;
+#endif
 static uint16_t run_pc;   // pc when drc_z80_run last returned
 static drc_env_t env;
 uint32_t drc_stat_blocks, drc_stat_flushes, drc_stat_interp, drc_stat_irq;
@@ -424,10 +428,19 @@ static uint16_t put_line(uint8_t *stub) {
     PB(0x80); PB(0x3E); PW(Z_(im)); PB(2);           // cmp byte [im], 2
     BAIL(0x74);                                      // je common
     PB(0x8D); PB(0x7E); PB(0xFE);                    // lea di, [bp - 2]
+#ifdef GGSWAN_MSX
+    // (msxswan: never here, the dispatcher takes it: the stack is at
+    // E000h-FFFFh, or in low RAM, not [bp + ram_delta])
+    PB(0x81); PB(0xFF); PW(0xFFFF);                  // cmp di, FFFFh
+    BAIL(0x72);                                      // jb common
+    PB(0x81); PB(0xFF); PW(0x0000);                  // cmp di, 0
+    BAIL(0x73);                                      // jae common
+#else
     PB(0x81); PB(0xFF); PW(0xC000);                  // cmp di, C000h
     BAIL(0x72);                                      // jb common
     PB(0x81); PB(0xFF); PW(0xDFFF);                  // cmp di, DFFFh
     BAIL(0x73);                                      // jae common
+#endif
     // start the line, take the interrupt
     PB(0xE8); uint8_t *call1 = p; PW(0);             // call START
     PB(0xC6); PB(0x06); PW(Z_(iff1)); PB(0);         // iff1 = 0
@@ -576,7 +589,8 @@ static uint16_t put_dyn(uint8_t *stub, uint8_t bank_index) {
     PB(0x72); PREL(miss);                            // jb MISS (C000h-DFFFh)
     PB(0x3D); PW(0xFFC0);                            // cmp ax, FFC0h
     PB(0x73); PREL(miss);                            // jae MISS (FFC0h-FFFFh)
-    PB(0xB3); PB(RAM_KEY);                           // mov bl, RAM_KEY
+    // (RAM_KEY; FDh while SP is in low RAM: none, the interpreter's)
+    PB(0x8A); PB(0x1E); PW(env.state_addr + offsetof(drc_state_t, rec_pad) + MSX_RAM_KEY_PAD);   // mov bl, [ram key]
     PB(0xEB); uint8_t *m_have = p++;                 // jmp m_have
     *m_rom = (uint8_t) (p - m_rom - 1);
     PB(0x89); PB(0xC6);                              // mov si, ax
@@ -1297,6 +1311,9 @@ void drc_rt_init(uint16_t bank) {
     // the name table routine's table (as conv_entry, main.c)
     for (uint8_t i = 0; i < 8; i++)
         drc_st.nt_flags[i] = (i & 1 ? 0x4000 : 0) | (i & 2 ? 0x8000 : 0) | (i & 4 ? 0x0200 : 0);
+#ifdef GGSWAN_MSX
+    drc_st.rec_pad[MSX_RAM_KEY_PAD] = drc_msx_low ? 0xFD : RAM_KEY;   // (DYN: msx_low_set)
+#endif
     env.no_fast = drc_no_fast;
     env.cram_off = drc_no_fast ? 0 : STUB_CRAM;   // (X4: CRAM through the helper)
     env.cls_off = drc_no_fast ? 0 : STUB_CLS;
@@ -1767,6 +1784,8 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
             : msx.mapper == MSX_MAP_ASCII16 ? MSX_LIN_ASCII16 : 0;
         env.msx_bank_mask = (uint8_t) (n - 1u);
         env.msx_bank_base = n > 8 ? MSX_LIN_SEG : 0x3000u;
+        // (a key with MSX_LOW_KEY: a block for SP in low RAM)
+        env.msx_low = (bank & MSX_LOW_KEY) && bank < 0xFD;
     }
 #endif
     if (!drc_translate(&env, pc, buf, cache_top, BUF_SIZE, &r)) {
@@ -1833,7 +1852,8 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
         // (msxswan: the .dyn is read while C-BIOS starts, every page on
         // its slot: a cartridge block translated with its bank on its
         // page for the time, msx_dyn_map, up to 128 KiB)
-        if (pc >= 0xC000 || !bank || bank >= 0xFD || !msx_dyn_map((uint8_t) (pc >> 13), (uint8_t) (bank - 1), 1))
+        if (pc >= 0xC000 || !bank || bank >= 0xFD || (bank & MSX_LOW_KEY)
+            || !msx_dyn_map((uint8_t) (pc >> 13), (uint8_t) (bank - 1), 1))
             return 0;
         moved = 1;
 #elif defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
@@ -1899,8 +1919,13 @@ _Static_assert(DYN_BUCKETS * 2 <= DYN_HEAD, ".dyn: counts");
 static uint16_t dyn_sorted;
 static uint8_t dyn_entry(const uint16_t __far *tw, uint16_t h) {
     uint16_t off = tw[(T_OFF / 2) + h];
-    return off && off != DRC_NOT_TRANSLATED
-        && ((const uint8_t __far*) tw)[T_BANK + h] != RAM_KEY;
+    uint8_t bank = ((const uint8_t __far*) tw)[T_BANK + h];
+#ifdef GGSWAN_MSX
+    // (nor the blocks for SP in low RAM: made again when SP gets there)
+    if ((bank & MSX_LOW_KEY) && bank < 0xFD)
+        return 0;
+#endif
+    return off && off != DRC_NOT_TRANSLATED && bank != RAM_KEY;
 }
 static uint32_t dyn_key(const uint16_t __far *tw, uint16_t h) {
     return ((uint32_t) ((const uint8_t __far*) tw)[T_CODE + h] << 16) | tw[(T_OFF / 2) + h];
@@ -2722,6 +2747,27 @@ static void check_end(uint16_t pc, int16_t used) {
 #define SP_OK(sp) (msx.p3_ram && (uint16_t) ((sp) - 0xE002u) <= 0x1FFCu)
 #define STACK_OK(sp) (msx.p3_ram && (sp) >= 0xE000 && (sp) < 0xFFFF)
 #define PUSH_PC(sp) do { gg_ram[(sp) & 0x1FFF] = (uint8_t) z80.pc; gg_ram[((sp) + 1) & 0x1FFF] = z80.pc >> 8; } while (0)
+/*
+ * SP in low RAM (drc.h MSX_LOW_KEY): page 6 RAM and SP in MSX_LOW_LO..
+ * MSX_LOW_HI, a cartridge whose keys stay below MSX_LOW_KEYS. drc_msx_low
+ * (MSX_LOW_KEY or 0) is set by the dispatcher only (msx_low_set), the BIOS
+ * and cartridge keys with it, before any lookup: the blocks found, linked
+ * and reached by DYN are those made for where SP is. The fast paths
+ * (drc_lookup_asm, drc_fast_reentry) are for the ordinary stack only.
+ */
+#define SP_LOW_OK(sp) (!drc_msx_low_off && drc_st.msx_keys[6] == 0xFF && MSX_SP_LOW(sp) \
+                       && msx.rom_banks8 < MSX_LOW_KEYS - 1)
+#define SP_FAST(sp) (SP_OK(sp) && !drc_msx_low)
+static void msx_low_set(uint8_t low) {
+    drc_msx_low = low;
+    for (uint8_t p = 0; p < 8; p++) {
+        uint8_t k = drc_st.msx_keys[p];
+        if (k < 0xFD)
+            drc_st.msx_keys[p] = (uint8_t) ((k & (uint8_t) ~MSX_LOW_KEY) | low);
+    }
+    drc_st.rec_pad[MSX_RAM_KEY_PAD] = low ? 0xFD : RAM_KEY;
+    pending_link = 0;
+}
 #elif defined(GGSWAN_COLECO)
 #define SP_OK(sp) ((uint16_t) ((sp) - 0x6002u) <= 0x1FFEu)
 #define STACK_OK(sp) ((sp) >= 0x6000 && (sp) < 0x8000)
@@ -2730,6 +2776,9 @@ static void check_end(uint16_t pc, int16_t used) {
 #define SP_OK(sp) ((uint16_t) ((sp) - 0xC002u) <= 0x1FFEu)
 #define STACK_OK(sp) ((sp) >= 0xC000 && (sp) < 0xDFFF)
 #define PUSH_PC(sp) do { gg_ram[(sp) & 0x1FFF] = (uint8_t) z80.pc; gg_ram[((sp) + 1) & 0x1FFF] = z80.pc >> 8; } while (0)
+#endif
+#ifndef SP_FAST
+#define SP_FAST(sp) SP_OK(sp)
 #endif
 
 #ifndef GGSWAN_HOST
@@ -2784,6 +2833,8 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
 #ifdef GGSWAN_MSX
         "cmpb $0, %c[p3ram]\n\t"
         "je 8f\n\t"
+        "cmpb $0, %c[mlow]\n\t"
+        "jne 8f\n\t"
         "movw %c[z_sp], %%ax\n\t"
         "subw $0xE002, %%ax\n\t"
         "cmpw $0x1FFC, %%ax\n\t"
@@ -2902,6 +2953,7 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
           [z_pc] "i" (&z80.pc),
 #ifdef GGSWAN_MSX
           [p3ram] "i" (&msx.p3_ram),
+          [mlow] "i" (&drc_msx_low),
           [z_sp] "i" (&z80.sp),
           [mkeys] "i" (drc_st.msx_keys),
 #elif defined(GGSWAN_COLECO)
@@ -2941,6 +2993,8 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
 #ifdef GGSWAN_MSX
         "cmpb $0, %c[p3ram]\n\t"
         "je 8f\n\t"
+        "cmpb $0, %c[mlow]\n\t"
+        "jne 8f\n\t"
         "movw %c[z_sp], %%ax\n\t"
         "subw $0xE002, %%ax\n\t"
         "cmpw $0x1FFC, %%ax\n\t"
@@ -3142,6 +3196,7 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
           [f38_b] "i" (&fast38_bank)
 #ifdef GGSWAN_MSX
           , [p3ram] "i" (&msx.p3_ram),
+          [mlow] "i" (&drc_msx_low),
           [z_sp] "i" (&z80.sp),
           [mkeys] "i" (drc_st.msx_keys)
 #elif defined(GGSWAN_SF7000)
@@ -3314,7 +3369,7 @@ uint8_t drc_fast_reentry(void) {
     }
     if (drc_st.cycles > 0 && !drc_st.reason && !link && !drc_no_fast && !drc_check
         && !z80_break && !drc_flush_request && !drc_st.ram_fail && !remapped
-        && !z80.ei_pending && !z80.halted && !(z80.irq && z80.iff1) && SP_OK(z80.sp)
+        && !z80.ei_pending && !z80.halted && !(z80.irq && z80.iff1) && SP_FAST(z80.sp)
 #ifdef GGSWAN_COLECO
         && !z80_nmi_pending
 #endif
@@ -3343,7 +3398,7 @@ uint8_t drc_fast_reentry(void) {
     }
     if (drc_no_fast || drc_st.reason || drc_st.cycles > 0 || drc_check || z80_break
         || drc_flush_request || drc_st.ram_fail || remapped
-        || z80.ei_pending || z80.halted || !SP_OK(z80.sp))
+        || z80.ei_pending || z80.halted || !SP_FAST(z80.sp))
         return 0;
     // an interrupt accepted at once: IM 1 with the stack in work RAM only
     uint16_t sp = z80.sp - 2;
@@ -3491,6 +3546,14 @@ int32_t drc_z80_run(int32_t cycles) {
             z80.cycles += want;
             continue;
         }
+#ifdef GGSWAN_MSX
+        {
+            // SP in low RAM or not: the keys for it (msx_low_set)
+            uint8_t low = (!SP_OK(z80.sp) && SP_LOW_OK(z80.sp)) ? MSX_LOW_KEY : 0;
+            if (low != drc_msx_low)
+                msx_low_set(low);
+        }
+#endif
 #ifndef GGSWAN_HOST
         {
             uint16_t fast_off = drc_lookup_asm();
@@ -3562,8 +3625,10 @@ int32_t drc_z80_run(int32_t cycles) {
         // work RAM E000h-FFBFh uses self-checking RAM_KEY blocks (H.TIMI etc.);
         // C000h-DFFFh, FFC0h-FFFFh, empty slots (FDh), low RAM (FFh), and
         // code while page 3 != Slot 3 RAM stay interpreted.
-        uint8_t ram_code = (pc >= 0xE000 && pc < 0xFFC0 && env.ram_blocks);
-        if ((!ram_code && (pc >= 0xC000 || drc_st.msx_keys[pc >> 13] >= 0xFD)) || !SP_OK(z80.sp)) {
+        // (SP in low RAM: the blocks made for it, drc_msx_low; RAM code
+        // then interpreted)
+        uint8_t ram_code = (pc >= 0xE000 && pc < 0xFFC0 && env.ram_blocks && !drc_msx_low);
+        if ((!ram_code && (pc >= 0xC000 || drc_st.msx_keys[pc >> 13] >= 0xFD)) || !(SP_OK(z80.sp) || drc_msx_low)) {
 #elif defined(GGSWAN_COLECO)
         // ColecoVision: BIOS (0000h-1FFFh) and ROM (8000h-FFFFh) are
         // translated; expansion (2000h-5FFFh) and RAM (6000h-7FFFh) are not
