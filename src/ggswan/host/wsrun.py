@@ -58,6 +58,7 @@ def set_win(base, buf):
     if base in win: uc.mem_unmap(base, 0x10000)
     uc.mem_map_ptr(base, 0x10000, 7, ctypes.addressof(buf)); win[base] = buf
 bank = {'ram': 0, 'rom0': 0, 'rom1': 0}
+remap_pend = [0]
 def remap():
     set_win(0x10000, psram[bank['ram'] & 31] if ports[0xCE] & 1 else sram[bank['ram'] & 7])
     set_win(0x20000, psram[bank['rom0'] & 31])
@@ -278,7 +279,11 @@ def h_out(uc, port, size, value, ud):
             n = ports[0x4E] | ports[0x4F] << 8
             sdma_chunks.append((st['cyc'] // 256, bytes(uc.mem_read(src, n))))
             sdma_n[0] += 1
-    if 0xC0 <= port <= 0xD5: remap()
+    if 0xC0 <= port <= 0xD5:
+        # (a window moved: not here, Unicorn may still run code of the
+        # old one (an msxswan MegaROM of over 128 KiB, the 8-slot cache,
+        # crashed it): the run stops after the OUT and moves it, below)
+        remap_pend[0] = 1; uc.emu_stop()
 SHOT = os.environ.get('WSRUN_SHOT'); shot = set()
 STUCK = int(os.environ.get('WSRUN_STUCK', '0'))
 SDMA = os.environ.get('WSRUN_SDMA')
@@ -837,6 +842,9 @@ while st['frame'] < FRAMES:
     if st['frame'] >= FRAMES: break
     cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
     a = (cs << 4) + ip
+    if remap_pend[0]:
+        remap_pend[0] = 0; remap(); start = a
+        continue
     if uc.mem_read(a - 1, 1)[0] == 0xF4:   # HLT
         if DUMP:
             # WSRUN_DUMP=dir: the Game Gear RAM (8000h) at every 50th

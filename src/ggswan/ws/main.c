@@ -398,7 +398,7 @@ void gg_platform_vram_store(uint16_t a, uint8_t v) {
  *     are visible simultaneously through ROM1.
  */
 #include "msx_cache.h"
-static msx_cache_t msx_win = { .tag = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF } };
+static msx_cache_t msx_win = { .tag = { [0 ... MSX_CACHE_SLOTS - 1] = 0xFF }, .slots = 8 };
 #ifdef MSX_CACHE_PROFILE
 /* Optional debugger-visible counters, no hot-path overhead in release builds. */
 uint32_t msx_cache_hits, msx_cache_misses, msx_cache_evictions;
@@ -450,20 +450,24 @@ const uint8_t GGFAR *gg_platform_msx_bank8(uint8_t page8, uint8_t bank8) {
         msx_cart_seg[page8] = (uint16_t) (0x3000u + ((uint16_t) bank8 << 9) - ((uint16_t) page8 << 9));
         return MK_FP(0x3000, (uint16_t) bank8 << 13);
     }
+    // (over 128 KiB: the linear area, unused then, holds 16 more slots)
+    msx_win.slots = MSX_CACHE_SLOTS;
     uint8_t slot = msx_cache_lookup(&msx_win, bank8);
     if (slot == 0xFF) {
         slot = msx_cache_victim(&msx_win, msx.cart_bank_id, page8);
         if (slot == 0xFF) return 0; /* invalid state: never evict a pinned bank */
         MSX_CACHE_COUNT(msx_cache_misses);
         if (msx_win.tag[slot] != 0xFF) MSX_CACHE_COUNT(msx_cache_evictions);
+        // (slots 8-23: the linear area's banks, 8 slots each)
+        uint8_t ls = (uint8_t) (slot - 8u);
         outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_ROM_FIRST_BANK + (bank8 >> 3));
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-        outportw(WS_CART_EXTBANK_RAM_PORT, MSX_CART_BANK);
+        outportw(WS_CART_EXTBANK_RAM_PORT, slot < 8 ? MSX_CART_BANK : msx_lin_bank + (ls >> 3));
+        uint16_t dst = (uint16_t) (slot < 8 ? slot : ls & 7u) << 13;
 #ifndef GGSWAN_HOST
-        msx_copy_8k_asm((uint16_t) slot << 13, (uint16_t) (bank8 & 7) << 13);
+        msx_copy_8k_asm(dst, (uint16_t) (bank8 & 7) << 13);
 #else
-        _fmemcpy(MK_FP(0x1000, (uint16_t) slot << 13),
-                 MK_FP(0x3000, (uint16_t) (bank8 & 7) << 13), 0x2000);
+        _fmemcpy(MK_FP(0x1000, dst), MK_FP(0x3000, (uint16_t) (bank8 & 7) << 13), 0x2000);
 #endif
         ws_ram_window_restore();
         msx_cache_install(&msx_win, slot, bank8);
@@ -472,6 +476,11 @@ const uint8_t GGFAR *gg_platform_msx_bank8(uint8_t page8, uint8_t bank8) {
         MSX_CACHE_COUNT(msx_cache_hits);
     }
     outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
+    if (slot >= 8) {
+        uint16_t seg = (uint16_t) (MSX_LIN_SEG + ((uint16_t) (slot - 8u) << 9));
+        msx_cart_seg[page8] = (uint16_t) (seg - ((uint16_t) page8 << 9));
+        return MK_FP(seg, 0);
+    }
     msx_cart_seg[page8] = (uint16_t) (0x3000u + ((uint16_t) slot << 9) - ((uint16_t) page8 << 9));
     return MK_FP(0x3000, (uint16_t) slot << 13);
 }
