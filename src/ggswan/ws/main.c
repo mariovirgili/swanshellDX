@@ -3122,7 +3122,7 @@ GGSWAN_HOST_VISIBLE void sound_init(void) {
  * fire, B the SPACE key (ENTER with QAOP, whose fire is SPACE).
  *
  * START + Y2 (Y right) shows and hides the keyboard, at the
- * top of the screen (screen 2, over the picture): the Spectrum's 40 keys in four rows of ten (> is
+ * bottom of the screen, centred (screen 2, over the picture): the Spectrum's 40 keys in four rows of ten (> is
  * ENTER), and a row of five: CS CAPS SHIFT and SS SYMBOL SHIFT (for the
  * next key; again: off), SP the space, EN ENTER, BK BREAK (CAPS SHIFT +
  * SPACE), and the joystick: KM, SN, CR, QA or -- (none: the port 1Fh reads
@@ -3149,9 +3149,12 @@ static uint16_t kb_glyph(char ch, uint8_t pal) {
     return TILE_ENTRY(FONT_TILE) | PAL_ENTRY(KB_PAL_GAP);
 }
 
+// (where it is drawn: the screen's bottom five rows, centred)
+#define KB_ROW0 13
+#define KB_COL0 3
 static void kb_draw(void) {
     for (uint8_t row = 0; row < 5; row++) {
-        uint16_t *m = map2 + row * 32;
+        uint16_t *m = map2 + (KB_ROW0 + row) * 32 + KB_COL0;
         for (uint8_t x = 0; x < 22; x++)
             m[x] = TILE_ENTRY(FONT_TILE) | PAL_ENTRY(KB_PAL_GAP);
         if (row < 4) {
@@ -3175,7 +3178,7 @@ static void kb_show(uint8_t on) {
     if (!on) {
         for (uint8_t row = 0; row < 5; row++)
             for (uint8_t x = 0; x < 22; x++)
-                map2[row * 32 + x] = WS_PRIO_BLANK;
+                map2[(KB_ROW0 + row) * 32 + KB_COL0 + x] = WS_PRIO_BLANK;
         return;
     }
     WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[1] = 0xFFF;

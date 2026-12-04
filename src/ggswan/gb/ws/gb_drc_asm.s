@@ -2063,15 +2063,24 @@ far_bank:
     and ax, [drc_bank_mask]
     mov dx, ax
     shr ax, 2
+    // (the ROM1 window holds four banks: when the one asked for is in the
+    // window already there, neither move of it is needed)
+    mov di, [gb + GB_ROMX]
+    shr di, 2
+    cmp ax, di
+    je 81f
     out 0xD4, ax                // the ROM1 window's bank
+81:
     and dx, 3
     shl dx, 10
     add dx, 0x2C00
     mov es, dx
     mov dl, es:[bx]
-    mov ax, [gb + GB_ROMX]
-    shr ax, 2
+    cmp ax, di
+    je 82f
+    mov ax, di
     out 0xD4, ax
+82:
     pop ax                      // (AH: the flags)
     mov al, dl
     pop dx
