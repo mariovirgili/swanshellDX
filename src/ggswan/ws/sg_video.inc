@@ -398,6 +398,30 @@ static uint16_t sg_alloc(uint16_t key) {
     return SG_NONE;
 }
 
+/*
+ * The patterns' (or colors') table moved, nothing else: BC's Quest for
+ * Tires scrolls its ground by moving the patterns' table every 18 frames.
+ * sg_pool_reset blanked the whole map first, and making the tiles again
+ * takes the WonderSwan more than a frame, so the background went black
+ * (the sprites left) a tenth of a second each time. The keys stay the
+ * same here: each slot shown gets its tile made again from the new table,
+ * in place (the screen changes over to it as they are written); a slot
+ * shown nowhere forgets its key.
+ */
+static void sg_pool_remake(void) {
+    for (uint16_t s = 0; s < SG_NSLOT; s++) {
+        uint16_t key = sg_slot_key[s];
+        if (key == SG_NONE)
+            continue;
+        if (sg_slot_ref[s]) {
+            sg_convert(s, key);
+        } else {
+            sg_slot_of[key] = SG_NONE;
+            sg_slot_key[s] = SG_NONE;
+        }
+    }
+}
+
 // a character of the view: the slot of its name now
 static void sg_cell(uint8_t row, uint8_t col, uint8_t name) {
     uint16_t *m = &map1[row * 32 + col];
@@ -916,6 +940,7 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
 
 // the registers: what changed since the screen was made (1: the tiles are
 // no longer what they were, everything again)
+static uint8_t sg_tab_moved;
 static uint8_t sg_tables(void) {
     const uint8_t *reg = gg.vdp.reg;
     uint8_t m = sg_mode();
@@ -941,6 +966,9 @@ static uint8_t sg_tables(void) {
         return 0;
     // (a name table elsewhere with the same tiles: only the characters)
     uint8_t all = !(m == sg_m && pg == sg_pg && ct == sg_ct && pm == sg_pmask && cm == sg_cmask);
+    // (only the patterns' or the colors' table moved, the same mode and
+    // masks: the same keys, each slot's tile made again in place)
+    sg_tab_moved = all && m == sg_m && m != 4 && pm == sg_pmask && cm == sg_cmask;
     sg_m = m; sg_nt = nt; sg_pg = pg; sg_ct = ct; sg_pmask = pm; sg_cmask = cm;
     sg_kmask = pm | cm;
     return 1 + all;
@@ -1579,8 +1607,12 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     uint8_t on = ((reg[1] | gg.vdp.reg1_frame) & 0x40) != 0;
     uint8_t redo = sg_tables();
     sg_tab_open();
-    if (redo == 2)
-        sg_pool_reset();
+    if (redo == 2) {
+        if (sg_tab_moved)
+            sg_pool_remake();
+        else
+            sg_pool_reset();
+    }
     // (the whole picture: every row, from line 0; not in text mode)
     uint8_t sq = sg_squeeze && sg_m != 4;
     uint8_t view_y = sq ? 0 : gg_view_y;

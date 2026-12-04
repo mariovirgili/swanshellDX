@@ -1,7 +1,7 @@
 # ggswan: Game Gear on the WonderSwan Color
 
 The SwanShellDX plugins are built from these sources: ggswan (Game Gear),
-smsswan (Master System), sgswan (SG-1000), sfswan (SC-3000 with the SF-7000),
+smsswan (Master System), sgswan (SG-1000), sfswan (SC-3000 with the SF-7000, alpha),
 cvswan (ColecoVision), msxswan (MSX1) and zxswan (ZX Spectrum 48K, still
 experimental) share the Z80 recompiler; gbswan (Game Boy) has its own. Each
 has a section below.
@@ -309,7 +309,7 @@ the SG-1000 has none.
 Not done: a second joypad, the SC-3000's keyboard (`.sc` files are not for
 this; the SF-7000's disks are sfswan's, below).
 
-## sfswan: the SC-3000 with the SF-7000's disks
+## sfswan: the SC-3000 with the SF-7000's disks (alpha, experimental)
 
 `PLUG_SF.BIN` is built from the same sources with `-DGGSWAN_SG1000
 -DGGSWAN_SF7000` (`make -f Makefile.ggswan SF=1`; the main build makes

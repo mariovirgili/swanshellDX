@@ -6,9 +6,9 @@ flash cartridge for the WonderSwan, WonderSwan Color and SwanCrystal.
 
 It keeps everything swanshell does and adds:
 
-- **Eight emulator plugins**: Game Gear, Master System, SG-1000, SC-3000 with
-  the SF-7000 disk unit, Game Boy, ColecoVision, MSX1 and (experimental) ZX
-  Spectrum 48K. They run on the console's own 3 MHz V30MZ, each with a
+- **Eight emulator plugins**: Game Gear, Master System, SG-1000, Game Boy,
+  ColecoVision, MSX1, and two still experimental: the ZX Spectrum 48K and
+  the SC-3000 with the SF-7000 disk unit. They run on the console's own 3 MHz V30MZ, each with a
   **dynamic recompiler** that turns the guest CPU's code into V30MZ code as
   the game runs.
 - **A ColecoVision BIOS written from scratch**, free to distribute, which also
@@ -52,7 +52,7 @@ on the microSD card.
 | `PLUG_GG.BIN` (ggswan) | Sega Game Gear | `.gg` (up to 1 MiB) | stable |
 | `PLUG_SMS.BIN` (smsswan) | Sega Master System | `.sms` (Codemasters mapper too) | stable |
 | `PLUG_SG.BIN` (sgswan) | Sega SG-1000 | `.sg` | stable |
-| `PLUG_SF.BIN` (sfswan) | Sega SC-3000 with the SF-7000 disk unit | `.sf` disk images | stable |
+| `PLUG_SF.BIN` (sfswan) | Sega SC-3000 with the SF-7000 disk unit | `.sf` disk images | **alpha, experimental** |
 | `PLUG_GB.BIN` (gbswan) | Nintendo Game Boy | `.gb` (MBC1, MBC2, MBC3 with its clock, MBC5) | stable |
 | `PLUG_CV.BIN` (cvswan) | ColecoVision | `.col` (up to 32 KiB, or MegaCart up to 1 MiB) | stable |
 | `PLUG_MSX.BIN` (msxswan) | MSX1 | `.rom`, `.mx1` (plain and MegaROM, up to 512 KiB) | new |
@@ -273,7 +273,10 @@ The original BIOS is still used when it is on the card, copied as
 START + Y2 (Y right) opens it, X1-X4 choose a key, A presses it, B closes it.
 MegaCart cartridges work; the Super Game Module is not supported.
 
-### SC-3000 with the SF-7000 disk unit (sfswan)
+### SC-3000 with the SF-7000 disk unit (sfswan, alpha)
+
+Still at an early, experimental stage: Disk BASIC and its programs run,
+but slowly.
 
 Sega's home computer with its disk unit: the plugin boots Disk BASIC and
 reads `.sf` disk images, with the SC-3000's keyboard on the screen (START),
@@ -336,7 +339,7 @@ second (the Spectrum at 50).
 | Plugin | Game | Frames a second |
 |---|---|---|
 | Game Gear | Columns | 57 |
-| Game Gear | Aladdin | 26 |
+| Game Gear | Aladdin | 34 |
 | Game Gear | Ayrton Senna's Super Monaco GP II | 22 |
 | Master System | Castle of Illusion | 55 |
 | Master System | Alex Kidd in Miracle World | 39 |
@@ -352,7 +355,6 @@ second (the Spectrum at 50).
 | MSX | L'Abbaye des Morts | 26 |
 | ZX Spectrum | Bruce Lee | 23 (of 50) |
 | ZX Spectrum | Arkanoid | 21 (of 50) |
-| SC-3000 + SF-7000 | Complete Arcade Pack (BASIC games) | 3 |
 
 Games run at their own speed when the WonderSwan keeps up, and slower
 (never faster) when it does not: a game at 30 frames a second plays at half
