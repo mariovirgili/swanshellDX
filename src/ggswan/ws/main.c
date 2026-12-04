@@ -2357,8 +2357,11 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     if (frame_waiting) {
         prof_phase = PROF_IDLE;
         uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT), v0 = vblanks;
-        while (frame_waiting)
-            __asm__ volatile ("hlt");
+        // (no HLT: an interrupt between the test and the HLT, the end
+        // of the screen's own, was served and the HLT then slept until
+        // the next one, a WS screen later - two VBlanks a picture, 30
+        // frames a second, on the console; with STRETCH its steps woke it)
+        while (frame_waiting) {}
         while (inportb(WS_DISPLAY_LINE_PORT) == GG_VIEW_H) {}
         drc_stat_op[12]++;
         drc_stat_op_lines[12] += wait_lines(w0);
@@ -2498,8 +2501,11 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
         // 32 entries written in less time than the 8 lines it is shown for
         prof_phase = PROF_IDLE;
         uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
-        while (frame_waiting)
-            __asm__ volatile ("hlt");
+        // (no HLT: an interrupt between the test and the HLT, the end
+        // of the screen's own, was served and the HLT then slept until
+        // the next one, a WS screen later - two VBlanks a picture, 30
+        // frames a second, on the console; with STRETCH its steps woke it)
+        while (frame_waiting) {}
         drc_stat_op[13]++;
         drc_stat_op_lines[13] += wait_lines(w0);
         prof_phase = PROF_VIDEO;
