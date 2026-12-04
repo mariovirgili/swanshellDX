@@ -433,13 +433,24 @@ static void sg_pool_remake(void) {
     if (moved) {
         // the map to the new slots: the old tiles stay as they were until
         // then, so the screen shows either the old picture or the new one
-        for (uint16_t i = 0; i < 32 * 32; i++) {
-            uint16_t e = map1[i];
-            if (e == SG_BLANK)
-                continue;
-            uint16_t k = sg_slot_key[sg_entry_slot(e)];
-            if (k != SG_NONE && (k & SG_MOVED))
-                map1[i] = sg_slot_entry(k & ~SG_MOVED);
+        // (only the view's cells have entries; a run of the same tile, as
+        // the sky, looked up once: the pass must keep ahead of the WS's
+        // drawing, or a frame shows part of the picture moved and part
+        // not)
+        uint16_t last_e = SG_BLANK, last_n = SG_BLANK;
+        for (uint8_t row = sg_r0; row <= sg_r1 && row < 32; row++) {
+            uint16_t *m = &map1[row * 32 + sg_c0];
+            for (uint8_t col = sg_c0; col <= sg_c1 && col < 32; col++, m++) {
+                uint16_t e = *m;
+                if (e == SG_BLANK)
+                    continue;
+                if (e != last_e) {
+                    uint16_t k = sg_slot_key[sg_entry_slot(e)];
+                    last_e = e;
+                    last_n = (k != SG_NONE && (k & SG_MOVED)) ? sg_slot_entry(k & ~SG_MOVED) : e;
+                }
+                *m = last_n;
+            }
         }
     }
     for (uint16_t s = 0; s < SG_NSLOT; s++) {
@@ -1613,12 +1624,13 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     // the Game Gear's)
     if (frame_waiting) {
         prof_phase = PROF_IDLE;
-        uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
+        uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT), v0 = vblanks;
         while (frame_waiting)
             __asm__ volatile ("hlt");
         while (inportb(WS_DISPLAY_LINE_PORT) == GG_VIEW_H) {}
         drc_stat_op[12]++;
         drc_stat_op_lines[12] += wait_lines(w0);
+        drc_stat_op[0] += (uint8_t) (vblanks - v0);   // (the WS frames it spanned)
     }
 #endif
     prof_phase = PROF_VIDEO;

@@ -635,6 +635,7 @@ uint8_t __far *gg_platform_cart_ram(uint8_t page) {
  * to the WS, and of each limiter's release, summed (divided by the
  * frames: the line it happens at).
  */
+static volatile uint8_t vblanks;   // (the VBlanks counted: vblank_irq)
 static inline uint8_t wait_lines(uint8_t l0) {
     uint8_t l1 = inportb(WS_DISPLAY_LINE_PORT);
     return l1 >= l0 ? l1 - l0 : l1 + refresh_lines - l0;
@@ -2342,12 +2343,13 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     // GP's status bar now and then.
     if (frame_waiting) {
         prof_phase = PROF_IDLE;
-        uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
+        uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT), v0 = vblanks;
         while (frame_waiting)
             __asm__ volatile ("hlt");
         while (inportb(WS_DISPLAY_LINE_PORT) == GG_VIEW_H) {}
         drc_stat_op[12]++;
         drc_stat_op_lines[12] += wait_lines(w0);
+        drc_stat_op[0] += (uint8_t) (vblanks - v0);   // (the WS frames it spanned)
     }
 #endif
     prof_phase = PROF_VIDEO;
@@ -6078,8 +6080,8 @@ static const char __far pf_names[] =
     "AL CD DI PO ST IN TR VI ID "
     "translations dispatches flushes interpreted interrupts last_tr last_interp K M "
     "video_PSG video_MAP video_LOG video_BACK video_SPR video_ALL "
-    "op0 WRITE OUT IN STEP OUTI OUTD MAP SYNC PSG VWAIT LIMIT PRESENT RELAY PUB LIM "
-    "op0_lines WRITE_lines OUT_lines IN_lines STEP_lines OUTI_lines OUTD_lines MAP_lines "
+    "PRES_VBL WRITE OUT IN STEP OUTI OUTD MAP SYNC PSG VWAIT LIMIT PRESENT RELAY PUB LIM "
+    "LIM_VBL WRITE_lines OUT_lines IN_lines STEP_lines OUTI_lines OUTD_lines MAP_lines "
     "SYNC_lines PSG_lines VWAIT_lines LIMIT_lines PRESENT_lines RELAY_lines PUB_LINE LIM_LINE ";
 _Static_assert(PROF_COUNT == 9 && VP_N == 6, "pf_names");
 static uint32_t pf_v[PF_N];
@@ -6554,10 +6556,11 @@ int main(void) {
         // never faster than the Game Gear (waiting time is not in the profile)
         prof_phase = PROF_IDLE;
         {
-            uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
+            uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT), v0 = vblanks;
             uint8_t waited = frame_credit < FRAME_COST;
             while (frame_credit < FRAME_COST)
                 __asm__ volatile ("hlt");
+            drc_stat_op_lines[0] += (uint8_t) (vblanks - v0);
             if (waited) {
                 drc_stat_op[11]++;
                 drc_stat_op_lines[11] += wait_lines(w0);
