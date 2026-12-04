@@ -3150,8 +3150,9 @@ static uint16_t kb_glyph(char ch, uint8_t pal) {
 #define KB_ROW0 13
 #define KB_COL0 3
 static void kb_draw(void) {
+    uint16_t buf[22];
     for (uint8_t row = 0; row < 5; row++) {
-        uint16_t *m = map2 + (KB_ROW0 + row) * 32 + KB_COL0;
+        uint16_t *m = buf;   // (made aside, the entries that differ written)
         for (uint8_t x = 0; x < 22; x++)
             m[x] = TILE_ENTRY(FONT_TILE) | PAL_ENTRY(KB_PAL_GAP);
         if (row < 4) {
@@ -3167,6 +3168,10 @@ static void kb_draw(void) {
                 m[2 + c * 3] = kb_glyph(t[1], pal);
             }
         }
+        uint16_t *d = map2 + (KB_ROW0 + row) * 32 + KB_COL0;
+        for (uint8_t x = 0; x < 22; x++)
+            if (d[x] != buf[x])
+                d[x] = buf[x];
     }
 }
 
@@ -3373,8 +3378,9 @@ static uint16_t kb_glyph(char ch, uint8_t pal) {
 }
 
 static void kb_draw(void) {
+    uint16_t buf[28];
     for (uint8_t row = 0; row < 5; row++) {
-        uint16_t *m = map2 + row * 32;
+        uint16_t *m = buf;   // (made aside, the entries that differ written)
         for (uint8_t x = 0; x < 28; x++)
             m[x] = TILE_ENTRY(FONT_TILE) | PAL_ENTRY(KB_PAL_GAP);
         if (row < 4) {
@@ -3388,6 +3394,10 @@ static void kb_draw(void) {
                 m[c * 3 + 1] = kb_glyph(kb_items[c * 2 + 1], pal);
             }
         }
+        uint16_t *d = map2 + row * 32;
+        for (uint8_t x = 0; x < 28; x++)
+            if (d[x] != buf[x])
+                d[x] = buf[x];
     }
 }
 
@@ -3553,14 +3563,19 @@ static uint16_t cv_kp_tile(char ch, uint8_t pal) {
 
 static void cv_kp_draw(void) {
     uint16_t gap = TILE_ENTRY(FONT_TILE) | PAL_ENTRY(CV_KP_PAL_GAP);
+    // (the row made aside, the entries that differ written: no flicker)
     for (uint8_t r = 0; r < 4; r++) {
-        uint16_t *m = map2 + (CV_KP_ROW0 + r) * 32 + CV_KP_COL0;
+        uint16_t m[7];
         for (uint8_t x = 0; x < 7; x++)
             m[x] = gap;
         for (uint8_t c = 0; c < 3; c++) {
             uint8_t pal = (r == cv_kp_row && c == cv_kp_col) ? CV_KP_PAL_SEL : FONT_PALETTE;
             m[1 + c * 2] = cv_kp_tile(cv_kp_chars[r * 3 + c], pal);
         }
+        uint16_t *d = map2 + (CV_KP_ROW0 + r) * 32 + CV_KP_COL0;
+        for (uint8_t x = 0; x < 7; x++)
+            if (d[x] != m[x])
+                d[x] = m[x];
     }
 }
 
@@ -3651,9 +3666,13 @@ static uint16_t msx_kp_glyph(char ch, uint8_t pal) {
     return TILE_ENTRY(FONT_TILE + MSX_KP_GLYPHS - 1) | PAL_ENTRY(pal);
 }
 
+// (each row made aside, then only the map's entries that differ written:
+// no blank between, no flicker - patch 362; nothing at all when nothing
+// changed, as at the once-a-second redraw)
 static void msx_kp_draw(void) {
+    uint16_t buf[28];
     for (uint8_t row = 0; row < 6; row++) {
-        uint16_t *m = map2 + (MSX_KP_ROW0 + row) * 32;
+        uint16_t *m = buf;
         for (uint8_t x = 0; x < 28; x++)
             m[x] = TILE_ENTRY(FONT_TILE + MSX_KP_GLYPHS - 1) | PAL_ENTRY(MSX_KP_PAL_GAP);
         if (row < 4) {
@@ -3669,6 +3688,10 @@ static void msx_kp_draw(void) {
                 m[c * 3 + 1] = msx_kp_glyph(msx_kp_items[i * 2 + 1], pal);
             }
         }
+        uint16_t *d = map2 + (MSX_KP_ROW0 + row) * 32;
+        for (uint8_t x = 0; x < 28; x++)
+            if (d[x] != buf[x])
+                d[x] = buf[x];
     }
 }
 

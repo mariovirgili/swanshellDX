@@ -999,6 +999,43 @@ static void mem_rot(uint8_t y, uint8_t rm, uint16_t disp) {
     }
 }
 
+#if defined(GGSWAN_MSX) && defined(MSX_LOW_RAM_NATIVE)
+/*
+ * msxswan: RLC..SRL on a byte of the low RAM (slot 3's RAM below E000h, in
+ * MSX_RAM_BANK behind the RAM window: segment 1000h), the address in BX
+ * (rm 7) or SI (rm 4), when its 8 KiB page is slot 3's RAM (msx_keys FFh,
+ * not page 7: the internal RAM's). The shift in place through ES, the
+ * flags as mem_rot's; *slow: the jump taken otherwise. Uses DI. Thexder
+ * turns its pictures with RL (IY+d) there before a level: 29,000 of them,
+ * each an interpreted step (a dozen seconds on the WonderSwan).
+ */
+static void msx_low_rot(uint8_t y, uint8_t areg, uint8_t rm, uint8_t cycles, uint8_t **slow1, uint8_t **slow2) {
+    static const uint8_t ext[8] = { 0, 1, 2, 3, 4, 7, 6, 5 };
+    B(0x89); B(0xC7 | (areg << 3));                     // mov di, reg
+    B(0xC1); B(0xEF); B(13);                            // shr di, 13
+    B(0x83); B(0xFF); B(7);                             // cmp di, 7
+    *slow1 = jcc8(0x74);                                // je slow
+    B(0x80); B(0xBD); W(SA(msx_keys)); B(0xFF);         // cmp byte [di + keys], FFh
+    *slow2 = jcc8(0x75);                                // jne slow
+    B(0x06); B(0x68); W(0x1000); B(0x07);               // push es; push 1000h; pop es
+    if (y == 2 || y == 3) B(0x9E);                      // sahf: CF = C
+    B(0x26); B(0xD0); B((uint8_t) (rm | (ext[y] << 3)));   // es: rot/shift byte [reg]
+    if (y <= 3) {
+        B(0x19); B(0xFF);                               // sbb di, di (C)
+        B(0x26); B(0xF6); B(rm); B(0xFF);               // test byte es:[reg], FFh
+        B(0x9F);                                        // lahf
+        B(0x80); B(0xE4); B(0xC4);                      // and ah, C4h
+        B(0xD1); B(0xEF);                               // shr di, 1
+        B(0x80); B(0xD4); B(0x00);                      // adc ah, 0
+    } else {
+        B(0x9F);                                        // lahf
+        B(0x80); B(0xE4); B(0xC5);                      // and ah, C5h
+    }
+    B(0x07);                                            // pop es
+    B(0x83); B(0x2E); W(SA(cycles)); B(cycles);
+}
+#endif
+
 #if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
 // zxswan: the cell of a byte of the picture (zx_video.inc)
 static uint16_t zx_cell(uint16_t a) {
@@ -5331,6 +5368,27 @@ static int emit1(int i) {
             }
             mem_rot(op >> 3, RAM_LINEAR ? 7 : 4, RAM_LINEAR ? (uint16_t) env->ram_delta : ENV_RAM_IRAM);
             B(0x83); B(0x2E); W(SA(cycles)); B(15);
+#if defined(GGSWAN_MSX) && defined(MSX_LOW_RAM_NATIVE)
+            if (!env->no_fast) {
+                // (msxswan: (HL) in the low RAM, msx_low_rot)
+                uint8_t *jd = jcc8(0xEB);
+                land8(j1); land8(j2);
+                msx_low_rot(op >> 3, X_BX, 7, 15, &j1, &j2);
+                uint8_t *jd2 = jcc8(0xEB);
+                if (!step_cold(j1, j2, I->pc)) {
+                    uint8_t *j3 = jcc8(0xEB);
+                    land8(j1); land8(j2);
+                    B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
+                    B(0xC6); B(0x06); W(SA(val)); B(1);
+                    helper(DRC_H_STEP);
+                    land8(j3);
+                }
+                land8(jd); land8(jd2);
+                hl_es = 0;
+                fkind = K_AH;
+                return 1;
+            }
+#endif
 #ifdef GGSWAN_ZX
             if (FLAT && RAM_LINEAR && !env->no_fast) {
                 // zxswan: the ROM (0000h-3FFFh) is read, not written: the
@@ -6268,6 +6326,25 @@ static int emit1(int i) {
                 if (!RAM_LINEAR) { B(0x81); B(0xE6); W(ENV_RAM_MASK); }
                 mem_rot(op >> 3, 4, RAM_LINEAR ? (uint16_t) env->ram_delta : ENV_RAM_IRAM);
                 B(0x83); B(0x2E); W(SA(cycles)); B(23);
+#if defined(GGSWAN_MSX) && defined(MSX_LOW_RAM_NATIVE)
+                if (!env->no_fast) {
+                    uint8_t *jd = jcc8(0xEB);            // jmp done
+                    land8(j1); land8(j2);
+                    msx_low_rot(op >> 3, X_SI, 4, 23, &j1, &j2);
+                    uint8_t *jd2 = jcc8(0xEB);
+                    if (!step_cold(j1, j2, I->pc)) {
+                        uint8_t *j3 = jcc8(0xEB);
+                        land8(j1); land8(j2);
+                        B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
+                        B(0xC6); B(0x06); W(SA(val)); B(1);
+                        helper(DRC_H_STEP);
+                        land8(j3);
+                    }
+                    land8(jd); land8(jd2);
+                    fkind = K_AH;
+                    return 1;
+                }
+#endif
                 if (!step_cold(j1, j2, I->pc)) {
                     uint8_t *j3 = jcc8(0xEB);
                     land8(j1); land8(j2);
