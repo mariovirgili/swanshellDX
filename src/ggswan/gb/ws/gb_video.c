@@ -627,6 +627,15 @@ __attribute__((noinline)) void gbv_wait(void) {
     else while ((int16_t) (gbv_now_lines() - next_at) < 0) { }
 }
 
+// the frames' time from now (gb_main.c: after the menu and a state kept or
+// brought back). A pause longer than 32,768 lines (2.7 seconds: a menu
+// left open) was taken by gbv_wait for a frame ahead of its time, and
+// waited for - the game stopped for up to 2.7 seconds more
+void gbv_resync(void) {
+    next_at = gbv_now_lines();
+    next_frac = 0;
+}
+
 void gbv_frame(void) {
     uint8_t was = gb_phase;
     gb_phase = GB_PHASE_VIDEO;
@@ -675,7 +684,16 @@ void gbv_frame(void) {
         sprites();
         list_ready = 1;
         uint8_t e = inportb(0x02);
-        if (e > l && (uint8_t) (e - l) < 60 && (uint8_t) (e - l + 2) > spr_lines) spr_lines = e - l + 2;
+        // (a long one - an interrupt in the middle - counts for a while,
+        // not for good: a line less every 64 frames that took fewer, down
+        // to 12. Until patch 342 it only grew: one long table, and from
+        // then on more frames waited for the next vertical blank)
+        static uint8_t spr_ok;
+        if (e > l && (uint8_t) (e - l) < 60) {
+            uint8_t n = e - l + 2;
+            if (n > spr_lines) spr_lines = n, spr_ok = 0;
+            else if (n < spr_lines && !(++spr_ok & 63) && spr_lines > 12) spr_lines--;
+        }
     }
     palettes();
 shown:

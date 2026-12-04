@@ -82,6 +82,23 @@ static uint16_t sweep_next(void) {
     return (NR(0x10) & 8) ? f - d : f + d;
 }
 
+// a step of channel 1's sweep (its period sp, not 0): the new frequency
+// written, then worked out once more with it - the channel off when that
+// one is over 2047 too, as the Game Boy does (it is not written)
+static void sweep_tick(uint8_t sp) {
+    if (sweep_timer) sweep_timer--;
+    if (sweep_timer) return;
+    sweep_timer = sp;
+    uint16_t f = sweep_next();
+    if (f > 2047) {
+        ch[0].on = 0;
+    } else if (NR(0x10) & 7) {
+        NR(0x13) = f & 0xFF;
+        NR(0x14) = (NR(0x14) & 0xF8) | f >> 8;
+        if (sweep_next() > 2047) ch[0].on = 0;
+    }
+}
+
 static void trigger(uint8_t c) {
     chan_t *k = &ch[c];
     uint8_t dac = c == 2 ? NR(0x1A) & 0x80 : NR(reg2[c]) & 0xF8;
@@ -106,17 +123,7 @@ static void step(void) {
     if (s == 2 || s == 6) {
         // channel 1's sweep: 128 a second
         if (sweep_on && ch[0].on && ((NR(0x10) >> 4) & 7)) {
-            if (sweep_timer) sweep_timer--;
-            if (!sweep_timer) {
-                sweep_timer = (NR(0x10) >> 4) & 7;
-                uint16_t f = sweep_next();
-                if (f > 2047) {
-                    ch[0].on = 0;
-                } else if (NR(0x10) & 7) {
-                    NR(0x13) = f & 0xFF;
-                    NR(0x14) = (NR(0x14) & 0xF8) | f >> 8;
-                }
-            }
+            sweep_tick((NR(0x10) >> 4) & 7);
         }
     }
     if (s == 7) {
@@ -148,17 +155,7 @@ static void step8(void) {
         uint8_t sp = (NR(0x10) >> 4) & 7;
         if (sp) {
             for (uint8_t k = 0; k < 2 && ch[0].on; k++) {
-                if (sweep_timer) sweep_timer--;
-                if (!sweep_timer) {
-                    sweep_timer = sp;
-                    uint16_t f = sweep_next();
-                    if (f > 2047) {
-                        ch[0].on = 0;
-                    } else if (NR(0x10) & 7) {
-                        NR(0x13) = f & 0xFF;
-                        NR(0x14) = (NR(0x14) & 0xF8) | (f >> 8);
-                    }
-                }
+                sweep_tick(sp);
             }
         }
     }
@@ -194,6 +191,9 @@ void gb_sound_frame(void) {
             outportb(WS_SOUND_CH_CTRL_PORT, 0);
         }
         for (uint8_t c = 0; c < 4; c++) ch[c].on = 0;
+        // (and its registers, NR10-NR51, 0 while it is off: the Game Boy
+        // clears them and takes no writes to them then; the wave's RAM stays)
+        memset(&NR(0x10), 0, 0x16);
         NR(0x26) &= 0x80;
         gbf_trig = 0;
         return;
@@ -240,8 +240,11 @@ void gb_sound_frame(void) {
     if (ch[2].on) {
         uint16_t x = NR(0x1D) | (uint16_t) (NR(0x1E) & 7) << 8;
         uint16_t per = mul375_shr8(2048 - x);
+        // (under 47 Hz, below the WS's lowest: an octave up, the same
+        // note, rather than none - patch 342; it was silent)
+        if (per > 2047) per >>= 1;
         uint8_t lvl = (NR(0x1C) >> 5) & 3;
-        if (per >= 2 && per <= 2047 && lvl) {
+        if (per >= 2 && lvl) {
             // (the Game Boy's first sample is the high half of a byte, the WS's the low)
             if (!wave_ok || memcmp(last_wave, &NR(0x30), 16) != 0) {
                 wave_ok = 1;

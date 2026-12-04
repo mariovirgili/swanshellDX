@@ -562,9 +562,11 @@ s_ly:
     sub ax, di
     POS_TO_LINE ly
     cmp al, 153
-    jne 1f
+    jb 1f
+    ja 2f                       // (past the frame's end, the count gone over it: 0, as gbf_hw.c)
     test ah, ah
     jz 1f
+2:
     xor al, al                  // (line 153 reads 0 after its first cycle)
 1:
     mov ah, dh

@@ -22,6 +22,7 @@ extern uint8_t gbv_fs_mode;     // frameskip: 0 off, 1 AUTO, 2-5: 1, 2, 3, 5 fra
 extern volatile uint8_t gbv_menu;   // the menu open: the vertical blank only counts
 extern uint8_t gb_snd_vol, gb_snd_mute;   // the menu's AUDIO (gb_sound.c)
 void gbv_note(const char __far *t);
+void gbv_resync(void);
 uint16_t gbv_now_lines(void);
 void gb_sound_init(void);       // gb_sound.c
 void gb_sound_frame(void);

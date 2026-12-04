@@ -631,6 +631,7 @@ static void state_path(void) {
     rom_path[dot + 4] = 0;
 }
 
+static void cfg_io_end(void);
 static void state_save(void) {
     ia16_disable_irq();
     gbd_lin_put(ST_SEG, 0x0040, MK_FP(0x0000, 0x0040), 0xFFC0);
@@ -652,7 +653,9 @@ static void state_save(void) {
     uint8_t snd = inportb(WS_SOUND_CH_CTRL_PORT);
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
     if (state_file_write()) gbv_note("FILE");       // (kept in memory, not on the card)
+    cfg_io_end();       // (the card's driver moved the cartridge's windows: patch 342)
     outportb(WS_SOUND_CH_CTRL_PORT, snd);
+    gbv_resync();
 }
 
 static void state_load(void) {
@@ -680,6 +683,7 @@ static void state_load(void) {
     start_used = 1;
     exit_held = 0;
     ia16_enable_irq();
+    gbv_resync();
     gbv_note("LOAD");
 }
 
@@ -1100,6 +1104,7 @@ static void menu_run(void) {
     outportb(WS_INT_ENABLE_PORT, ints);
     gbv_menu = 0;
     ia16_enable_irq();
+    gbv_resync();
     start_n = start_tap = 0;
     start_used = 1;
     exit_held = 0;
