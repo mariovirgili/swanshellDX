@@ -980,3 +980,5 @@ say more). Some have no patch number in their subject.
 - Waits for the picture shown: no HLT (an interrupt before it slept a WS screen) (patch 372)
 - TMS video: a moved table's tiles and the new names switched together (patch 373)
 - README: each plugin's manual linked from the main README, this list brought up to date, Alex Kidd and Bank Panic at 60 frames a second (patch 374)
+- Recompiler: wait loops with constant loads end the run (Battle Out Run, patch 375)
+- Release notes: the eight plugins, the Spectrum ROM and C-BIOS (release v1.3-p375)
