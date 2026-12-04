@@ -625,6 +625,21 @@ uint8_t __far *gg_platform_cart_ram(uint8_t page) {
 
 /* === Video: VDP to WS === */
 
+
+/*
+ * Waits, for PROFILER SAVE (the .pf's last five helpers' places, op11-op15):
+ * LIMIT the frames that waited for the limiter, PRESENT those whose
+ * picture waited for the WS to show the one before, RELAY the map
+ * relayouts that waited for the end of the screen; their _lines the WS
+ * lines waited. PUB_LINE and LIM_LINE: the WS line of each picture given
+ * to the WS, and of each limiter's release, summed (divided by the
+ * frames: the line it happens at).
+ */
+static inline uint8_t wait_lines(uint8_t l0) {
+    uint8_t l1 = inportb(WS_DISPLAY_LINE_PORT);
+    return l1 >= l0 ? l1 - l0 : l1 + refresh_lines - l0;
+}
+
 #if defined(GGSWAN_ZX)
 #include "zx_video.inc"
 #elif defined(GGSWAN_SG1000)
@@ -2327,9 +2342,12 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     // GP's status bar now and then.
     if (frame_waiting) {
         prof_phase = PROF_IDLE;
+        uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
         while (frame_waiting)
             __asm__ volatile ("hlt");
         while (inportb(WS_DISPLAY_LINE_PORT) == GG_VIEW_H) {}
+        drc_stat_op[12]++;
+        drc_stat_op_lines[12] += wait_lines(w0);
     }
 #endif
     prof_phase = PROF_VIDEO;
@@ -2451,6 +2469,8 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
             sprites_publish();
             splits_commit();
             frame_waiting = 1;
+            drc_stat_op[14]++;
+            drc_stat_op_lines[14] += l;
             irq_restore(f);
             break;
         }
@@ -2462,8 +2482,11 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
         // ahead of it: 15 lines of vertical blank to start with, a row of
         // 32 entries written in less time than the 8 lines it is shown for
         prof_phase = PROF_IDLE;
+        uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
         while (frame_waiting)
             __asm__ volatile ("hlt");
+        drc_stat_op[13]++;
+        drc_stat_op_lines[13] += wait_lines(w0);
         prof_phase = PROF_VIDEO;
         map_relayout(relay_top, (next_vy >> 3) & 31);
     }
@@ -6055,9 +6078,9 @@ static const char __far pf_names[] =
     "AL CD DI PO ST IN TR VI ID "
     "translations dispatches flushes interpreted interrupts last_tr last_interp K M "
     "video_PSG video_MAP video_LOG video_BACK video_SPR video_ALL "
-    "op0 WRITE OUT IN STEP OUTI OUTD MAP SYNC PSG VWAIT op11 op12 op13 op14 op15 "
+    "op0 WRITE OUT IN STEP OUTI OUTD MAP SYNC PSG VWAIT LIMIT PRESENT RELAY PUB LIM "
     "op0_lines WRITE_lines OUT_lines IN_lines STEP_lines OUTI_lines OUTD_lines MAP_lines "
-    "SYNC_lines PSG_lines VWAIT_lines op11_lines op12_lines op13_lines op14_lines op15_lines ";
+    "SYNC_lines PSG_lines VWAIT_lines LIMIT_lines PRESENT_lines RELAY_lines PUB_LINE LIM_LINE ";
 _Static_assert(PROF_COUNT == 9 && VP_N == 6, "pf_names");
 static uint32_t pf_v[PF_N];
 static void pf_capture(uint8_t fps) {
@@ -6530,8 +6553,18 @@ int main(void) {
     while (1) {
         // never faster than the Game Gear (waiting time is not in the profile)
         prof_phase = PROF_IDLE;
-        while (frame_credit < FRAME_COST)
-            __asm__ volatile ("hlt");
+        {
+            uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
+            uint8_t waited = frame_credit < FRAME_COST;
+            while (frame_credit < FRAME_COST)
+                __asm__ volatile ("hlt");
+            if (waited) {
+                drc_stat_op[11]++;
+                drc_stat_op_lines[11] += wait_lines(w0);
+            }
+            drc_stat_op_lines[15] += inportb(WS_DISPLAY_LINE_PORT);
+            drc_stat_op[15]++;
+        }
         ia16_disable_irq();
         frame_credit -= FRAME_COST;
         ia16_enable_irq();

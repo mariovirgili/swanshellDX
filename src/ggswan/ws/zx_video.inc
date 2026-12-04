@@ -276,9 +276,12 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
 #ifndef GGSWAN_HOST
     if (frame_waiting) {
         prof_phase = PROF_IDLE;
+        uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
         while (frame_waiting)
             __asm__ volatile ("hlt");
         while (inportb(WS_DISPLAY_LINE_PORT) == GG_VIEW_H) {}
+        drc_stat_op[12]++;
+        drc_stat_op_lines[12] += wait_lines(w0);
     }
 #endif
     prof_phase = PROF_VIDEO;

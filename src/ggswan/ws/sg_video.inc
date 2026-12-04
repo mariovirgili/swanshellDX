@@ -403,19 +403,56 @@ static uint16_t sg_alloc(uint16_t key) {
  * Tires scrolls its ground by moving the patterns' table every 18 frames.
  * sg_pool_reset blanked the whole map first, and making the tiles again
  * takes the WonderSwan more than a frame, so the background went black
- * (the sprites left) a tenth of a second each time. The keys stay the
- * same here: each slot shown gets its tile made again from the new table,
- * in place (the screen changes over to it as they are written); a slot
- * shown nowhere forgets its key.
+ * (the sprites left) a tenth of a second each time; made again in place
+ * (patch 367), the mountains changed over a few frames, piece by piece.
+ * The keys stay the same here. Each slot shown gets a free slot of its
+ * own, its tile made there from the new table while the screen still
+ * shows the old ones; then the map is moved to them in one pass and the
+ * old slots go back to the ring. Slots shown nowhere forget their keys.
+ * When the free slots run out, the rest are made again in place.
  */
+#define SG_MOVED 0x8000u   // (in sg_slot_key of an old slot: its new one)
 static void sg_pool_remake(void) {
+    uint8_t moved = 0;
     for (uint16_t s = 0; s < SG_NSLOT; s++) {
         uint16_t key = sg_slot_key[s];
+        if (key == SG_NONE || (key & SG_MOVED) || !sg_slot_ref[s] || (sg_slot_fl[s] & 4))
+            continue;   // (4: a new slot of this pass)
+        uint16_t s2 = sg_alloc(key);   // (slot_of[key] = s2 from here)
+        if (s2 == SG_NONE) {
+            sg_slot_of[key] = s;
+            sg_convert(s, key);
+            continue;
+        }
+        sg_convert(s2, key);
+        sg_slot_ref[s2] = sg_slot_ref[s];
+        sg_slot_fl[s2] |= 4;
+        sg_slot_key[s] = SG_MOVED | s2;
+        moved = 1;
+    }
+    if (moved) {
+        // the map to the new slots: the old tiles stay as they were until
+        // then, so the screen shows either the old picture or the new one
+        for (uint16_t i = 0; i < 32 * 32; i++) {
+            uint16_t e = map1[i];
+            if (e == SG_BLANK)
+                continue;
+            uint16_t k = sg_slot_key[sg_entry_slot(e)];
+            if (k != SG_NONE && (k & SG_MOVED))
+                map1[i] = sg_slot_entry(k & ~SG_MOVED);
+        }
+    }
+    for (uint16_t s = 0; s < SG_NSLOT; s++) {
+        uint16_t key = sg_slot_key[s];
+        sg_slot_fl[s] &= ~4;
         if (key == SG_NONE)
             continue;
-        if (sg_slot_ref[s]) {
-            sg_convert(s, key);
-        } else {
+        if (key & SG_MOVED) {
+            // (an old slot: free, back to the ring)
+            sg_slot_key[s] = SG_NONE;
+            sg_slot_ref[s] = 1;
+            sg_unref(s);
+        } else if (!sg_slot_ref[s]) {
             sg_slot_of[key] = SG_NONE;
             sg_slot_key[s] = SG_NONE;
         }
@@ -1576,9 +1613,12 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     // the Game Gear's)
     if (frame_waiting) {
         prof_phase = PROF_IDLE;
+        uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT);
         while (frame_waiting)
             __asm__ volatile ("hlt");
         while (inportb(WS_DISPLAY_LINE_PORT) == GG_VIEW_H) {}
+        drc_stat_op[12]++;
+        drc_stat_op_lines[12] += wait_lines(w0);
     }
 #endif
     prof_phase = PROF_VIDEO;
@@ -1758,6 +1798,8 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
             sprites_publish();
             sg_sq_pend = sg_sq;
             frame_waiting = 1;
+            drc_stat_op[14]++;
+            drc_stat_op_lines[14] += l;
             irq_restore(f);
             break;
         }
