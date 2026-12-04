@@ -47,16 +47,16 @@ on the microSD card.
 <img src="docs/images/menu-folders.png" alt="A folder for each system" width="336">
 </p>
 
-| Plugin | System | Files | State |
-|---|---|---|---|
-| `PLUG_GG.BIN` (ggswan) | Sega Game Gear | `.gg` (up to 1 MiB) | stable |
-| `PLUG_SMS.BIN` (smsswan) | Sega Master System | `.sms` (Codemasters mapper too) | stable |
-| `PLUG_SG.BIN` (sgswan) | Sega SG-1000 | `.sg` | stable |
-| `PLUG_SF.BIN` (sfswan) | Sega SC-3000 with the SF-7000 disk unit | `.sf` disk images | **alpha, experimental** |
-| `PLUG_GB.BIN` (gbswan) | Nintendo Game Boy | `.gb` (MBC1, MBC2, MBC3 with its clock, MBC5) | stable |
-| `PLUG_CV.BIN` (cvswan) | ColecoVision | `.col` (up to 32 KiB, or MegaCart up to 1 MiB) | stable |
-| `PLUG_MSX.BIN` (msxswan) | MSX1 | `.rom`, `.mx1` (plain and MegaROM, up to 512 KiB) | new |
-| `PLUG_ZX.BIN` (zxswan) | ZX Spectrum 48K | `.sna`, `.z80` snapshots, `.tap` tapes | **experimental** |
+| Plugin | System | Files | State | Manual |
+|---|---|---|---|---|
+| `PLUG_GG.BIN` (ggswan) | Sega Game Gear | `.gg` (up to 1 MiB) | stable | [manual](src/ggswan/README.md#ggswan-game-gear-on-the-wonderswan-color) |
+| `PLUG_SMS.BIN` (smsswan) | Sega Master System | `.sms` (Codemasters mapper too) | stable | [manual](src/ggswan/README.md#smsswan-the-master-system-plugin) |
+| `PLUG_SG.BIN` (sgswan) | Sega SG-1000 | `.sg` | stable | [manual](src/ggswan/README.md#sgswan-the-sg-1000-plugin) |
+| `PLUG_SF.BIN` (sfswan) | Sega SC-3000 with the SF-7000 disk unit | `.sf` disk images | **alpha, experimental** | [manual](src/ggswan/README.md#sfswan-the-sc-3000-with-the-sf-7000s-disks-alpha-experimental) |
+| `PLUG_GB.BIN` (gbswan) | Nintendo Game Boy | `.gb` (MBC1, MBC2, MBC3 with its clock, MBC5) | stable | [manual](src/ggswan/README.md#gbswan-the-game-boy-plugin) |
+| `PLUG_CV.BIN` (cvswan) | ColecoVision | `.col` (up to 32 KiB, or MegaCart up to 1 MiB) | stable | [manual](src/ggswan/README.md#cvswan-the-colecovision-plugin) |
+| `PLUG_MSX.BIN` (msxswan) | MSX1 | `.rom`, `.mx1` (plain and MegaROM, up to 512 KiB) | new | [manual](src/ggswan/README.md#msxswan-the-msx1-plugin) |
+| `PLUG_ZX.BIN` (zxswan) | ZX Spectrum 48K | `.sna`, `.z80` snapshots, `.tap` tapes | **experimental** | [manual](src/ggswan/README.md#zxswan-the-zx-spectrum-48k-plugin-experimental) |
 
 <p>
 <img src="docs/images/gg-aladdin.png" alt="Game Gear: Aladdin" width="224">
@@ -331,9 +331,9 @@ seven share the Z80 recompiler.
 
 ### Speed on the console
 
-Frames a second on a SwanCrystal with a nileswan, plugins of patch 364, the
-screen at 75 Hz, no frame skip (Game Boy: AUTO); the average of two to four
-profiles taken in play with PROFILER SAVE. The systems run at 60 frames a
+Frames a second on a SwanCrystal with a nileswan, plugins of patch 364 (Alex
+Kidd and Bank Panic: patch 372), the screen at 75 Hz, no frame skip (Game Boy:
+AUTO); the average of two to four profiles taken in play with PROFILER SAVE. The systems run at 60 frames a
 second (the Spectrum at 50).
 
 | Plugin | Game | Frames a second |
@@ -342,8 +342,8 @@ second (the Spectrum at 50).
 | Game Gear | Aladdin | 34 |
 | Game Gear | Ayrton Senna's Super Monaco GP II | 22 |
 | Master System | Castle of Illusion | 55 |
-| Master System | Alex Kidd in Miracle World | 39 |
-| SG-1000 | Bank Panic | 43 |
+| Master System | Alex Kidd in Miracle World | 60 |
+| SG-1000 | Bank Panic | 60 |
 | SG-1000 | Congo Bongo | 42 |
 | ColecoVision | Burgertime | 41 |
 | ColecoVision | BC's Quest for Tires | 38 |
