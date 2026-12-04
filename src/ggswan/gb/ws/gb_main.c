@@ -555,6 +555,7 @@ static uint8_t st_held;
 static uint16_t st_t0;
 static uint8_t start_n, start_tap, start_used;
 static uint8_t menu_req;                // START + Y3: the menu, between two frames
+static uint8_t pf_save_en, pf_req;      // PROFILER SAVE (VIDEO), START + Y4 with it
 
 // The state as a file on the card, next to the ROM, with .st0 for its
 // extension (rom_path, once the ROM has been read): 16 bytes - "GBST",
@@ -712,10 +713,14 @@ void gb_frame_keys(void) {
     }
     if (!(k & WS_KEY_Y3)) menu_held = 0;
     else if (menu_held) return;        // (START let go first: not the game's)
-    // START + Y4 (Y left): the figures on the screen, on and off
+    // START + Y4 (Y left): the figures on the screen, on and off; with
+    // PROFILER SAVE, the last second's numbers to a file (pf_write)
     static uint8_t stats_held;
     if ((k & (WS_KEY_START | WS_KEY_Y4)) == (WS_KEY_START | WS_KEY_Y4)) {
-        if (!stats_held) gbv_stats_toggle();
+        if (!stats_held) {
+            if (pf_save_en) pf_req = 1;
+            else gbv_stats_toggle();
+        }
         stats_held = 1;
         start_used = 1;
         return;
@@ -784,7 +789,7 @@ void gb_frame_keys(void) {
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_PAGE_VIDEO = 1, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_PROFILER, MI_VOLUME, MI_SOUND, MI_SAVE, MI_LOAD, MI_SCOPE, MI_DEFAULTS,
-       MI_REFRESH };
+       MI_REFRESH, MI_PROF_SAVE };
 static uint8_t cfg_game;
 
 static void menu_put(uint8_t row, uint8_t col, const char __far *t) {
@@ -806,7 +811,9 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         it[n++] = MI_PAGE_VIDEO; it[n++] = MI_PAGE_AUDIO; it[n++] = MI_PAGE_STATES;
         it[n++] = MI_PAGE_OPTIONS; it[n++] = MI_PAGE_ABOUT;
         break;
-    case MP_VIDEO: it[n++] = MI_FRAMESKIP; it[n++] = MI_REFRESH; it[n++] = MI_PROFILER; break;
+    case MP_VIDEO:
+        it[n++] = MI_FRAMESKIP; it[n++] = MI_REFRESH; it[n++] = MI_PROFILER; it[n++] = MI_PROF_SAVE;
+        break;
     case MP_AUDIO: it[n++] = MI_VOLUME; it[n++] = MI_SOUND; break;
     case MP_STATES: it[n++] = MI_SAVE; it[n++] = MI_LOAD; break;
     case MP_OPTIONS: it[n++] = MI_SCOPE; it[n++] = MI_DEFAULTS; break;
@@ -823,6 +830,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_FRAMESKIP: return "FRAMESKIP";
     case MI_REFRESH: return "REFRESH";
     case MI_PROFILER: return "PROFILER";
+    case MI_PROF_SAVE: return "PROFILER SAVE";
     case MI_VOLUME: return "VOLUME";
     case MI_SOUND: return "SOUND";
     case MI_SAVE: return "SAVE";
@@ -867,6 +875,7 @@ static void cfg_get(struct cfg *c) {
     c->mute = gb_snd_mute;
     c->profiler = prof_level();
     c->pad[4] = refresh_mode;
+    c->pad[5] = pf_save_en;
 }
 static void cfg_set(const struct cfg *c) {
     gbv_fs_mode = c->frameskip;
@@ -874,6 +883,7 @@ static void cfg_set(const struct cfg *c) {
     gb_snd_mute = c->mute;
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
     refresh_set(c->pad[4]);
+    pf_save_en = c->pad[5] ? 1 : 0;
 }
 static void cfg_defaults(void) {
     struct cfg c;
@@ -885,7 +895,7 @@ static void cfg_defaults(void) {
 static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1 && c->profiler <= 2
-        && c->pad[4] < REFRESH_MODES;
+        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1;
 }
 // rom_path is the state's (.st0, state_path): its extension made "cfg"
 // and back again
@@ -1015,6 +1025,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
             break;
         }
         case MI_SOUND: menu_put(row, 22, gb_snd_mute ? "OFF" : "ON"); break;
+        case MI_PROF_SAVE: menu_put(row, 22, pf_save_en ? "ON" : "OFF"); break;
         case MI_REFRESH: menu_put(row, 22, refresh_name()); break;
         // (on the same row: on the next one it touched the item below)
         case MI_SCOPE: menu_put(row, 17, cfg_game ? "THIS GAME" : "ALL GAMES"); break;
@@ -1045,6 +1056,7 @@ static void menu_change(uint8_t item, uint8_t back) {
         break;
     case MI_SCOPE: cfg_game ^= 1; break;
     case MI_DEFAULTS: cfg_defaults(); break;
+    case MI_PROF_SAVE: pf_save_en ^= 1; break;
     }
 }
 
@@ -1135,6 +1147,59 @@ static void menu_run(void) {
 /* ---- start ---- */
 
 // (on the stack below 2000h: gb_asm.s)
+/* PROFILER SAVE (as ws/main.c's pf_write): the game's path, its extension
+   .pf0-.pf9 (the first not on the card; .pf9 again when all are), "patch
+   N", the path, then "name value" a line (gb_video.c gbv_pf). The note at
+   the top left: PFn, or PFE when not written */
+static void pf_write(void) {
+    static const char __far names[] =
+        "second fps skip_max samples RUN DSP TRN VID IDL blocks flushes refresh_hz frameskip ";
+    cfg_ext(1);                         // (the dot found; the extension set below)
+    if (!cfg_dot) return;
+    uint8_t snd = inportb(WS_SOUND_CH_CTRL_PORT);
+    outportb(WS_SOUND_CH_CTRL_PORT, 0);
+    rom_path[cfg_dot + 1] = 'p'; rom_path[cfg_dot + 2] = 'f';
+    uint8_t k;
+    for (k = 0; k < 9; k++) {
+        FILINFO fi;
+        rom_path[cfg_dot + 3] = (char) ('0' + k);
+        if (f_stat(rom_path, &fi) != FR_OK) break;
+    }
+    rom_path[cfg_dot + 3] = (char) ('0' + k);
+    uint8_t ok = f_open(&fp, rom_path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
+    cfg_ext(0);
+    if (ok) {
+        char line[PATH_SIZE + 4];
+        unsigned int bw;
+        const char __far *nm = names;
+        for (int8_t i = -2; i < GBV_PF_N; i++) {
+            uint16_t len = 0;
+            uint16_t v = i == -2 ? GGSWAN_PATCH : gbv_pf[i < 0 ? 0 : i];
+            if (i == -1) {
+                while (rom_path[len] && len < PATH_SIZE) { line[len] = rom_path[len]; len++; }
+            } else {
+                const char __far *t = i == -2 ? "patch " : nm;
+                while (*t && *t != ' ') line[len++] = *t++;
+                if (i >= 0) nm = t + 1;
+                line[len++] = ' ';
+                char d[6];
+                uint8_t c = 0;
+                do { d[c++] = (char) ('0' + v % 10); v /= 10; } while (v);
+                while (c) line[len++] = d[--c];
+            }
+            line[len++] = '\r';
+            line[len++] = '\n';
+            if (f_write(&fp, line, len, &bw) != FR_OK || bw != len) ok = 0;
+        }
+        if (f_close(&fp) != FR_OK) ok = 0;
+    }
+    cfg_io_end();
+    outportb(WS_SOUND_CH_CTRL_PORT, snd);
+    gbv_resync();
+    char note[5] = { 'P', 'F', ok ? (char) ('0' + k) : 'E', 0, 0 };
+    gbv_note(note);
+}
+
 void gb_emulate(void) {
     gbf_reset();
     gbd_init();
@@ -1152,6 +1217,10 @@ void gb_emulate(void) {
             st_req = 0;
             if (r == 1) state_save();
             else state_load();
+        }
+        if (pf_req) {
+            pf_req = 0;
+            pf_write();
         }
     }
 }

@@ -131,7 +131,7 @@ static const char __far s_help_gb_1[] =
     "START + B, half a second: bring it back\n"
     "START + Y1 (Y up), a second: back to the menu\n"
     "START + Y3 (Y down): the plugin's menu\n"
-    "START + Y4 (Y left): the numbers, on and off";
+    "START + Y4 (Y left): the numbers, on and off (PROFILER SAVE: to a .pf file)";
 static const char __far s_help_gb_2[] =
     "Game Boy: saves\n\n"
     "A game with a battery keeps its RAM in its .sav file, written when the menu starts again.\n"

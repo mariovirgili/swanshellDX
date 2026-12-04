@@ -557,6 +557,13 @@ uint8_t gbv_stats_shown(void) {
     return stats_on;
 }
 
+/* ---- PROFILER SAVE (patch 351, as the other plugins', ws/main.c): the
+   last second's numbers kept every second (gbv_pf), whatever is shown,
+   for gb_main.c's file: the FPS, the most frames skipped in a row, the
+   samples (WS frames) and those of each phase, the blocks translated and
+   the code's flushes (both since the start), the refresh, the frameskip */
+uint16_t gbv_pf[GBV_PF_N];
+static uint16_t pf_second;
 static void stats_show(void) {
     static const char __far names[GB_PHASES][4] = { "RUN", "DSP", "TRN", "VID", "IDL" };
     uint16_t n[GB_PHASES], total;
@@ -565,9 +572,23 @@ static void stats_show(void) {
     gbv_vblanks = 0;
     for (uint8_t i = 0; i < GB_PHASES; i++) { n[i] = phase_n[i]; phase_n[i] = 0; }
     ia16_enable_irq();
-    stat_put(0, "FPS");
-    stat_num(1, (uint32_t) stats_frames * 12000u / ((uint32_t) total * refresh_lines), 0);   // (12,000 lines a second)
+    uint16_t fps = (uint32_t) stats_frames * 12000u / ((uint32_t) total * refresh_lines);   // (12,000 lines a second)
+    gbv_pf[GBV_PF_SECOND] = ++pf_second;
+    gbv_pf[GBV_PF_FPS] = fps;
+    gbv_pf[GBV_PF_SKIP] = fs_max;
+    gbv_pf[GBV_PF_SAMPLES] = total;
+    for (uint8_t i = 0; i < GB_PHASES; i++) gbv_pf[GBV_PF_PHASE + i] = n[i];
+    gbv_pf[GBV_PF_BLOCKS] = drc_blocks;
+    gbv_pf[GBV_PF_FLUSHES] = drc_flushes;
+    gbv_pf[GBV_PF_REFRESH] = refresh_hz[refresh_mode];
+    gbv_pf[GBV_PF_FRAMESKIP] = gbv_fs_mode;
     stats_frames = 0;
+    if (!stats_on) {
+        fs_max = 0;
+        return;
+    }
+    stat_put(0, "FPS");
+    stat_num(1, fps, 0);
     if (gbv_fps_only) {
         if (gbv_fs_mode) {          // (the frameskip under the FPS)
             stat_put(2, gbv_fs_mode == 1 ? "FSKA" : "FSK");
@@ -707,10 +728,9 @@ void gbv_frame(void) {
 shown:
     gb_sound_frame();
     if (note_left && !--note_left && !stats_on) stat_put(0, "");
-    if (stats_on) {
-        stats_frames++;
-        if (gbv_vblanks >= refresh_hz[refresh_mode]) stats_show();
-    }
+    // (every second, the figures shown or not: gbv_pf)
+    stats_frames++;
+    if (gbv_vblanks >= refresh_hz[refresh_mode]) stats_show();
     // the frame's time (none to wait for when the plugin is slow)
     gb_phase = GB_PHASE_IDLE;
     gbv_wait();

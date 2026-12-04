@@ -34,6 +34,11 @@ void gb_sound_resync(void);     // after a state is loaded: the ports written ag
 #define GB_PHASE_VIDEO 3    // the frame's end: the lists, the sprites, the keys
 #define GB_PHASE_IDLE  4    // waiting for the frame's time
 #define GB_PHASES 5
+// PROFILER SAVE: the last second's numbers (gb_video.c), in this order
+enum { GBV_PF_SECOND, GBV_PF_FPS, GBV_PF_SKIP, GBV_PF_SAMPLES, GBV_PF_PHASE,
+       GBV_PF_BLOCKS = GBV_PF_PHASE + GB_PHASES, GBV_PF_FLUSHES, GBV_PF_REFRESH,
+       GBV_PF_FRAMESKIP, GBV_PF_N };
+extern uint16_t gbv_pf[GBV_PF_N];
 extern volatile uint8_t gb_phase;
 extern uint16_t drc_blocks, drc_flushes;
 

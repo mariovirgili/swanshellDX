@@ -141,7 +141,10 @@ def h_sd(uc, addr, size, name):
         # (the ROM, or the state's file: GBRUN_STFILE=file is the card's .st0, read if it is there and written)
         path = bytes(uc.mem_read(uc.reg_read(UC_X86_REG_DX), 260)).split(b'\0')[0]
         mode = uc.reg_read(UC_X86_REG_CX) & 0xFF
-        if path.lower().endswith(b'.st0'):
+        if len(path) > 4 and path.lower()[-4:-1] == b'.pf':
+            # (PROFILER SAVE: printed when closed)
+            cur_file[0] = bytearray(); cur_file[1] = '-'
+        elif path.lower().endswith(b'.st0'):
             stf = os.environ.get('GBRUN_STFILE')
             if mode & 0x02:
                 cur_file[0] = bytearray(); cur_file[1] = stf
@@ -169,8 +172,12 @@ def h_sd(uc, addr, size, name):
         cur_file[0] += bytes(uc.mem_read(buf, n))
         uc.mem_write(bwp, n.to_bytes(2, 'little'))
         uc.reg_write(UC_X86_REG_AX, 0); retf(4); return
+    elif name == 'f_stat':
+        uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
     elif name == 'f_close':
-        if cur_file[1]:
+        if cur_file[1] == '-':
+            print('profile file:'); print(bytes(cur_file[0]).decode('latin1'))
+        elif cur_file[1]:
             open(cur_file[1], 'wb').write(bytes(cur_file[0])); print('SD: %d bytes written to %s' % (len(cur_file[0]), cur_file[1]))
         cur_file[1] = None
     elif name == 'fail':
@@ -197,13 +204,16 @@ def h_sd(uc, addr, size, name):
             # same game whatever the plugin's speed)
             g = st['gbframes']
             if g in KEYS: st['keys'] = KEYS[g]
+            # GBRUN_PFREQ=frame: PROFILER SAVE asked for at that Game Boy frame
+            if os.environ.get('GBRUN_PFREQ') and g == int(os.environ['GBRUN_PFREQ']):
+                uc.mem_write(syms['pf_req'], b'\x01')
             if CYCLES and g == PROF_FROM:
                 prof.clear(); hot.clear(); (CALLS.clear() if CALLS is not None else None); fhot.clear(); fcnt.clear(); prof_gb0[0] = g
                 if callers is not None: callers.clear()
             if g >= FRAMES: st['stop'] = True; uc.emu_stop()
         return
     uc.reg_write(UC_X86_REG_AX, 0); retf()
-for n in ('f_mount', 'f_open', 'f_read', 'f_write', 'f_close', 'fail', 'gbv_frame'):
+for n in ('f_mount', 'f_open', 'f_read', 'f_write', 'f_close', 'f_stat', 'fail', 'gbv_frame'):
     if n in syms: uc.hook_add(UC_HOOK_CODE, h_sd, n, syms[n], syms[n])
 def h_arm(uc, addr, size, _): st['gbv_armed'] = True
 if 'gbv_frame' in syms:
