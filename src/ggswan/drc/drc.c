@@ -4408,6 +4408,17 @@ static int idle_exact(int n) {
             a_reloaded = 1;
             continue;
         }
+#ifdef GGSWAN_SG1000
+        // IN A,(status) of the TMS9918A: its frame flag (and the sprites'
+        // ones) are set at the frame's line only, between two runs; a
+        // second read gives what the first left (it clears them). The
+        // built-in ColecoVision BIOS's logo waits so, IN A,(BFh) / RLA /
+        // JR NC, three seconds; Donkey Kong too
+        if (!I->pre && op == 0xDB && (I->nn & (ENV_VDP_PMASK | 1)) == (ENV_VDP_PVAL | 1)) {
+            a_reloaded = 1;
+            continue;
+        }
+#endif
         if (!a_reloaded) {
             // Before A is reloaded: only NOP, EI, or loads into B/C/D/E
             if (!I->pre && (op == 0x00 || op == 0xFB
@@ -4420,6 +4431,8 @@ static int idle_exact(int n) {
         }
         if (idle_body(I))
             continue;
+        if (!I->pre && (op == 0x07 || op == 0x0F || op == 0x17 || op == 0x1F))
+            continue;   // RLCA, RRCA, RLA, RRA (A from A: reloaded each turn; S Z P kept)
         if (!I->pre && (op == 0x3C || op == 0x3D || op == 0x2F          // INC A, DEC A, CPL
                         || op == 0xC6 || op == 0xD6 || op == 0xEE       // ADD/SUB/XOR n
                         || (op >= 0x80 && op <= 0x87)                   // ADD A,r/(HL)
