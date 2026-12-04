@@ -31,7 +31,7 @@
 /*
  * Help (Gio's request, 2026-11-16): the entry after Settings in the START
  * menu. What it shows goes by the file selected: the keys of the plugin
- * that runs it (.gg, .sms, .sg, .sf, .col, .gb), or the menu's own. The texts
+ * that runs it (.gg, .sms, .sg, .sf, .col, .gb, .sna, .z80), or the menu's own. The texts
  * are here, in English, a page a string (as many lines as fit the screen
  * in either layout: twelve short ones).
  */
@@ -49,7 +49,7 @@ static const char __far s_help_menu_2[] =
     "SwanShellDX: more\n\n"
     "Y1 (Y up) held when the menu starts: the last game played again.\n"
     "Saves: a game's save is written to its .sav file when the menu starts again.\n"
-    "Help on a .gg, .sms, .sg, .sf, .col or .gb file: that plugin's keys.";
+    "Help on a .gg, .sms, .sg, .sf, .col, .gb, .sna or .z80 file: that plugin's keys.";
 
 static const char __far s_help_gg_1[] =
     "Game Gear (ggswan)\n\n"
@@ -177,6 +177,22 @@ static const char __far s_help_msx_2[] =
     "Uses built-in C-BIOS (MSX1); put a 32 KB /NILESWAN/MSX.ROM on the "
     "card to use your own BIOS. Plain and MegaROM (.rom or .mx1, up to 512 KB).";
 
+static const char __far s_help_zx_1[] =
+    "ZX Spectrum 48K (zxswan)\n\n"
+    "X pad, A: the joystick (OPTIONS: Kempston, Sinclair, Cursor, QAOP)\n"
+    "B: SPACE (ENTER with QAOP)\n"
+    "START: the keyboard on the screen, on and off\n"
+    "Y1, Y2, Y3, Y4: move the view over the picture\n\n"
+    "START + Y1 (Y up), a second: back to the menu\n"
+    "START + Y3 (Y down): the menu (video, sound, options)\n"
+    "START + Y4 (Y left): the numbers, on and off";
+static const char __far s_help_zx_2[] =
+    "ZX Spectrum: keyboard and ROM\n\n"
+    "The keyboard: X pad selects, A holds the key down, B is ENTER. "
+    "CS and SS (CAPS and SYMBOL SHIFT) are for the next key; BK is BREAK.\n\n"
+    "ROM: /NILESWAN/SPEC48.ROM (16 KB), your own. "
+    ".sna and .z80 snapshots of the 48K (not the 128K yet).";
+
 #define HELP_MAX_PAGES 3
 typedef struct {
     const char __far *ext;
@@ -192,6 +208,8 @@ static const help_topic_t __far help_topics[] = {
     { s_file_ext_col, { s_help_cv_1, s_help_cv_2, NULL } },
     { s_file_ext_mx1, { s_help_msx_1, s_help_msx_2, NULL } },
     { s_file_ext_rom, { s_help_msx_1, s_help_msx_2, NULL } },
+    { s_file_ext_sna, { s_help_zx_1, s_help_zx_2, NULL } },
+    { s_file_ext_z80, { s_help_zx_1, s_help_zx_2, NULL } },
     { NULL, { s_help_menu_1, s_help_menu_2, NULL } },
 };
 

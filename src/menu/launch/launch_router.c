@@ -115,6 +115,12 @@ exit_no_launch:
             // writes to the disk is not kept
             if (flags & LAUNCH_ROUTER_USE_SERIAL_OUT) return ERR_FILE_NOT_EXECUTABLE;
             return launch_plugin_via_ipc(s_path_plugin_sf, path);
+        } else if (!strcasecmp(ext, s_file_ext_sna) || !strcasecmp(ext, s_file_ext_z80)) {
+            // ZX Spectrum 48K snapshot (.sna or .z80): zxswan, from
+            // ggswan's sources, with the user's ROM, /NILESWAN/SPEC48.ROM
+            // (16 KiB), which the plugin looks for
+            if (flags & LAUNCH_ROUTER_USE_SERIAL_OUT) return ERR_FILE_NOT_EXECUTABLE;
+            return launch_plugin_via_ipc(s_path_plugin_zx, path);
         } else if (!strcasecmp(ext, s_file_ext_gb)) {
             // Game Boy ROM: gbswan (src/ggswan/gb). A cartridge with a
             // battery (its type, at 0147h of the ROM) has its RAM, up to

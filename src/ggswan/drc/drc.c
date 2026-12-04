@@ -11,6 +11,9 @@
 #include "drc.h"
 #include "../core/z80.h"
 #include "../core/gg.h"
+#ifdef GGSWAN_ZX
+#include "../core/zx.h"
+#endif
 
 /* === Z80 flags === */
 #define FS 0x80
@@ -887,9 +890,39 @@ static void ix_far(int8_t d) {
 // helper then). x86 flags destroyed; uses DI.
 static void flat_write(uint8_t addr_reg, uint8_t src, uint8_t imm) {
     B(0x89); B(addr_reg == X_BX ? 0xDF : 0xF7);         // mov di, bx / si
-    B(0xC1); B(0xEF); B(0x04);                          // shr di, 4
+    B(0xC1); B(0xEF); B(SF_CMAP_SHIFT);                          // shr di, 4
     B(0x80); B(0xBD); W(FENV(cmap)); B(0);               // cmp byte [di + cmap], 0
     uint8_t *fast = jcc8(0x74);                         // je fast
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    // zxswan: 2, the picture (drc_rt.c sf_maps_clear): the byte stored,
+    // its cell marked (zx_video.inc: 4000h-57FFh the cell ((a & 1800h) >>
+    // 3) | (a & FFh), 5800h-5AFFh a - 5800h)
+    uint8_t *scr_done = 0;
+    if (!env->no_fast) {
+        uint8_t rm = addr_reg == X_BX ? 7 : 4;          // [bx] / [si]
+        B(0x80); B(0xBD); W(FENV(cmap)); B(2);           // cmp byte [di + cmap], 2
+        uint8_t *other = jcc8(0x75);                    // jne other
+        B(0x26);
+        if (src == 0xFF) { B(0xC6); B(rm); B(imm); }    // mov es:[reg], imm
+        else { B(0x88); B((src << 3) | rm); }           // mov es:[reg], r
+        B(0x50);                                        // push ax
+        B(0x89); B(0xC0 | (addr_reg << 3));             // mov ax, reg
+        B(0x3D); W(0x5800);                             // cmp ax, 5800h
+        uint8_t *attr = jcc8(0x73);                     // jae attr
+        B(0x25); W(0x18FF);                             // and ax, 18FFh
+        B(0xC0); B(0xEC); B(3);                         // shr ah, 3
+        uint8_t *cell = jcc8(0xEB);                     // jmp cell
+        land8(attr);
+        B(0x2D); W(0x5800);                             // sub ax, 5800h
+        land8(cell);
+        B(0x97);                                        // xchg ax, di
+        B(0x58);                                        // pop ax
+        B(0xC6); B(0x85); W(ZX_DIRTY_ADDR); B(1);       // mov byte [di + dirty], 1
+        B(0xC6); B(0x06); W(ZX_ANY_ADDR); B(1);         // mov byte [any], 1
+        scr_done = jcc8(0xEB);                          // jmp done
+        land8(other);
+    }
+#endif
     if (src == 0xFF) { B(0xC6); B(0x06); W(SA(val)); B(imm); }
     else { B(0x88); B(0x06 | (src << 3)); W(SA(val)); }
     B(0x89); B(0x06 | (addr_reg << 3)); W(SA(arg));     // mov [arg], reg
@@ -902,6 +935,9 @@ static void flat_write(uint8_t addr_reg, uint8_t src, uint8_t imm) {
     if (src == 0xFF) { B(0xC6); B(rm); B(imm); }
     else { B(0x88); B((src << 3) | rm); }
     land8(done);
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    if (scr_done) land8(scr_done);
+#endif
 }
 
 // Before the byte at the address in BX, SI or DX is changed where it is:
@@ -911,7 +947,7 @@ static uint8_t *mem_check(uint8_t reg, uint8_t **j2) {
     uint8_t *j1;
     if (FLAT) {
         B(0x89); B(0xC7 | (reg << 3));                  // mov di, reg
-        B(0xC1); B(0xEF); B(0x04);                      // shr di, 4
+        B(0xC1); B(0xEF); B(SF_CMAP_SHIFT);                      // shr di, 4
         B(0x80); B(0xBD); W(FENV(cmap)); B(0);           // cmp byte [di + cmap], 0
         *j2 = 0;
         return jcc8(0x75);                              // jne slow
@@ -961,11 +997,11 @@ static void mem_rot(uint8_t y, uint8_t rm, uint16_t disp) {
 static void flat_write16(uint16_t addr, uint8_t xr, uint8_t live) {
     clobber(live);
     uint8_t *slow = 0;
-    if (((uint16_t) (addr + 1) >> 4) != (addr >> 4)) {
-        B(0x80); B(0x3E); W(FENV(cmap) + ((uint16_t) (addr + 1) >> 4)); B(0);
+    if (((uint16_t) (addr + 1) >> SF_CMAP_SHIFT) != (addr >> SF_CMAP_SHIFT)) {
+        B(0x80); B(0x3E); W(FENV(cmap) + ((uint16_t) (addr + 1) >> SF_CMAP_SHIFT)); B(0);
         slow = jcc8(0x75);                              // jne slow
     }
-    B(0x80); B(0x3E); W(FENV(cmap) + (addr >> 4)); B(0); // cmp byte [cmap + its 16 bytes], 0
+    B(0x80); B(0x3E); W(FENV(cmap) + (addr >> SF_CMAP_SHIFT)); B(0); // cmp byte [cmap + its 16 bytes], 0
     uint8_t *fast = jcc8(0x74);                         // je fast
     land8(slow);
     // (val is a byte, the helper's operation before it and its address
@@ -1175,7 +1211,7 @@ static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
 #endif
     if (FLAT) {
         clobber(live);
-        B(0x80); B(0x3E); W(FENV(cmap) + (addr >> 4)); B(0);   // cmp byte [cmap + its 16 bytes], 0
+        B(0x80); B(0x3E); W(FENV(cmap) + (addr >> SF_CMAP_SHIFT)); B(0);   // cmp byte [cmap + its 16 bytes], 0
         uint8_t *fast = jcc8(0x74);
         B(0x88); B(0x06 | (src << 3)); W(SA(val));
         B(0xC7); B(0x06); W(SA(arg)); W(addr);
@@ -2676,18 +2712,18 @@ static uint16_t flat_ldi_stub(uint8_t dec) {
         B(0x01); B(0xFE); w0 = jcc8(0x72);           // add si, di; jc slow (past FFFFh)
         B(0x01); B(0xF8); w1 = jcc8(0x72);           // add ax, di; jc slow
         B(0x4E);                                     // dec si (the last byte written)
-        B(0xC1); B(0xEE); B(0x04);                   // shr si, 4
+        B(0xC1); B(0xEE); B(SF_CMAP_SHIFT);                   // shr si, 4
         B(0x89); B(0xD0);                            // mov ax, dx
-        B(0xC1); B(0xE8); B(0x04);                   // shr ax, 4
+        B(0xC1); B(0xE8); B(SF_CMAP_SHIFT);                   // shr ax, 4
         B(0x29); B(0xC6);                            // sub si, ax
         B(0x96);                                     // xchg ax, si (SI: the first 16, AX: how many more)
     } else {
         B(0x29); B(0xFE); w0 = jcc8(0x72);           // sub si, di; jc slow (below 0000h)
         B(0x29); B(0xF8); w1 = jcc8(0x72);           // sub ax, di; jc slow
         B(0x46);                                     // inc si (the lowest byte written)
-        B(0xC1); B(0xEE); B(0x04);                   // shr si, 4
+        B(0xC1); B(0xEE); B(SF_CMAP_SHIFT);                   // shr si, 4
         B(0x89); B(0xD0);                            // mov ax, dx
-        B(0xC1); B(0xE8); B(0x04);                   // shr ax, 4
+        B(0xC1); B(0xE8); B(SF_CMAP_SHIFT);                   // shr ax, 4
         B(0x29); B(0xF0);                            // sub ax, si
     }
     loop = o;
@@ -5655,7 +5691,11 @@ static int emit1(int i) {
                 land8(s1);
             }
             B(0x88); B(0x06 | (src << 3)); W(SA(val));
+#ifdef GGSWAN_ZX
+            B(0x89); B(0x0E); W(SA(arg));                // mov [arg], cx (zxswan: B the port's A8-A15)
+#else
             B(0x88); B(0x0E); W(SA(arg));
+#endif
 #ifdef GGSWAN_COLECO
             B(0xC7); B(0x06); W(ZA(pc)); W(next);        // for immediate NMI exit (CV3c)
             B(0xC7); B(0x06); W(SA(rec_pad)); W((uint16_t) (cyc + 12));
@@ -6782,6 +6822,45 @@ unprefixed:;
             switch (y) {
             case 0: branch_to(I->nn, 10); return 1;   // JP nn
             case 2: {   // OUT (n),A
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+                if (!env->no_fast) {
+                    // zxswan: an odd port is nothing; an even one the
+                    // ULA (zx.c z80_out): the byte kept (zx.fe), and when
+                    // the speaker's bit changed, its T-state in the
+                    // frame's log (T / 4: zx_e2, the slice's end / 2,
+                    // less the cycles left / 2 - drc_st.cycles: the
+                    // slices are under 30000, drc_rt.c, so it is all
+                    // that is left - at the block's start)
+                    if (!(I->nn & 1)) {
+                        clobber(live);
+                        B(0x50);                                       // push ax
+                        B(0x32); B(0x06); W((uint16_t) (uintptr_t) &zx.fe);   // xor al, [zx.fe]
+                        B(0xA8); B(0x10);                              // test al, 10h
+                        B(0x58);                                       // pop ax
+                        B(0xA2); W((uint16_t) (uintptr_t) &zx.fe);     // mov [zx.fe], al
+                        uint8_t *same = jcc8(0x74);                    // jz same
+                        B(0x80); B(0x36); W((uint16_t) (uintptr_t) &zx.ear); B(1);   // xor byte [zx.ear], 1
+                        B(0x8B); B(0x36); W((uint16_t) (uintptr_t) &zx.beep_n);      // mov si, [zx.beep_n]
+                        B(0x81); B(0xFE); W(ZX_BEEP_MAX);              // cmp si, ZX_BEEP_MAX
+                        uint8_t *full = jcc8(0x73);                    // jae full
+                        B(0xFF); B(0x06); W((uint16_t) (uintptr_t) &zx.beep_n);      // inc word [zx.beep_n]
+                        B(0xD1); B(0xE6);                              // shl si, 1
+                        B(0x50);                                       // push ax
+                        B(0xA1); W(SA(cycles));                        // mov ax, [cycles]
+                        B(0xD1); B(0xF8);                              // sar ax, 1
+                        B(0xF7); B(0xD8);                              // neg ax
+                        B(0x03); B(0x06); W((uint16_t) (uintptr_t) &zx_e2);          // add ax, [zx_e2]
+                        B(0xD1); B(0xE8);                              // shr ax, 1
+                        B(0x89); B(0x84); W((uint16_t) (uintptr_t) zx.beep_t);       // mov [si + beep_t], ax
+                        B(0x58);                                       // pop ax
+                        land8(full);
+                        land8(same);
+                        hl_es = 0;
+                    }
+                    cyc += 11;
+                    return 1;
+                }
+#endif
 #ifdef GGSWAN_MSX
                 if (!env->no_fast) {
                     if (I->nn == 0xA0) {
@@ -6921,6 +7000,9 @@ unprefixed:;
                 }
                 B(0xA2); W(SA(val));
                 B(0xC7); B(0x06); W(SA(arg)); W(I->nn);
+#ifdef GGSWAN_ZX
+                B(0xA2); W(SA(arg) + 1);                  // mov [arg + 1], al (zxswan: the port's A8-A15)
+#endif
 #ifdef GGSWAN_COLECO
                 // VDP control register write may raise NMI immediately (CV3c)
                 if ((I->nn & (ENV_VDP_PMASK | 1)) == (ENV_VDP_PVAL | 1)) {
@@ -6937,6 +7019,28 @@ unprefixed:;
                 return 1;
             }
             case 3:   // IN A,(n)
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+                if (!env->no_fast && !(I->nn & 1)) {
+                    // zxswan: the ULA, the keyboard's rows A selects (the
+                    // table of the frame's keys, main.c) and EAR (bit 6:
+                    // the speaker's bit, zx.c z80_in)
+                    clobber(live);
+                    B(0x89); B(0xC7);                                 // mov di, ax
+                    B(0x81); B(0xE7); W(0x00FF);                      // and di, FFh
+                    B(0x8A); B(0x85); W(ZX_KEYTAB_ADDR);              // mov al, [di + keytab]
+                    B(0xF6); B(0x06); W((uint16_t) (uintptr_t) &zx.ear); B(1);   // test byte [zx.ear], 1
+                    B(0x74); B(0x02);                                 // jz +2
+                    B(0x0C); B(0x40);                                 // or al, 40h
+                    cyc += 11;
+                    return 1;
+                }
+                if (!env->no_fast && (I->nn & 0x21) == 0x01) {
+                    // (A5 = 0: the Kempston joystick)
+                    B(0xA0); W((uint16_t) (uintptr_t) &zx.kempston);  // mov al, [zx.kempston]
+                    cyc += 11;
+                    return 1;
+                }
+#endif
 #ifdef GGSWAN_MSX
                 if (!env->no_fast) {
                     if (I->nn == 0xA8) {
@@ -7000,7 +7104,7 @@ unprefixed:;
                     return 1;
                 }
 #endif
-#ifdef GGSWAN_SF7000
+#if defined(GGSWAN_SF7000) && !defined(GGSWAN_ZX)
                 // Disk BASIC's sector loop at its head (drc_rt.c,
                 // DRC_H_SF_FDC): the bytes moved at once, then this turn
                 if (I->nn == 0xE0 && !env->no_fast) {
@@ -7015,6 +7119,7 @@ unprefixed:;
                     }
                 }
 #endif
+#ifndef GGSWAN_ZX
                 if (FLAT && I->nn == 0xE4) {
                     // sfswan: port A of the SF-7000's 8255 (the disk's
                     // index hole, the controller's interrupt). Disk
@@ -7037,6 +7142,7 @@ unprefixed:;
                     cyc += 11;
                     return 1;
                 }
+#endif
 #if defined(GGSWAN_SMS) || defined(GGSWAN_SG1000)
                 // smsswan: DC only (DD has the TH lines: z80_in); 00-3F FFh
                 // (sgswan: the same joypad port; the rest by the helper)
@@ -7127,6 +7233,9 @@ unprefixed:;
                     return 1;
                 }
                 B(0xC7); B(0x06); W(SA(arg)); W(I->nn);
+#ifdef GGSWAN_ZX
+                B(0xA2); W(SA(arg) + 1);                  // mov [arg + 1], al (zxswan: the port's A8-A15)
+#endif
                 helper(DRC_H_IN);
                 B(0xA0); W(SA(val));
                 cyc += 11;

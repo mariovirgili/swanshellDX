@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * zxswan: the ZX Spectrum 48K, the machine around the Z80 (core/z80.c).
+ *
+ * Memory: 0000h-3FFFh the ROM (the user's, read from the card), 4000h-
+ * FFFFh 48 KiB of RAM, the picture at 4000h-57FFh (bitmap) and 5800h-
+ * 5AFFh (attributes). One 64 KiB array, as the SF-7000's (sfswan).
+ *
+ * Ports (the whole 16 bits: z80.h Z80_PORT under GGSWAN_ZX):
+ * - even ports, the ULA. OUT: bits 0-2 the border, bit 3 MIC, bit 4 the
+ *   speaker. IN: bits 0-4 the keyboard's half rows selected by A8-A15
+ *   (a 0 selects a row; the rows ANDed), bit 6 EAR (no tape: as an issue
+ *   3 machine, the speaker's bit as written), bits 5 and 7 1.
+ * - A5 = 0 (and A0 = 1: 1Fh), the Kempston joystick: active high.
+ * - any other odd port: what the ULA reads at that T-state ("floating
+ *   bus"): the picture's bytes while it draws them, FFh elsewhere.
+ *
+ * Timing: 224 T-states a line, 312 lines; INT low for 32 T-states at the
+ * frame's start (IM 1, IM 2 with FFh on the bus: z80.c). No contended
+ * memory (the ULA's wait states): programs run a little faster than on
+ * a Spectrum (some 5-15% of their time in RAM at 4000h-7FFFh).
+ */
+#ifdef GGSWAN_ZX
+#include <string.h>
+#include "z80.h"
+#include "zx.h"
+#ifdef GGSWAN_SF7000
+#include "sf7000.h"   // (the WonderSwan's build: the recompiler's code map)
+#include "../drc/drc.h"
+#endif
+
+zx_t zx;
+uint16_t zx_e2;
+uint8_t ZXFAR *zx_mem;
+static const uint8_t ZXFAR *zx_rom;
+
+// the current slice of z80_run: its start in the frame and its length
+static uint32_t slice_start;
+static int32_t slice_len;
+
+uint32_t zx_now(void) {
+    int32_t left = gg_cpu_left ? gg_cpu_left() : z80.cycles;
+    return slice_start + (uint32_t) (slice_len - left);
+}
+
+__attribute__((weak)) void zx_platform_screen_write(uint16_t a) {
+    (void) a;
+}
+
+void zx_init(uint8_t ZXFAR *mem64k, const uint8_t ZXFAR *rom16k) {
+    zx_mem = mem64k;
+    zx_rom = rom16k;
+}
+
+void zx_reset(void) {
+    // (no ROM given: the one in 0000h-3FFFh already, never written)
+    if (zx_rom)
+        for (uint16_t a = 0; a < 0x4000; a++)
+            zx_mem[a] = zx_rom[a];
+    for (uint16_t a = 0x4000; a; a++)
+        zx_mem[a] = 0;
+    memset(&zx, 0, sizeof(zx));
+    memset(zx.keys, 0x1F, sizeof(zx.keys));
+    z80_reset();
+}
+
+/* === Memory === */
+
+uint8_t z80_read(uint16_t a) {
+    return zx_mem[a];
+}
+
+void z80_write(uint16_t a, uint8_t v) {
+    if (a < 0x4000)
+        return;                         // (the ROM)
+    zx_mem[a] = v;
+    if (a < 0x5B00)
+        zx_platform_screen_write(a);
+#ifdef GGSWAN_SF7000
+    // (the picture's too: code may be run from there)
+    if (sf_cmap && sf_cmap[a >> SF_CMAP_SHIFT])
+        gg_platform_code_write(a);   // (translated code there: written?)
+#endif
+}
+
+/* === Ports === */
+
+// the ULA's fetches in a line of the picture: in each 8 T-states,
+// bitmap, attribute, bitmap + 1, attribute + 1, then 4 idle
+static uint8_t floating_bus(void) {
+    uint32_t t = zx_now();
+    if (t < ZX_TOP_T)
+        return 0xFF;
+    t -= ZX_TOP_T;
+    uint16_t line = (uint16_t) (t / ZX_LINE_T);
+    uint16_t x = (uint16_t) (t % ZX_LINE_T);
+    if (line >= 192 || x >= 128)
+        return 0xFF;
+    uint8_t k = x & 7;
+    if (k >= 4)
+        return 0xFF;
+    uint8_t col = (uint8_t) ((x >> 3) * 2 + (k >> 1));
+    if (k & 1)
+        return zx_mem[0x5800 + (line >> 3) * 32 + col];
+    return zx_mem[0x4000 | ((line & 0xC0) << 5) | ((line & 7) << 8) | ((line & 0x38) << 2) | col];
+}
+
+uint8_t z80_in(z80_port_t port) {
+    if (!(port & 1)) {
+        uint8_t v = 0x1F;
+        uint8_t hi = (uint8_t) (port >> 8);
+        for (uint8_t r = 0; r < 8; r++)
+            if (!(hi & (1u << r)))
+                v &= zx.keys[r];
+        return (uint8_t) (v | 0xA0 | (zx.ear ? 0x40 : 0));
+    }
+    if (!(port & 0x20))
+        return zx.kempston;
+    return floating_bus();
+}
+
+void z80_out(z80_port_t port, uint8_t v) {
+    if (port & 1)
+        return;
+    zx.fe = v;
+    zx.border = v & 7;
+    zx.mic = (v >> 3) & 1;
+    uint8_t ear = (v >> 4) & 1;
+    if (ear != zx.ear) {
+        if (zx.beep_n < ZX_BEEP_MAX)
+            zx.beep_t[zx.beep_n++] = (uint16_t) (zx_now() >> 2);
+        zx.ear = ear;
+    }
+}
+
+/* === The frame === */
+
+static void run_to(uint32_t t) {
+    if (t <= zx.frame_t)
+        return;
+    slice_start = zx.frame_t;
+    slice_len = (int32_t) (t - zx.frame_t);
+    zx_e2 = (uint16_t) (t >> 1);
+    // (z80_run returns the cycles left: 0 or less, the last instruction's
+    // overrun, carried on)
+    int32_t left = gg_cpu_run(slice_len);
+    zx.frame_t = (uint32_t) ((int32_t) t - left);
+    slice_len = 0;
+    z80.cycles = 0;
+}
+
+void zx_run_frame(void) {
+    zx.beep_n = 0;
+    zx.beep_start = zx.ear;
+    // (frame_t carries the last instruction's overrun into this frame)
+    z80.irq = 1;
+    run_to(ZX_INT_T);
+    z80.irq = 0;
+    // (in thirds: the recompiler's count of the cycles left, a 16-bit
+    // one, is then the T-state's distance from the slice's end; drc.c)
+    run_to(ZX_FRAME_T / 3);
+    run_to(ZX_FRAME_T / 3 * 2);
+    run_to(ZX_FRAME_T);
+    zx.frame_t -= ZX_FRAME_T;
+    zx.border = zx.fe & 7;   // (the recompiler writes zx.fe only)
+    zx.frame++;
+    if (!(zx.frame & 15))
+        zx.flash ^= 1;
+}
+
+/* === The keyboard === */
+
+void zx_key(uint8_t row, uint8_t bit, uint8_t down) {
+    if (row > 7 || bit > 4)
+        return;
+    if (down)
+        zx.keys[row] &= (uint8_t) ~(1u << bit);
+    else
+        zx.keys[row] |= (uint8_t) (1u << bit);
+}
+
+// the half rows, from A8 (row 0) to A15 (row 7), bit 0 first
+static const char key_rows[8][5] = {
+    { 1, 'Z', 'X', 'C', 'V' },          // (1: CAPS SHIFT)
+    { 'A', 'S', 'D', 'F', 'G' },
+    { 'Q', 'W', 'E', 'R', 'T' },
+    { '1', '2', '3', '4', '5' },
+    { '0', '9', '8', '7', '6' },
+    { 'P', 'O', 'I', 'U', 'Y' },
+    { '\n', 'L', 'K', 'J', 'H' },
+    { ' ', 2, 'M', 'N', 'B' },          // (2: SYMBOL SHIFT)
+};
+// with SYMBOL SHIFT: the character and the key
+static const char sym_keys[][2] = {
+    { '!', '1' }, { '@', '2' }, { '#', '3' }, { '$', '4' }, { '%', '5' },
+    { '&', '6' }, { '\'', '7' }, { '(', '8' }, { ')', '9' }, { '_', '0' },
+    { '<', 'R' }, { '>', 'T' }, { ';', 'O' }, { '"', 'P' }, { '^', 'H' },
+    { '-', 'J' }, { '+', 'K' }, { '=', 'L' }, { ':', 'Z' }, { '?', 'C' },
+    { '/', 'V' }, { '*', 'B' }, { ',', 'N' }, { '.', 'M' },
+};
+
+static uint8_t find_key(char c, uint8_t *row, uint8_t *bit) {
+    for (uint8_t r = 0; r < 8; r++)
+        for (uint8_t b = 0; b < 5; b++)
+            if (key_rows[r][b] == c) {
+                *row = r;
+                *bit = b;
+                return 1;
+            }
+    return 0;
+}
+
+uint8_t zx_char_key(char c, uint8_t *row, uint8_t *bit, uint8_t *shift) {
+    *shift = 0;
+    if (c >= 'a' && c <= 'z')
+        c = (char) (c - 'a' + 'A');
+    else if (c >= 'A' && c <= 'Z')
+        *shift = 1;
+    if (find_key(c, row, bit))
+        return 1;
+    for (uint8_t i = 0; i < sizeof(sym_keys) / sizeof(sym_keys[0]); i++)
+        if (sym_keys[i][0] == c) {
+            *shift = 2;
+            return find_key(sym_keys[i][1], row, bit);
+        }
+    return 0;
+}
+
+/* === Snapshots === */
+
+static void set_af(uint8_t *a, uint8_t *f, const uint8_t ZXFAR *p) {
+    *f = p[0];
+    *a = p[1];
+}
+
+// .SNA (48K): 27 bytes of registers, then 4000h-FFFFh; PC on the stack
+const char *zx_load_sna(const uint8_t ZXFAR *d, uint32_t n) {
+    if (n != 27 + 0xC000)
+        return "not a 48K .SNA (49,179 bytes)";
+    zx_reset();
+    for (uint16_t k = 0; k < 0xC000; k++) zx_mem[0x4000 + k] = d[27 + k];
+    z80.i = d[0];
+    z80.l_ = d[1]; z80.h_ = d[2];
+    z80.e_ = d[3]; z80.d_ = d[4];
+    z80.c_ = d[5]; z80.b_ = d[6];
+    set_af(&z80.a_, &z80.f_, d + 7);
+    z80.l = d[9]; z80.h = d[10];
+    z80.e = d[11]; z80.d = d[12];
+    z80.c = d[13]; z80.b = d[14];
+    z80.iyl = d[15]; z80.iyh = d[16];
+    z80.ixl = d[17]; z80.ixh = d[18];
+    z80.iff1 = z80.iff2 = (d[19] >> 2) & 1;
+    z80.r = d[20];
+    set_af(&z80.a, &z80.f, d + 21);
+    uint16_t sp = (uint16_t) (d[23] | d[24] << 8);
+    z80.im = d[25] & 3;
+    zx.border = d[26] & 7;
+    // (RETN: the PC from the stack)
+    z80.pc = (uint16_t) (zx_mem[sp] | zx_mem[(uint16_t) (sp + 1)] << 8);
+    z80.sp = (uint16_t) (sp + 2);
+    return 0;
+}
+
+// a .Z80 block: n bytes (compressed with ED ED count byte) to len bytes.
+// (16-bit counts: gcc-ia16 made a far pointer plus a 32-bit index a
+// 32-bit sum, its carry into the segment - dst[o++] wrote 16 bytes on,
+// the snapshots' screens came out torn on the WonderSwan)
+static const char *z80_unpack(const uint8_t ZXFAR *s, uint16_t n, uint8_t ZXFAR *dst, uint16_t len) {
+    uint16_t i = 0, o = 0;
+    while (i < n && o < len) {
+        if ((uint16_t) (n - i) > 3 && s[i] == 0xED && s[i + 1] == 0xED) {
+            uint8_t c = s[i + 2], v = s[i + 3];
+            i += 4;
+            while (c-- && o < len)
+                dst[o++] = v;
+        } else {
+            dst[o++] = s[i++];
+        }
+    }
+    return o == len ? 0 : "a block shorter than its memory";
+}
+
+const char *zx_load_z80(const uint8_t ZXFAR *d, uint32_t n32) {
+    if (n32 < 30)
+        return "too short for a .Z80";
+    if (n32 > 0xFFFF)
+        return "too long for a 48K .Z80";
+    uint16_t n = (uint16_t) n32;
+    zx_reset();
+    z80.a = d[0]; z80.f = d[1];
+    z80.c = d[2]; z80.b = d[3];
+    z80.l = d[4]; z80.h = d[5];
+    uint16_t pc = (uint16_t) (d[6] | d[7] << 8);
+    z80.sp = (uint16_t) (d[8] | d[9] << 8);
+    z80.i = d[10];
+    uint8_t b12 = d[12] == 0xFF ? 1 : d[12];
+    z80.r = (uint8_t) ((d[11] & 0x7F) | ((b12 & 1) << 7));
+    zx.border = (b12 >> 1) & 7;
+    z80.e = d[13]; z80.d = d[14];
+    z80.c_ = d[15]; z80.b_ = d[16];
+    z80.e_ = d[17]; z80.d_ = d[18];
+    z80.l_ = d[19]; z80.h_ = d[20];
+    z80.a_ = d[21]; z80.f_ = d[22];
+    z80.iyl = d[23]; z80.iyh = d[24];
+    z80.ixl = d[25]; z80.ixh = d[26];
+    z80.iff1 = d[27] ? 1 : 0;
+    z80.iff2 = d[28] ? 1 : 0;
+    z80.im = d[29] & 3;
+    if (pc) {
+        // version 1: 48K, 4000h-FFFFh (compressed: bit 5, an end mark)
+        z80.pc = pc;
+        if (b12 & 0x20)
+            return z80_unpack(d + 30, (uint16_t) (n - 30), zx_mem + 0x4000, 0xC000);
+        if (n < 30 + 0xC000)
+            return "a version 1 .Z80 too short";
+        for (uint16_t k = 0; k < 0xC000; k++) zx_mem[0x4000 + k] = d[30 + k];
+        return 0;
+    }
+    // versions 2 and 3: a longer header, then blocks of 16 KiB
+    if (n < 34)
+        return "too short for a .Z80";
+    uint16_t hl = (uint16_t) (d[30] | d[31] << 8);
+    uint8_t hw = d[34];
+    z80.pc = (uint16_t) (d[32] | d[33] << 8);
+    // (48K: 0, 1 for version 2; 0, 1, 3 for version 3)
+    if (!(hw == 0 || hw == 1 || (hl != 23 && hw == 3)))
+        return "a 128K (or other machine) snapshot: not yet";
+    if ((uint32_t) 32u + hl > n)
+        return "too short for a .Z80";
+    uint16_t i = (uint16_t) (32u + hl);
+    uint8_t got = 0;
+    while ((uint16_t) (n - i) >= 3) {
+        uint16_t len = (uint16_t) (d[i] | d[i + 1] << 8);
+        uint8_t page = d[i + 2];
+        i += 3;
+        uint16_t at = page == 8 ? 0x4000 : page == 4 ? 0x8000 : page == 5 ? 0xC000 : 0;
+        uint16_t size = len == 0xFFFF ? 0x4000 : len;
+        if (size > (uint16_t) (n - i))
+            return "a block past the file's end";
+        if (at) {
+            const char *e = 0;
+            if (len == 0xFFFF)
+                for (uint16_t k = 0; k < 0x4000; k++) zx_mem[at + k] = d[i + k];
+            else
+                e = z80_unpack(d + i, size, zx_mem + at, 0x4000);
+            if (e)
+                return e;
+            got |= (uint8_t) (1u << (at >> 14));
+        }
+        i += size;
+    }
+    return got == (2 | 4 | 8) ? 0 : "a page of the 48K missing";
+}
+#endif   // GGSWAN_ZX

@@ -58,7 +58,16 @@ extern uint8_t z80_nmi_pending;
 // Provided by the machine:
 uint8_t z80_read(uint16_t addr);
 void z80_write(uint16_t addr, uint8_t value);
-uint8_t z80_in(uint8_t port);
-void z80_out(uint8_t port, uint8_t value);
+// (zxswan: the whole 16-bit port, B or A on the high lines, as the
+// Spectrum's ULA and keyboard decode them; the others: the low byte)
+#ifdef GGSWAN_ZX
+typedef uint16_t z80_port_t;
+#define Z80_PORT(hi, lo) ((uint16_t) (((uint16_t) (hi) << 8) | (uint8_t) (lo)))
+#else
+typedef uint8_t z80_port_t;
+#define Z80_PORT(hi, lo) ((uint8_t) (lo))
+#endif
+uint8_t z80_in(z80_port_t port);
+void z80_out(z80_port_t port, uint8_t value);
 
 #endif

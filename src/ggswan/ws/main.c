@@ -597,7 +597,9 @@ uint8_t __far *gg_platform_cart_ram(uint8_t page) {
 
 /* === Video: VDP to WS === */
 
-#ifdef GGSWAN_SG1000
+#if defined(GGSWAN_ZX)
+#include "zx_video.inc"
+#elif defined(GGSWAN_SG1000)
 #include "sg_video.inc"
 #ifdef GGSWAN_COLECO
 // cvswan MegaCart: the ROM's 16 KiB banks, four to a PSRAM bank, from the
@@ -2526,9 +2528,17 @@ static uint8_t voice_on;      // WS channel 2 plays the samples
 #define WS_SOUND_VOICE_VOL_LEFT_FULL 0x0C
 #define WS_SOUND_VOICE_VOL_RIGHT_FULL 0x03
 #endif
+#ifdef GGSWAN_ZX
+#define PCM_OUT_MAX 240   // (zxswan: a frame of the Spectrum's, 1/50 s)
+#else
 #define PCM_OUT_MAX 200
+#endif
 #ifndef GGSWAN_HOST
+#ifdef GGSWAN_ZX
+#define PCM_OUT ((uint8_t*) 0xDD00)   // 2 x 240 (zx_video.inc: free DD00h-DEDFh)
+#else
 #define PCM_OUT ((uint8_t*) 0xE400)   // 2 x 200 (free IRAM E400h-E58Fh)
+#endif
 #else
 static uint8_t pcm_out_host[2 * PCM_OUT_MAX];
 #define PCM_OUT pcm_out_host
@@ -2694,7 +2704,7 @@ void gg_platform_psg_flush(void) {
 // lasts 200 samples at 12 kHz, whatever the frame rate (slower than 60
 // frames a second: gaps between the frames' samples, but the voice at
 // its speed and pitch)
-#define PCM_FRAME 200
+#define PCM_FRAME PCM_OUT_MAX
 static uint8_t pcm_half;
 static void pcm_frame(void) {
     uint16_t n = PCM_FRAME;
@@ -2728,6 +2738,48 @@ static void pcm_frame(void) {
     outportb(WS_SDMA_CTRL_PORT, WS_SDMA_CTRL_ENABLE | WS_SDMA_CTRL_RATE_12000
         | WS_SDMA_CTRL_TARGET_CH2 | WS_SDMA_CTRL_ONESHOT);
 }
+
+#ifdef GGSWAN_ZX
+/*
+ * The beeper: the speaker's level through the frame (zx.c: its changes'
+ * T-states / 4) as main.c's samples (pcm_buf, played by pcm_frame: 240 a
+ * frame at 12 kHz). A sample is the part of its 291 T-states the speaker
+ * was up, 0-127 around 80h; a frame with no change and the speaker down,
+ * none (the WS's voice off).
+ */
+#define ZX_SAMPLES PCM_OUT_MAX
+static void zx_beep_frame(void) {
+    uint16_t n = zx.beep_n;
+    uint8_t lv = zx.beep_start;
+    if (!n && !lv) {
+        pcm_n = 0;
+        return;
+    }
+    // (in T-states / 4, 16 bits: a sample 73 of them, 17520 for the 240,
+    // the frame's 17472 and a little more; its level 0-127 the time up
+    // times 7 / 4)
+    uint16_t t0 = 0, k = 0;
+    const uint16_t *bt = zx.beep_t;
+    uint8_t *out = pcm_buf;
+    for (uint16_t i = 0; i < ZX_SAMPLES; i++) {
+        uint16_t t1 = t0 + 73, at = t0, up = 0;
+        while (k < n && bt[k] < t1) {
+            uint16_t e = bt[k];
+            if (e > at) {
+                if (lv) up += e - at;
+                at = e;
+            }
+            lv ^= 1;
+            k++;
+        }
+        if (lv) up += t1 - at;
+        *out++ = (uint8_t) (0x40 + ((up * 7) >> 2));
+        t0 = t1;
+    }
+    pcm_n = ZX_SAMPLES;
+}
+
+#endif
 
 void gg_platform_psg(uint8_t data) {
     gg_platform_psg_flush();   // (the queued ones first)
@@ -3027,7 +3079,188 @@ GGSWAN_HOST_VISIBLE void sound_init(void) {
 
 /* === Input === */
 
-#if defined(GGSWAN_SF7000) && !defined(GGSWAN_HOST)
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+/* === zxswan: the joystick, and the keyboard on the screen === */
+
+/*
+ * The joypad is a joystick (OPTIONS: JOYSTICK): Kempston (port 1Fh), or
+ * keys - Sinclair (6 7 8 9 0: left right down up fire), Cursor (5 6 7 8
+ * 0: left down up right fire), QAOP (Q up, A down, O left, P right,
+ * SPACE fire). X1-X4 (X up, right, down, left) the directions, A the
+ * fire, B the SPACE key (ENTER with QAOP, whose fire is SPACE).
+ *
+ * START shows and hides the keyboard, at the top of the screen (screen
+ * 2, over the picture): the Spectrum's 40 keys in four rows of ten (> is
+ * ENTER), and a row of five: CS CAPS SHIFT and SS SYMBOL SHIFT (for the
+ * next key; again: off), SP the space, EN ENTER, BK BREAK (CAPS SHIFT +
+ * SPACE). X1-X4 move over them, A is the finger (down while A is down), B
+ * is ENTER. While it is shown the joypad is not the joystick.
+ */
+#define KB_PAL_SEL 15
+#define KB_PAL_GAP 13
+enum { ZX_JOY_KEMPSTON, ZX_JOY_SINCLAIR, ZX_JOY_CURSOR, ZX_JOY_QAOP, ZX_JOY_MODES };
+static uint8_t zx_joy;
+static const char __far kb_keys[] = "1234567890" "QWERTYUIOP" "ASDFGHJKL>" "ZXCVBNM   ";
+static const char __far kb_items[] = "CSSSSPENBK";
+static uint8_t kb_open, kb_row, kb_col, kb_cs, kb_ss, kb_was_a;
+static uint16_t kb_prev;
+
+static uint16_t kb_glyph(char ch, uint8_t pal) {
+    for (uint8_t i = 0; font_chars[i]; i++)
+        if (font_chars[i] == ch)
+            return TILE_ENTRY(FONT_TILE + i) | PAL_ENTRY(pal);
+    return TILE_ENTRY(FONT_TILE) | PAL_ENTRY(KB_PAL_GAP);
+}
+
+static void kb_draw(void) {
+    for (uint8_t row = 0; row < 5; row++) {
+        uint16_t *m = map2 + row * 32;
+        for (uint8_t x = 0; x < 22; x++)
+            m[x] = TILE_ENTRY(FONT_TILE) | PAL_ENTRY(KB_PAL_GAP);
+        if (row < 4) {
+            for (uint8_t c = 0; c < 10; c++)
+                m[1 + c * 2] = kb_glyph(kb_keys[row * 10 + c],
+                    row == kb_row && c == kb_col ? KB_PAL_SEL : FONT_PALETTE);
+        } else {
+            for (uint8_t c = 0; c < 5; c++) {
+                uint8_t pal = (kb_row == 4 && c == kb_col) || (c == 0 && kb_cs) || (c == 1 && kb_ss)
+                    ? KB_PAL_SEL : FONT_PALETTE;
+                m[1 + c * 4] = kb_glyph(kb_items[c * 2], pal);
+                m[2 + c * 4] = kb_glyph(kb_items[c * 2 + 1], pal);
+            }
+        }
+    }
+}
+
+static void kb_show(uint8_t on) {
+    kb_open = on;
+    if (!on) {
+        for (uint8_t row = 0; row < 5; row++)
+            for (uint8_t x = 0; x < 22; x++)
+                map2[row * 32 + x] = WS_PRIO_BLANK;
+        return;
+    }
+    WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[1] = 0xFFF;
+    WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[2] = 0x000;
+    WS_DISPLAY_COLOR_MEM(KB_PAL_SEL)[1] = 0x000;
+    WS_DISPLAY_COLOR_MEM(KB_PAL_SEL)[2] = 0xFE0;
+    WS_DISPLAY_COLOR_MEM(KB_PAL_GAP)[1] = 0x000;
+    WS_DISPLAY_COLOR_MEM(KB_PAL_GAP)[2] = 0x000;
+    kb_draw();
+}
+
+// a key down: its character (zx.c's table; '\n' ENTER)
+static void kb_char(char c) {
+    uint8_t row, bit, sh;
+    if (c >= 'A' && c <= 'Z')
+        c = (char) (c - 'A' + 'a');   // (no CAPS SHIFT with it)
+    if (zx_char_key(c, &row, &bit, &sh))
+        zx_key(row, bit, 1);
+}
+
+// the joystick's keys: right, left, down, up, fire (Kempston's bit order)
+static const char __far zx_joy_keys[ZX_JOY_MODES - 1][5] = {
+    { '7', '6', '8', '9', '0' },   // Sinclair
+    { '8', '5', '6', '7', '0' },   // Cursor
+    { 'P', 'O', 'A', 'Q', ' ' },   // QAOP
+};
+
+// once a frame: k the WonderSwan's keys. (The joystick is set here: the
+// joypad of the SC-3000's, the value returned, is none; and the table of
+// the keyboard for translated code)
+static void zx_keys_table(void);
+static uint8_t kb_frame_keys(uint16_t k);
+static uint8_t kb_frame(uint16_t k) {
+    uint8_t g = kb_frame_keys(k);
+    zx_keys_table();
+    return g;
+}
+static uint8_t kb_frame_keys(uint16_t k) {
+    uint16_t pressed = k & ~kb_prev;
+    kb_prev = k;
+    memset(zx.keys, 0x1F, sizeof(zx.keys));
+    zx.kempston = 0;
+    if (!kb_open) {
+        uint8_t j = 0;
+        if (k & WS_KEY_X2) j |= 0x01;
+        if (k & WS_KEY_X4) j |= 0x02;
+        if (k & WS_KEY_X3) j |= 0x04;
+        if (k & WS_KEY_X1) j |= 0x08;
+        if (k & WS_KEY_A) j |= 0x10;
+        if (zx_joy == ZX_JOY_KEMPSTON) {
+            zx.kempston = j;
+        } else {
+            for (uint8_t b = 0; b < 5; b++)
+                if (j & (1u << b))
+                    kb_char(zx_joy_keys[zx_joy - 1][b]);
+        }
+        if (k & WS_KEY_B)
+            kb_char(zx_joy == ZX_JOY_QAOP ? '\n' : ' ');
+        return 0;
+    }
+    uint8_t cols = kb_row == 4 ? 5 : 10, moved = 0;
+    if (pressed & WS_KEY_X2) { kb_col = kb_col + 1 < cols ? kb_col + 1 : 0; moved = 1; }
+    if (pressed & WS_KEY_X4) { kb_col = kb_col ? kb_col - 1 : cols - 1; moved = 1; }
+    if (pressed & (WS_KEY_X1 | WS_KEY_X3)) {
+        uint8_t row = (pressed & WS_KEY_X1) ? (kb_row ? kb_row - 1 : 4) : (kb_row < 4 ? kb_row + 1 : 0);
+        // (the last row has 5 places for the others' 10)
+        if (row == 4 && kb_row != 4) kb_col = kb_col / 2;
+        else if (row != 4 && kb_row == 4) kb_col = kb_col * 2;
+        kb_row = row;
+        moved = 1;
+    }
+    if (kb_cs) zx_key(0, 0, 1);
+    if (kb_ss) zx_key(7, 1, 1);
+    if (k & WS_KEY_B) {
+        kb_char('\n');
+    } else if (k & WS_KEY_A) {
+        uint8_t edge = !kb_was_a;
+        if (kb_row < 4) {
+            char ch = kb_keys[kb_row * 10 + kb_col];
+            if (ch != ' ')   // (the places with no key)
+                kb_char(ch == '>' ? '\n' : ch);
+        } else if (kb_col == 0) {
+            if (edge) { kb_cs ^= 1; moved = 1; }
+        } else if (kb_col == 1) {
+            if (edge) { kb_ss ^= 1; moved = 1; }
+        } else if (kb_col == 2) {
+            kb_char(' ');
+        } else if (kb_col == 3) {
+            kb_char('\n');
+        } else {
+            zx_key(0, 0, 1);   // (BREAK: CAPS SHIFT + SPACE)
+            kb_char(' ');
+        }
+    } else if (kb_was_a && kb_row < 4 && (kb_cs || kb_ss)) {
+        kb_cs = kb_ss = 0;   // (the shifts were for that key)
+        moved = 1;
+    }
+    kb_was_a = (k & WS_KEY_A) != 0;
+    if (moved)
+        kb_draw();
+    return 0;
+}
+
+// the keyboard's value for each high byte of port FEh, as zx.c z80_in
+// but for EAR (drc.c IN A,(n), translated code): a row's 0 bit, its keys
+// ANDed in; from FFh (none) down, each the one with its lowest 0 bit set
+// ANDed with that row
+static void zx_keys_table(void) {
+    // (made again only when a key changed: 0 at the start, never the rows')
+    static uint8_t made[8];
+    if (!memcmp(made, zx.keys, 8))
+        return;
+    memcpy(made, zx.keys, 8);
+    uint8_t *t = (uint8_t*) ZX_KEYTAB_ADDR;
+    t[0xFF] = 0xBF;
+    for (uint8_t h = 0xFE; ; h--) {
+        uint8_t b = 0;
+        while (h & (1u << b)) b++;
+        t[h] = t[h | (1u << b)] & (zx.keys[b] | 0xE0);
+        if (!h) break;
+    }
+}
+#elif defined(GGSWAN_SF7000) && !defined(GGSWAN_HOST)
 /* === sfswan: the keyboard on the screen === */
 
 /*
@@ -3860,6 +4093,9 @@ static FIL fp;
 // (sfswan: a disk image, into the PSRAM banks from load_bank)
 #ifdef GGSWAN_SF7000
 static uint16_t load_bank = SF_DISK_BANK;
+#ifdef GGSWAN_ZX
+static uint32_t zx_file_size;   // (the last file load_rom read)
+#endif
 #undef LOAD_BANK
 #define LOAD_BANK load_bank
 #endif
@@ -3871,7 +4107,13 @@ static uint16_t load_rom(const char *path) {
     text_kb("SIZE", size);
     if (size > GG_ROM_MAX || size < 0x400)
         fail("ROM SIZE", size);
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_ZX
+    // (zxswan: the snapshot, in the disk's banks; the ROM, 16 KiB, in the
+    // system disk's)
+    if (load_bank == SF_SYS_BANK ? size != 0x4000 : size > 0x10000)
+        fail(load_bank == SF_SYS_BANK ? "ROM SIZE" : "FILE SIZE", size);
+    zx_file_size = size;
+#elif defined(GGSWAN_SF7000)
     // (a disk: 40 tracks of 16 sectors of 256 bytes)
     if (size != SF_DISK_SIZE)
         fail("DISK SIZE", size);
@@ -4166,7 +4408,13 @@ static volatile uint8_t vblanks;
 // (50.21) 5992 for 159 lines, 9007 for 239
 #define FRAME_EARN 5992
 #define FRAME_COST 7547
+#ifdef GGSWAN_ZX
+// (zxswan: the Spectrum's 50.08 frames a second. At 50 Hz, the default,
+// one each, the Spectrum 0.3% faster; at 60 Hz 6331 and 75 Hz 5008)
+static const uint16_t frame_earn_hz[REFRESH_MODES] = { 6331, 5008, FRAME_COST };
+#else
 static const uint16_t frame_earn_hz[REFRESH_MODES] = { FRAME_COST, FRAME_EARN, 9007 };
+#endif
 static volatile uint16_t frame_earn = FRAME_EARN;   // (refresh_set)
 static volatile uint16_t frame_credit;
 
@@ -4756,7 +5004,7 @@ enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_NONE, MI_PAGE_VIDEO, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_STRETCH, MI_PROFILER, MI_SPRITES, MI_SAVE, MI_LOAD,
        MI_VOLUME, MI_SOUND, MI_SCOPE, MI_DEFAULTS, MI_BIOS_HLE,
-       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER, MI_REFRESH };
+       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER, MI_REFRESH, MI_ZX_JOY };
 // the settings saved per game (the ROM's .cfg) rather than for the
 // plugin (OPTIONS; below, cfg_*)
 static uint8_t cfg_game;
@@ -4819,6 +5067,8 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
 #endif
         it[n++] = MI_MSX_STATES;
         it[n++] = MI_MSX_MAPPER;
+#elif defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+        it[n++] = MI_ZX_JOY;
 #endif
         break;
     case MP_VIDEO:
@@ -4828,7 +5078,7 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         it[n++] = MI_STRETCH;
 #endif
         it[n++] = MI_PROFILER;
-#ifdef GGSWAN_SG1000
+#if defined(GGSWAN_SG1000) && !defined(GGSWAN_ZX)
         it[n++] = MI_SPRITES;
 #endif
         break;
@@ -4942,6 +5192,10 @@ static void menu_change(uint8_t item, uint8_t back) {
         drc_flush_request = 1;
         break;
     }
+#elif defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    case MI_ZX_JOY:
+        zx_joy = back ? (zx_joy ? zx_joy - 1 : ZX_JOY_MODES - 1) : (zx_joy + 1 < ZX_JOY_MODES ? zx_joy + 1 : 0);
+        break;
 #endif
 #elif defined(GGSWAN_SMS)
     case MI_STRETCH: gg_squeeze ^= 1; break;
@@ -4981,6 +5235,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_MSX_SCC: return "SCC AUDIO";
     case MI_MSX_STATES: return "SAVE STATES";
     case MI_MSX_MAPPER: return "MAPPER";
+    case MI_ZX_JOY: return "JOYSTICK";
     case MI_SAVE: return "SAVE";
     case MI_LOAD: return "LOAD";
     }
@@ -5007,7 +5262,9 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
     menu_clear();
     menu_text(1, 2, page == MP_VIDEO ? "VIDEO" : page == MP_AUDIO ? "AUDIO" : page == MP_OPTIONS ? "OPTIONS" : page == MP_STATES ? "STATES" : page == MP_ABOUT ? "ABOUT" : "MENU");
     if (page == MP_ABOUT) {
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_ZX
+        menu_text(4, 2, "ZXSWAN - ZX SPECTRUM 48K");
+#elif defined(GGSWAN_SF7000)
         menu_text(4, 2, "SFSWAN - SC-3000 + SF-7000");
 #elif defined(GGSWAN_MSX)
         menu_text(4, 2, "MSXSWAN - MSX1 (C-BIOS)");
@@ -5063,6 +5320,14 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
             static const char __far map_names[] = "AUTO\0PLAIN\0KONAMI\0SCC\0ASCII8\0ASCII16";
             const char __far *v = map_names;
             for (uint8_t k = msx.mapper_override; k; k--)
+                while (*v++) {}
+            menu_text(row, 20, v);
+#endif
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+        } else if (it[i] == MI_ZX_JOY) {
+            static const char __far joy_names[] = "KEMPSTON\0SINCLAIR\0CURSOR\0QAOP";
+            const char __far *v = joy_names;
+            for (uint8_t k = zx_joy; k; k--)
                 while (*v++) {}
             menu_text(row, 20, v);
 #endif
@@ -5135,7 +5400,9 @@ struct cfg {
     uint8_t pad[7];
 };
 _Static_assert(sizeof(struct cfg) == 16, "cfg: 16 bytes");
-#if defined(GGSWAN_SF7000)
+#if defined(GGSWAN_ZX)
+static char cfg_plugin_path[] = "/NILESWAN/PLUG_ZX.CFG";
+#elif defined(GGSWAN_SF7000)
 static char cfg_plugin_path[] = "/NILESWAN/PLUG_SF.CFG";
 #elif defined(GGSWAN_MSX)
 static char cfg_plugin_path[] = "/NILESWAN/PLUG_MSX.CFG";
@@ -5169,6 +5436,8 @@ static void cfg_get(struct cfg *c) {
     c->pad[1] = msx_scc_en;
     c->pad[2] = msx_states_en ? 0 : 1;
     c->pad[3] = drc_msx_hle ? 2 : 0;
+#elif defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    c->pad[0] = zx_joy;
 #endif
 }
 static void cfg_set(const struct cfg *c) {
@@ -5194,6 +5463,8 @@ static void cfg_set(const struct cfg *c) {
     }
     msx.scc_wave_dirty = 0x0F;
     msx_audio_sync_all();
+#elif defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    zx_joy = c->pad[0] < ZX_JOY_MODES ? c->pad[0] : ZX_JOY_KEMPSTON;
 #endif
 }
 static void cfg_defaults(void) {
@@ -5282,7 +5553,11 @@ static uint8_t cfg_write_file(const char *path, const struct cfg *c) {
 static void cfg_load(void) {
     struct cfg c;
     cfg_get(&cfg_dflt);
+#ifdef GGSWAN_ZX
+    cfg_dflt.pad[4] = REFRESH_50;   // (zxswan: the Spectrum's 50 Hz, Gio)
+#else
     cfg_dflt.pad[4] = REFRESH_60;   // (the default refresh, Gio: 60 Hz)
+#endif
     cfg_saved = cfg_dflt;
     cfg_io_begin();
     uint8_t found = 0;
@@ -5638,7 +5913,9 @@ int main(void) {
     memset(gg_vram, 0, 0x4000);
 #endif
     text_init();
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_ZX
+    text_print("ZXSWAN 0.1 - ZX SPECTRUM 48K");
+#elif defined(GGSWAN_SF7000)
     text_print("SFSWAN 0.1 - SC-3000 + SF-7000");
 #elif defined(GGSWAN_MSX)
     text_print("MSXSWAN 0.1 - MSX1 (C-BIOS)");
@@ -5701,7 +5978,21 @@ int main(void) {
 #endif
     uint16_t banks = load_rom(rom_path);
     t_rom = t_frames();
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_ZX
+    // the snapshot (.SNA or .Z80, by its name), then the Spectrum's ROM:
+    // the user's, /NILESWAN/SPEC48.ROM (16 KiB)
+    uint32_t zx_snap_size = zx_file_size;
+    uint8_t zx_is_sna;
+    {
+        uint16_t l = 0;
+        while (rom_path[l]) l++;
+        zx_is_sna = l > 4 && rom_path[l - 4] == '.' && (rom_path[l - 3] | 0x20) == 's'
+            && (rom_path[l - 2] | 0x20) == 'n' && (rom_path[l - 1] | 0x20) == 'a';
+        static const char zx_rom_path[] = "/NILESWAN/SPEC48.ROM";
+        load_bank = SF_SYS_BANK;
+        load_rom(zx_rom_path);
+    }
+#elif defined(GGSWAN_SF7000)
     {
         // A disk with no system on it ("SYS:" at its start) does not start:
         // Disk BASIC comes from another one, /NILESWAN/SF7000.SF (any disk
@@ -5888,7 +6179,29 @@ int main(void) {
 #endif
     video_init();
     sound_init();
-#ifdef GGSWAN_SF7000
+#ifdef GGSWAN_ZX
+    // the Spectrum: its 64 KiB in the RAM window (video_init), the ROM
+    // copied into the first 16 (read through the ROM's first window for
+    // this: the code bitmaps' bank again after), the snapshot read
+    // through the second
+    sf_ram = MK_FP(0x1000, 0x0000);
+    outportw(WS_CART_EXTBANK_ROM0_PORT, SF_SYS_BANK);
+    zx_init(sf_ram, MK_FP(0x2000, 0x0000));
+    gg_init(1);
+    zx_init(sf_ram, 0);
+    outportw(WS_CART_EXTBANK_ROM0_PORT, SG_TABLE_BANK);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, SF_DISK_BANK);
+    {
+        const char *e = zx_is_sna ? zx_load_sna(MK_FP(0x3000, 0x0000), zx_snap_size)
+                                  : zx_load_z80(MK_FP(0x3000, 0x0000), zx_snap_size);
+        if (e) {
+            text_y = 1;
+            text_step = 1;
+            text_print(e);
+            fail("SNAPSHOT", (uint16_t) zx_snap_size);
+        }
+    }
+#elif defined(GGSWAN_SF7000)
     // the SF-7000: its RAM (the RAM window is on it since video_init), the
     // built-in IPL, the disk loaded in the drive
     sf_ram = MK_FP(0x1000, 0x0000);

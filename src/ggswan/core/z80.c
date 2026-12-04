@@ -351,14 +351,14 @@ static int exec_ed(void) {
     switch (op) {
     // IN r,(C)
     case 0x40: case 0x48: case 0x50: case 0x58: case 0x60: case 0x68: case 0x70: case 0x78:
-        v = z80_in(z80.c);
+        v = z80_in(Z80_PORT(z80.b, z80.c));
         z80.f = (z80.f & FC) | szp_table[v];
         if (op != 0x70)
             *reg_ptr((op >> 3) & 7, 1) = v;
         return 12;
     // OUT (C),r
     case 0x41: case 0x49: case 0x51: case 0x59: case 0x61: case 0x69: case 0x71: case 0x79:
-        z80_out(z80.c, op == 0x71 ? 0 : *reg_ptr((op >> 3) & 7, 1));
+        z80_out(Z80_PORT(z80.b, z80.c), op == 0x71 ? 0 : *reg_ptr((op >> 3) & 7, 1));
         return 12;
     // SBC HL,rr / ADC HL,rr
     case 0x42: SET_HL(alu_sbc16(HL(), BC())); return 15;
@@ -459,7 +459,7 @@ static int exec_ed(void) {
     // INI IND INIR INDR
     case 0xA2: case 0xAA: case 0xB2: case 0xBA: {
         int8_t step = (op & 8) ? -1 : 1;
-        v = z80_in(z80.c);
+        v = z80_in(Z80_PORT(z80.b, z80.c));
         hl = HL();
         WR(hl, v);
         SET_HL(hl + step);
@@ -477,7 +477,7 @@ static int exec_ed(void) {
         hl = HL();
         v = RD(hl);
         z80.b--;
-        z80_out(z80.c, v);
+        z80_out(Z80_PORT(z80.b, z80.c), v);
         SET_HL(hl + step);
         z80.f = sz_table[z80.b] | ((v & 0x80) ? FN : 0);
         if ((op & 0x10) && z80.b) {
@@ -661,8 +661,8 @@ static int exec_op(uint8_t op) {
     case 0xC6: case 0xCE: case 0xD6: case 0xDE: case 0xE6: case 0xEE: case 0xF6: case 0xFE:
         alu_op(op >> 3, fetch());
         break;
-    case 0xD3: z80_out(fetch(), z80.a); break;          // OUT (n),A
-    case 0xDB: z80.a = z80_in(fetch()); break;          // IN A,(n)
+    case 0xD3: { uint8_t n = fetch(); z80_out(Z80_PORT(z80.a, n), z80.a); break; }   // OUT (n),A
+    case 0xDB: { uint8_t n = fetch(); z80.a = z80_in(Z80_PORT(z80.a, n)); break; }   // IN A,(n)
     case 0xD9: // EXX
         v = z80.b; z80.b = z80.b_; z80.b_ = v;
         v = z80.c; z80.c = z80.c_; z80.c_ = v;

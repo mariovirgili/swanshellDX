@@ -167,6 +167,7 @@ sg_line_entry:
     pop ax
     jmp line_irq_slow
 
+#ifndef GGSWAN_ZX   // (zxswan: zx_video.inc, no tables to convert)
     // uint8_t sg_nt_span_asm(uint16_t *map_ptr, const uint8_t *names)
     // Fast path for sg_cell() over a horizontal span while SG_TABLE_BANK is
     // mapped at 0x1000. sg_nt_par[0] = (row_or_hi << 8) | len, [1] = mask.
@@ -801,6 +802,7 @@ sg_spr_pass2_asm:
     pop cx
     pop bx
     IA16_RET
+#endif   // (not GGSWAN_ZX)
 #endif
 
 #ifndef GGSWAN_SG1000   // (sgswan: sg_line_entry and line_irq_slow, sg_video.inc)

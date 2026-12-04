@@ -48,7 +48,9 @@ def fname(a):
 rom = open(ROM, 'rb').read()
 for i in range(0, len(rom), 0x10000):
     d = rom[i:i + 0x10000]; ctypes.memmove(psram[i >> 16], d, len(d))
-path = b'GAME.GG\0'
+# (WSRUN_PATH=name: the path the menu leaves for the plugin, GAME.GG if
+# not given: zxswan takes a .SNA or a .Z80 by its name)
+path = os.environ.get('WSRUN_PATH', 'GAME.GG').encode() + b'\0'
 for b in sram: ctypes.memmove(ctypes.addressof(b) + 0xE0, path, len(path))
 ports = bytearray(256)
 ports[0xC0] = LIN
@@ -350,6 +352,14 @@ def sd(name):
         if b'MSX.ROM' in path.upper():
             # (msxswan's own BIOS: none, the built-in C-BIOS)
             uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
+        if b'SPEC48.ROM' in path.upper():
+            # (zxswan: the Spectrum's ROM, WSRUN_ZXROM=file; else none)
+            zr = os.environ.get('WSRUN_ZXROM')
+            if not zr:
+                uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
+            cur[0] = open(zr, 'rb').read()
+            uc.mem_write(ax + 0xA, len(cur[0]).to_bytes(4, 'little')); rom_pos[0] = 0
+            uc.reg_write(UC_X86_REG_AX, 0); retf(); return
         if b'COLECO.ROM' in path.upper():
             if not cv_bios:
                 uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
@@ -557,6 +567,9 @@ def h_code(uc, addr, size, ud):
         fr = st['frame']
         if st_snap[1] and st_snap[0] and os.environ.get('WSRUN_STCMP'): st_compare()
         if fr in KEYS: pending_keys[0] = KEYS[fr]
+        if os.environ.get('WSRUN_ZXDBG'):
+            z = bytes(uc.mem_read(syms['zx'], 16))
+            print('frame', fr, 'zx', z.hex(), 'z80', bytes(uc.mem_read(syms['z80'], 40)).hex())
         # WSRUN_POKE=symbol:hex[,symbol:hex]: bytes written at the start
         # of every frame (what a key of the WonderSwan would set)
         for pk in os.environ.get('WSRUN_POKE', '').split(','):
@@ -667,6 +680,16 @@ def h_code(uc, addr, size, ud):
     fn_c[fname(addr)] += c
     if FOCUS and fname(addr) == FOCUS: focus_c[addr] += c
 uc.hook_add(UC_HOOK_CODE, h_code)
+# (WSRUN_WATCH=hex: the writes to that internal RAM byte, with the
+# function and the frame)
+if os.environ.get('WSRUN_WATCH'):
+    _wa = int(os.environ['WSRUN_WATCH'], 16)
+    def h_watch(uc, access, addr, size, value, ud):
+        ip = (uc.reg_read(UC_X86_REG_CS) << 4) + uc.reg_read(UC_X86_REG_IP)
+        r = lambda x: uc.reg_read(x)
+        print('watch %04X = %02X at %s frame %d  es %04X si %04X di %04X bx %04X cx %04X ip %05X' % (addr, value & 255, fname(ip), st['frame'],
+              r(UC_X86_REG_ES), r(UC_X86_REG_SI), r(UC_X86_REG_DI), r(UC_X86_REG_BX), r(UC_X86_REG_CX), ip))
+    uc.hook_add(UC_HOOK_MEM_WRITE, h_watch, None, _wa, _wa)
 pending_keys = [0]
 import os
 FOCUS = os.environ.get('WSRUN_FOCUS'); focus_c = collections.Counter()
@@ -894,3 +917,7 @@ if STACK_END:
     m = bytes(uc.mem_read(STACK_END, 0x3E00 - STACK_END))
     low = next((i for i, v in enumerate(m) if v != 0xA5), len(m))
     print('stack: down to %04X (%d bytes used of the %d between %04X and 4000h)' % (STACK_END + low, 0x4000 - STACK_END - low, 0x4000 - STACK_END, STACK_END))
+# (WSRUN_DUMPRAM=file: PSRAM bank 0 at the end - sfswan's and zxswan's Z80 memory)
+if os.environ.get('WSRUN_DUMPRAM'):
+    open(os.environ['WSRUN_DUMPRAM'], 'wb').write(bytes(psram[0].raw))
+    open(os.environ['WSRUN_DUMPRAM'] + '.wsd', 'wb').write(bytes(uc.mem_read(0, 0x10000)) + bytes(ports))

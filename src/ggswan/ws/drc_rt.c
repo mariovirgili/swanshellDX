@@ -1232,7 +1232,7 @@ static void sf_mark(uint16_t pc, uint16_t len) {
     {
         uint8_t __far *bits = MK_FP(0x1000, SF_CBITS_OFF);
         for (uint16_t a = pc; len--; a++) {
-            sf_cmap_ptr[a >> 4] = 1;
+            sf_cmap_ptr[a >> SF_CMAP_SHIFT] = 1;
             bits[a >> 3] |= (uint8_t) (1 << (a & 7));
         }
     }
@@ -1276,7 +1276,16 @@ static uint8_t sf_smc(uint16_t pc, uint16_t len) {
 }
 
 static void sf_maps_clear(void) {
-    memset(sf_cmap_ptr, 0, 0x1000);
+    memset(sf_cmap_ptr, 0, 0x10000u >> SF_CMAP_SHIFT);
+#ifdef GGSWAN_ZX
+    // (zxswan: the ROM, 0000h-3FFFh, always marked: a write there goes to
+    // z80_write, which leaves it as it is; the picture, 4000h-5AFFh, 2: a
+    // byte stored there by translated code is stored and its cell marked
+    // in place, drc.c flat_write; anything else, z80_write. Code
+    // translated there makes it 1, sf_mark)
+    memset(sf_cmap_ptr, 1, 0x4000u >> SF_CMAP_SHIFT);
+    memset(sf_cmap_ptr + (0x4000u >> SF_CMAP_SHIFT), 2, 0x1B00u >> SF_CMAP_SHIFT);
+#endif
     outportw(WS_CART_EXTBANK_RAM_PORT, SF_VRAM_BANK);
     _fmemset(MK_FP(0x1000, SF_CBITS_OFF), 0, 0x2000);
     ws_ram_window_restore();
@@ -1684,7 +1693,7 @@ void drc_rt_init(uint16_t bank) {
     env.ram_blocks = 0;   // work RAM stays interpreted
 #endif
     // (GGSWAN_SG_NOSTUBS: a build for the tests, every port by the helper)
-#ifndef GGSWAN_SG_NOSTUBS
+#if !defined(GGSWAN_SG_NOSTUBS) && !defined(GGSWAN_ZX)   // (zxswan: no TMS9918A)
     if (!drc_no_fast)
 #else
     if (0)
@@ -2261,6 +2270,10 @@ int32_t drc_cycles_left(void) {
 // block is entered, and again after a helper that touched the 8255 or
 // the controller (ports E0h-E7h) or ran instructions.
 static void sf_port_a_plan(int16_t cycles) {
+#ifdef GGSWAN_ZX
+    (void) cycles;   // (zxswan: no 8255; IN A,(E4h) is the ULA's)
+    return;
+#endif
     uint8_t v = 0;
     // (a block ends at an exit: some more than what it was given)
     drc_st.keys_in[0] = sf_port_a_steady((uint32_t) (cycles > 0 ? cycles : 0) + 2000, &v);
@@ -2581,7 +2594,7 @@ static void drc_helper_op(void) {
             v = z80_read(hl);
             hl += d;
             z80.b--;
-            z80_out(z80.c, v);
+            z80_out(Z80_PORT(z80.b, z80.c), v);
         }
         z80.h = hl >> 8; z80.l = hl;
         z80.f = (z80.b & 0x80) | (z80.b ? 0 : 0x40) | ((v & 0x80) ? 0x02 : 0);
@@ -2611,7 +2624,7 @@ static void drc_helper_op(void) {
         // (not over translated code: z80_write would throw blocks away,
         // this one among them)
         for (uint16_t a = hl & 0xFFF0u; k && (uint16_t) (a - (hl & 0xFFF0u)) < k + 16; a += 16)
-            if (sf_cmap[a >> 4])
+            if (sf_cmap[a >> SF_CMAP_SHIFT])
                 k = 0;
         uint16_t n = sf_fdc_read_run(hl, k);
         if (!n)
@@ -2859,8 +2872,15 @@ static void check_end(uint16_t pc, int16_t used) {
 #ifdef GGSWAN_SF7000
 // (sfswan: the stack is reached wherever it is, and no look at the code
 // map for what goes on it)
+#ifdef GGSWAN_ZX
+// (zxswan: the stack in the picture - routines that draw with PUSH: the
+// interpreter, whose writes mark the cells; drc.c's PUSH stores in place)
+#define SP_OK(sp) ((uint16_t) ((sp) - 0x4000u) > 0x1B01u)
+#define STACK_OK(sp) ((uint16_t) ((sp) - 0x4000u) >= 0x1B00u)   // (sp: where the PC goes)
+#else
 #define SP_OK(sp) 1
 #define STACK_OK(sp) 1
+#endif
 #define PUSH_PC(sp) do { sf_ram[sp] = (uint8_t) z80.pc; sf_ram[(uint16_t) ((sp) + 1)] = z80.pc >> 8; } while (0)
 #elif defined(GGSWAN_MSX)
 #define SP_OK(sp) (msx.p3_ram && (uint16_t) ((sp) - 0xE002u) <= 0x1FFCu)
@@ -3741,7 +3761,7 @@ int32_t drc_z80_run(int32_t cycles) {
         // sfswan: all of it is RAM and translated; with the IPL at 0000h,
         // the interpreter (short: its long parts are the plugin's)
         uint8_t ram_code = 0;
-        if (sf.rom_on) {
+        if (sf.rom_on || !SP_OK(z80.sp)) {
 #elif defined(GGSWAN_MSX)
         // MSX1: BIOS and Cartridge ROM in 0000h-BFFFh are translated;
         // work RAM E000h-FFBFh uses self-checking RAM_KEY blocks (H.TIMI etc.);

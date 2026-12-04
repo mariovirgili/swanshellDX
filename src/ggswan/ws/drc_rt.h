@@ -186,12 +186,20 @@ uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max);
 #define SF_DISK_BANK 2
 #define SF_SYS_BANK 5
 #define SF_BANKS 8
-#define SF_CMAP_ADDR 0x8000
 #define SF_CBITS_OFF 0x4000
 // (and the bytes of code a program was seen to write: a bit each in the
 // tables' bank, a byte for each 256 in the internal RAM)
 #define SF_SMCBITS_OFF 0x6000
+#ifdef GGSWAN_ZX
+// zxswan: 4000h-9FFFh are the picture's 768 tiles: the code map, a byte
+// for each 64 (drc.h SF_CMAP_SHIFT), at FA00h, the written code's pages
+// at D900h (sg_video.inc's places: not in this build)
+#define SF_CMAP_ADDR 0xFA00
+#define SF_SMC_PAGE_ADDR 0xD900
+#else
+#define SF_CMAP_ADDR 0x8000
 #define SF_SMC_PAGE_ADDR 0x9000
+#endif
 #endif
 
 /// Run translated code at DRC_CODE_SEG:offset (drc_asm.s)

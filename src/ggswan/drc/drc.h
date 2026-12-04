@@ -388,12 +388,28 @@ uint16_t drc_emit_ctl_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off)
 #define SG_VRAM_SEG 0x1000
 #define SG_VRAM_OFF 0xC000
 #define SG_DIRTY_ADDR 0xFA00   // [1024]
+// sfswan's code map (drc.c FLAT, drc_rt.c): a byte for each 16 bytes of the
+// Z80's memory (4 KiB at 8000h); zxswan: each 64 (1 KiB at FA00h: 4000h-
+// 9FFFh are the Spectrum's picture, 768 tiles)
 #define SG_PAGE_ADDR 0xD900    // [32]
 #define SG_ANY_ADDR 0xD920
 /// sgswan: the routines for the TMS9918A's ports (see drc_env_t), at[0..5]
 /// their offsets: data out, data in, status, control, bulk copy, bulk fill.
 /// Returns the length.
 uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, uint16_t *at);
+#endif
+// (sfswan's code map: a byte for each 16 bytes, zxswan's each 64)
+#ifdef GGSWAN_ZX
+#define SF_CMAP_SHIFT 6
+// zxswan: the picture's cells to make again (a byte each, 768) and the
+// byte saying there is one (ws/zx_video.inc; drc.c flat_write marks them)
+#define ZX_DIRTY_ADDR 0xDA00
+#define ZX_ANY_ADDR 0xDEE0
+// the keyboard's value for each A8-A15 (port FEh, bits 0-4 and 5, 7: main.c
+// zx_keys_table, once a frame; drc.c IN A,(n))
+#define ZX_KEYTAB_ADDR 0xDF00
+#else
+#define SF_CMAP_SHIFT 4
 #endif
 uint16_t drc_emit_vcnt_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off);
 uint16_t drc_emit_vwait_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off);

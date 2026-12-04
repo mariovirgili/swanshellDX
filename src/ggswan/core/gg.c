@@ -15,8 +15,62 @@
 #include "msx.h"
 #endif
 #include "z80.h"
+#ifdef GGSWAN_ZX
+#include "zx.h"
+#endif
 
 gg_t gg;
+#ifdef GGSWAN_ZX
+/*
+ * zxswan: the Spectrum is core/zx.c; what the plugin (ws/main.c) and the
+ * recompiler (ws/drc_rt.c) find here of the machine is gg (the keys, the
+ * frames), the CPU's hooks, a frame at a time (no events inside it: the
+ * INT at its start is zx.c's), and the memory (zx.c's 64 KiB).
+ */
+uint8_t gg_view_x = 16, gg_view_y = 24;
+int32_t (*gg_cpu_run)(int32_t cycles) = z80_run;
+int32_t (*gg_cpu_left)(void);
+uint8_t gg_every_line;
+const uint8_t GGFAR *gg_slot[3];
+
+void gg_init(uint16_t rom_banks) {
+    gg.rom_banks = rom_banks;
+    z80_init();
+    gg_reset();
+}
+void gg_reset(void) {
+    zx_reset();
+    gg.frame = 0;
+}
+uint16_t gg_current_line(void) {
+    uint16_t l = (uint16_t) (zx_now() / ZX_LINE_T);
+    return l < ZX_LINES ? l : ZX_LINES - 1;
+}
+int32_t gg_line_event(int32_t left) {
+    (void) left;
+    return -1;
+}
+int16_t gg_fast_line(int16_t left) {
+    (void) left;
+    return 0;
+}
+void gg_run_frame(void) {
+    zx_run_frame();
+    gg.frame++;
+    gg_platform_frame_end();
+}
+const uint8_t GGFAR *z80_read_span(uint16_t a, uint16_t *len) {
+    *len = a ? (uint16_t) (0u - a) : 0xFFFF;
+    return zx_mem + a;
+}
+uint32_t sf_clock(void) {
+    return 0;
+}
+void sf_map_changed(void) {
+}
+void gg_remap(void) {
+}
+#else
 #if defined(GGSWAN_SMS) || defined(GGSWAN_SG1000)
 #ifdef GGSWAN_SF7000
 // (sfswan: Disk BASIC's text is 38 columns of 6 pixels from the 20th, and
@@ -1391,3 +1445,4 @@ void gg_run_frame(void) {
     }
     gg.frame++;
 }
+#endif   // (not GGSWAN_ZX)
