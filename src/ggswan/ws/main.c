@@ -646,7 +646,7 @@ static volatile uint8_t vblanks;   // (the VBlanks counted: vblank_irq)
  * Panic: 25 and 30 frames a second, the CPU idle).
  */
 static volatile uint8_t end_done;
-static volatile uint16_t end_by_vbl, end_miss;
+static volatile uint16_t end_by_vbl, end_miss, end_low, end_cmp, end_n;
 static inline uint8_t wait_lines(uint8_t l0) {
     uint8_t l1 = inportb(WS_DISPLAY_LINE_PORT);
     return l1 >= l0 ? l1 - l0 : l1 + refresh_lines - l0;
@@ -1518,6 +1518,7 @@ void line_irq(void) {
             }
             frame_waiting = 0;
             end_done = 1;
+            end_n++;
             end = 1;
             i = 1;
         } else {
@@ -5916,15 +5917,24 @@ void vblank_irq(void) {
 #ifndef GGSWAN_HOST
     // the end of the screen not done by its line interrupt (above): its
     // match on this line (waited for, if not there yet), served here
-    if (!end_done && inportb(WS_DISPLAY_LINE_IRQ_PORT) == GG_VIEW_H) {
-        while (!(inportb(WS_INT_STATUS_PORT) & WS_INT_STATUS_LINE_MATCH)
-               && inportb(WS_DISPLAY_LINE_PORT) == GG_VIEW_H) {}
-        if (inportb(WS_INT_STATUS_PORT) & WS_INT_STATUS_LINE_MATCH) {
-            line_irq();
-            end_by_vbl++;
+    // (and whatever the line match is set on: a step of the squeezed
+    // picture or a split not served keeps it there, under line 144)
+    if (!end_done) {
+        uint8_t c = inportb(WS_DISPLAY_LINE_IRQ_PORT);
+        if (c == GG_VIEW_H) {
+            while (!(inportb(WS_INT_STATUS_PORT) & WS_INT_STATUS_LINE_MATCH)
+                   && inportb(WS_DISPLAY_LINE_PORT) == GG_VIEW_H) {}
+            if (!(inportb(WS_INT_STATUS_PORT) & WS_INT_STATUS_LINE_MATCH))
+                end_miss++;
         } else {
-            end_miss++;
+            end_cmp += c;   // (the line it waited on)
+            end_low++;
         }
+#if !defined(GGSWAN_SG1000) && !defined(GGSWAN_ZX)
+        act_i = 0;   // (line_irq: the end of the screen, not a split)
+#endif
+        line_irq();
+        end_by_vbl++;
     }
     end_done = 0;
 #endif
@@ -6103,12 +6113,12 @@ static void show_fps(uint8_t fps) {
 // frame)
 enum { PF_SECOND, PF_FPS, PF_SKIP, PF_REFRESH, PF_FRAMESKIP, PF_SAMPLES,
        PF_PROF, PF_BLOCKS = PF_PROF + PROF_COUNT, PF_DISP, PF_FLUSHES, PF_INTERP,
-       PF_IRQ, PF_LAST_TR, PF_LAST_INTERP, PF_COMMIT, PF_SPLITS, PF_END_VBL, PF_END_MISS, PF_VP,
+       PF_IRQ, PF_LAST_TR, PF_LAST_INTERP, PF_COMMIT, PF_SPLITS, PF_END_VBL, PF_END_MISS, PF_END_LOW, PF_END_CMP, PF_ENDS, PF_VP,
        PF_OP = PF_VP + VP_N, PF_OPL = PF_OP + 16, PF_N = PF_OPL + 16 };
 static const char __far pf_names[] =
     "second fps skip_max refresh_hz frameskip samples "
     "AL CD DI PO ST IN TR VI ID "
-    "translations dispatches flushes interpreted interrupts last_tr last_interp K M END_VBL END_MISS "
+    "translations dispatches flushes interpreted interrupts last_tr last_interp K M END_VBL END_MISS END_LOW END_CMP ENDS "
     "video_PSG video_MAP video_LOG video_BACK video_SPR video_ALL "
     "PRES_VBL WRITE OUT IN STEP OUTI OUTD MAP SYNC PSG VWAIT LIMIT PRESENT RELAY PUB LIM "
     "LIM_VBL WRITE_lines OUT_lines IN_lines STEP_lines OUTI_lines OUTD_lines MAP_lines "
@@ -6140,6 +6150,9 @@ static void pf_capture(uint8_t fps) {
     v[PF_SPLITS] = diag_splits;
     v[PF_END_VBL] = end_by_vbl;
     v[PF_END_MISS] = end_miss;
+    v[PF_END_LOW] = end_low;
+    v[PF_END_CMP] = end_cmp;
+    v[PF_ENDS] = end_n;
     for (uint8_t i = 0; i < VP_N; i++)
         v[PF_VP + i] = vp_lines[i];
     for (uint8_t i = 0; i < 16; i++) {
@@ -6154,7 +6167,7 @@ static void pf_restart(void) {
     for (uint8_t i = 0; i < PROF_COUNT; i++)
         prof_count[i] = 0;
     prof_total = 0;
-    end_by_vbl = end_miss = 0;
+    end_by_vbl = end_miss = end_low = end_cmp = end_n = 0;
     ia16_enable_irq();
     for (uint8_t i = 0; i < 16; i++)
         drc_stat_op[i] = drc_stat_op_lines[i] = 0;

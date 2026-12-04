@@ -208,6 +208,7 @@ void line_irq(void) {
     outportb(WS_DISPLAY_LINE_IRQ_PORT, sg_sq_act ? 2 : GG_VIEW_H);
     frame_waiting = 0;
     end_done = 1;
+    end_n++;
     ws_int_ack(WS_INT_ACK_LINE_MATCH);
 }
 #endif
