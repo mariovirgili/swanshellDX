@@ -293,6 +293,18 @@ static uint8_t fdc_read(void) {
     return sf.buf[sf.pos++];
 }
 
+uint16_t sf_fdc_read_run(uint16_t a, uint16_t n) {
+    if (sf.phase != SF_FDC_READ || sf.pos >= SF_SECTOR_SIZE)
+        return 0;
+    uint16_t left = SF_SECTOR_SIZE - sf.pos;
+    if (n > left)
+        n = left;
+    for (uint16_t i = 0; i < n; i++)
+        z80_write((uint16_t) (a + i), sf.buf[sf.pos + i]);
+    sf.pos += n;
+    return n;
+}
+
 static void fdc_write(uint8_t v) {
     switch (sf.phase) {
     case SF_FDC_COMMAND:

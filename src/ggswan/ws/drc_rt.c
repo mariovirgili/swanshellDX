@@ -2592,6 +2592,38 @@ static void drc_helper_op(void) {
         { extern uint32_t hs_in[256]; hs_in[drc_st.arg & 255]++; }
 #endif
         drc_st.val = z80_in(drc_st.arg); break;
+#ifdef GGSWAN_SF7000
+    case DRC_H_SF_FDC: {
+        // Disk BASIC reading a sector: each turn of its loop, two helpers
+        // (IN from E0h, the INI from E1h) for a byte; while the uPD765
+        // gives its sector (status F0h: RLCA's carry, AND E not 0), a turn
+        // is 59 cycles, R 8, (HL) the byte, HL + 1, B - 1. The last turn
+        // (B 1 to 0, the flags of INI) and anything else to the block
+        if (z80.c != 0xE1 || !(z80.e & 0xE1))
+            break;
+        int32_t left = drc_cycles_left();
+        if (left < 2 * 59)
+            break;
+        uint16_t k = z80.b ? (uint16_t) (z80.b - 1) : 255;
+        if ((uint32_t) k * 59 > (uint32_t) (left - 59 - 1))
+            k = (uint16_t) ((left - 59 - 1) / 59);
+        uint16_t hl = ((uint16_t) z80.h << 8) | z80.l;
+        // (not over translated code: z80_write would throw blocks away,
+        // this one among them)
+        for (uint16_t a = hl & 0xFFF0u; k && (uint16_t) (a - (hl & 0xFFF0u)) < k + 16; a += 16)
+            if (sf_cmap[a >> 4])
+                k = 0;
+        uint16_t n = sf_fdc_read_run(hl, k);
+        if (!n)
+            break;
+        hl += n;
+        z80.h = hl >> 8; z80.l = (uint8_t) hl;
+        z80.b -= (uint8_t) n;
+        z80.r = (uint8_t) ((z80.r & 0x80u) | ((z80.r + 8u * n) & 0x7Fu));
+        drc_st.cycles -= (int16_t) (59u * n);
+        break;
+    }
+#endif
     case DRC_H_STEP: {
         // the interpreter counts down the real cycles left in z80.cycles
         int32_t block_left = z80.cycles;

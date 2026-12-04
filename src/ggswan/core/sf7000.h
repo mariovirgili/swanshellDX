@@ -103,6 +103,11 @@ static inline void sf_key_set(uint8_t key, uint8_t down) {
 // and tells the platform of a write where it is not 0
 extern uint8_t *sf_cmap;
 void gg_platform_code_write(uint16_t a);
+// sfswan's recompiler (drc_rt.c): up to n bytes of the sector being read
+// (the uPD765 in its execution phase, the sector's next bytes), to the
+// memory from a, as that many INs from E1h would give: the number done
+// (0 when not reading, or at the sector's end: the next byte by fdc_read)
+uint16_t sf_fdc_read_run(uint16_t a, uint16_t n);
 uint8_t sf_port_a_steady(uint32_t cycles, uint8_t *value);
 // CPU cycles since the reset (the disk turns by them)
 uint32_t sf_clock(void);

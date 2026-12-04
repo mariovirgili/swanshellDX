@@ -191,6 +191,11 @@ enum {
 #ifdef GGSWAN_MSX
     DRC_H_MSX_HLE,     // a C-BIOS entry done natively (arg: Z80 entry address)
 #endif
+#ifdef GGSWAN_SF7000
+    DRC_H_SF_FDC,      // Disk BASIC's sector loop (IN A,(E0h) / RLCA / JR NC /
+                       // AND E / RET Z / INI / JR NZ) at its head: the turns
+                       // that only move the sector's bytes, at once
+#endif
 };
 
 #ifdef GGSWAN_COLECO

@@ -7000,6 +7000,21 @@ unprefixed:;
                     return 1;
                 }
 #endif
+#ifdef GGSWAN_SF7000
+                // Disk BASIC's sector loop at its head (drc_rt.c,
+                // DRC_H_SF_FDC): the bytes moved at once, then this turn
+                if (I->nn == 0xE0 && !env->no_fast) {
+                    static const uint8_t sector_loop[11] = { 0xDB, 0xE0, 0x07, 0x30, 0xFB,
+                        0xA3, 0xC8, 0xED, 0xA2, 0x20, 0xF5 };
+                    uint8_t k = 0;
+                    while (k < 11 && rd((uint16_t) (I->pc + k)) == sector_loop[k])
+                        k++;
+                    if (k == 11) {
+                        clobber(live);
+                        helper(DRC_H_SF_FDC);
+                    }
+                }
+#endif
                 if (FLAT && I->nn == 0xE4) {
                     // sfswan: port A of the SF-7000's 8255 (the disk's
                     // index hole, the controller's interrupt). Disk
