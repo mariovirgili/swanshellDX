@@ -1,5 +1,11 @@
 # ggswan: Game Gear on the WonderSwan Color
 
+The SwanShellDX plugins are built from these sources: ggswan (Game Gear),
+smsswan (Master System), sgswan (SG-1000), sfswan (SC-3000 with the SF-7000),
+cvswan (ColecoVision), msxswan (MSX1) and zxswan (ZX Spectrum 48K, still
+experimental) share the Z80 recompiler; gbswan (Game Boy) has its own. Each
+has a section below.
+
 ggswan is SwanShellDX's Game Gear plugin. It runs Sega Game Gear games
 (`.gg` files) on a WonderSwan Color with a nileswan cartridge. The Z80 is
 emulated by a dynamic recompiler (Z80 to V30MZ code), with the original
@@ -430,6 +436,90 @@ bank fixed at 8000h, the others at C000h, chosen by any access to
 FFC0h-FFFFh; translated code kept apart for each bank.
 
 Not done yet: the Super Game Module, a second controller, the Super Action controller.
+
+## msxswan: the MSX1 plugin
+
+`PLUG_MSX.BIN` is built from the same sources with `-DGGSWAN_SG1000
+-DGGSWAN_MSX -DMSX_LOW_RAM_NATIVE` (`make -f Makefile.ggswan MSX=1`; the main
+build makes it too). The menu starts it for `.rom` and `.mx1` files (`.uxn`
+went to Uxn for this), cartridges of 8 KiB to 512 KiB (patches 327-364).
+
+The machine: the Z80 through the recompiler (3.58 MHz, the MSX's wait cycle
+on each opcode fetch counted in the line's length, patch 363), the TMS9918A
+as in sgswan and cvswan, the AY-3-8910 on the WonderSwan's channels, the
+keyboard matrix and the joystick port, 64 KiB of RAM in slot 3 (E000h-FFFFh
+in the console's internal RAM, the rest in the cartridge's PSRAM).
+
+The BIOS: C-BIOS 0.33 (MSX1), the free MSX BIOS, from the card:
+`/NILESWAN/cbios_main_msx1.rom` and `cbios_logo_msx1.rom`, copied to
+`dist/NILESWAN` by the build (`src/ggswan/cbios`, with its licence). A 32 KiB
+`/NILESWAN/MSX.ROM` is used first when it is there. The start-up pause and
+the RAM test of C-BIOS are found by their bytes and shortened.
+
+Cartridges: plain (8-64 KiB) and the MegaROM mappers Konami, Konami SCC
+(the SCC's five wave channels, AUDIO > SCC, off at the start), ASCII8,
+ASCII16 and R-Type's, guessed from the writes the code makes to the mappers'
+registers (OPTIONS can force one). Cartridges of up to 128 KiB sit in the
+cartridge's linear area and are read straight; larger ones go through a
+cache of 8 KiB slots.
+
+What makes it fast, besides the recompiler's own work: the mappers' bank
+switches, the VDP's ports (`OUT (C),r` too) and the PSG's register 15 in the
+translated code; writes to the low RAM (C000h-DFFFh) and the shifts on it in
+the translated code (patches 361-364); VRAM uploads from the low RAM in bulk;
+blocks for a stack in the low RAM (SDCC's homebrew); the `.dyn` file's blocks
+translated at the start.
+
+| Keys | Function |
+|---|---|
+| X1-X4 | The joystick (and the cursor keys) |
+| B | Trigger 1, SPACE |
+| A | Trigger 2, GRAPH |
+| START | F1 (pause in many games) |
+| Y1-Y4 | Move the view over the picture |
+| START + Y2 (Y right) | **The keyboard** on the screen: the X pad chooses, A holds the key down, B or START + Y2 closes it; SH and CT are for the next key |
+| START + Y3 (Y down) | The on-screen menu |
+| START + A / START + B, held half a second | The state kept / brought back |
+| START + Y1 (Y up), held for a second | Back to the menu |
+| START + Y4 (Y left) | The numbers, on and off |
+
+Not done: the MSX2, disks and cassettes, a second joystick.
+
+## zxswan: the ZX Spectrum 48K plugin (experimental)
+
+`PLUG_ZX.BIN` (`make -f Makefile.ggswan ZX=1`; the main build makes it too)
+runs `.sna` and `.z80` snapshots of the 48K and `.tap` tapes (patches
+348-358). It needs the Spectrum's ROM, 16 KiB, your own: `/NILESWAN/SPEC48.ROM`.
+For a tape, `LOAD ""` is typed and the ROM's loader is given each block at
+once.
+
+The machine: the Z80 through the recompiler (sfswan's flat memory: the
+48K's 64 KiB as one, the screen's writes marked as they happen), the ULA's
+picture (pixels and attributes, FLASH included) on the WonderSwan's tiles,
+the beeper on a sound channel, the keyboard's half-rows, the
+Kempston port and the floating bus.
+
+What makes it faster: LDIR, LDDR and their kind done at once, with the
+screen's cells marked; `IN r,(C)` through the helper's short way; waits on
+the floating bus skipped to the line they wait for; only the cells whose
+bytes were written (or whose FLASH changed phase) converted again, each to a
+WonderSwan tile of its own.
+
+| Keys | Function |
+|---|---|
+| X1-X4, A | The joystick: Kempston, Sinclair, Cursor, QAOP or none (OPTIONS, or the last place of the keyboard) |
+| B | SPACE (ENTER with QAOP) |
+| Y1-Y4 | Move the view over the picture |
+| START + Y2 (Y right) | **The keyboard** on the screen, at the bottom: the X pad chooses, A holds the key down, B is ENTER; CS and SS (CAPS and SYMBOL SHIFT) are for the next key; BK is BREAK |
+| START + Y3 (Y down) | The on-screen menu |
+| START + Y1 (Y up), held for a second | Back to the menu |
+| START + Y4 (Y left) | The numbers, on and off |
+
+Why experimental: the Spectrum draws everything with its CPU, so games that
+redraw much of the screen each frame (Batman, Back to Skool, Arkanoid) run
+well below full speed; the beeper's sound follows the game's speed. Not done
+yet: the 128K and its AY, the border, `.tzx`, tapes with a loader of their
+own.
 
 ## Changelog
 

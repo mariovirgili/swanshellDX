@@ -4,85 +4,366 @@ SwanShellDX is an extended build of [swanshell](https://github.com/asiekierka/sw
 the file selector and launcher of the [nileswan](https://49bitcat.com/docs/nileswan/)
 flash cartridge for the WonderSwan, WonderSwan Color and SwanCrystal.
 
-It keeps everything swanshell does and adds emulator plugins for six other
-systems, a way back to the menu from any game, game pictures, menu music and
-a number of menu features.
+It keeps everything swanshell does and adds:
+
+- **Eight emulator plugins**: Game Gear, Master System, SG-1000, SC-3000 with
+  the SF-7000 disk unit, Game Boy, ColecoVision, MSX1 and (experimental) ZX
+  Spectrum 48K. They run on the console's own 3 MHz V30MZ, each with a
+  **dynamic recompiler** that turns the guest CPU's code into V30MZ code as
+  the game runs.
+- **A ColecoVision BIOS written from scratch**, free to distribute, which also
+  lets the recompiler run its routines as native code.
+- **START + Y1 back to the menu from any WonderSwan game**, by patching the
+  game's key-reading routine live, at launch.
+- **Game pictures**, IPS/BPS patches applied at launch, menu music, themes and
+  many menu features.
 
 <p>
 <img src="docs/images/menu-list.png" alt="The file list with a wallpaper and an icon set" width="448">
+</p>
+
+From the list to the game: the thumbnail and the ROM's details in the status
+bar (mono or color, size, save memory, orientation, times played), the
+pictures in the viewer, the game's picture behind the list while the ROM loads, the game:
+
+<p>
+<img src="docs/images/launch-1-list.png" alt="A WonderSwan game with its thumbnail and details" width="224">
+<img src="docs/images/launch-2-viewer.png" alt="The game's pictures in the viewer" width="224">
+<img src="docs/images/launch-3-loading.png" alt="The game's picture while the ROM loads" width="224">
+<img src="docs/images/launch-4-game.png" alt="The game running" width="224">
 </p>
 
 SwanShellDX is **not** the official swanshell: for that, see
 [asiekierka/swanshell](https://github.com/asiekierka/swanshell). Please do not
 report SwanShellDX problems to the swanshell project.
 
-## What it adds
+## Emulator plugins
 
-### Emulator plugins
-
-Files of these systems are started from the menu like WonderSwan games. Each
-plugin is a file in `/NILESWAN` on the microSD card.
-
-| Plugin | System | Files |
-|---|---|---|
-| `PLUG_GG.BIN` (ggswan) | Sega Game Gear | `.gg` (up to 1 MiB) |
-| `PLUG_SMS.BIN` (smsswan) | Sega Master System | `.sms` (Codemasters mapper too) |
-| `PLUG_SG.BIN` (sgswan) | Sega SG-1000 | `.sg` |
-| `PLUG_SF.BIN` (sfswan) | Sega SC-3000 with the SF-7000 disk unit | `.sf` disk images |
-| `PLUG_GB.BIN` (gbswan) | Nintendo Game Boy | `.gb` (MBC1, MBC2, MBC3 with its clock, MBC5) |
-| `PLUG_CV.BIN` (cvswan) | ColecoVision | `.col` (up to 32 KiB, or MegaCart up to 1 MiB; needs the BIOS, below) |
-
-How they work:
-- The Z80 plugins (Game Gear, Master System, SG-1000, SF-7000, ColecoVision)
-  and the Game Boy plugin run the game's CPU through a dynamic recompiler: Z80 or Game Boy
-  code is translated to V30MZ code as it runs.
-- The video chips are mapped onto the WonderSwan's own tiles, screens and
-  sprites, and the sound onto its sound channels.
-
-What they offer:
-- Battery saves (`.sav` next to the ROM).
-- Save states (`.st0` next to the ROM): START + A held to save, START + B held
-  to load.
-- An on-screen menu (START + Y3 (Y down)) with video, audio, state and option
-  pages; the options are saved for the plugin or for one game.
-- START + Y1 (Y up) back to the menu.
-- On the start screen, the times of the card mount, the ROM read and the
-  set-up.
+Files of these systems are started from the menu like WonderSwan games, from
+any folder (one a system, for example). Each plugin is a file in `/NILESWAN`
+on the microSD card.
 
 <p>
-<img src="docs/images/plugin-gg.png" alt="Game Gear: Sonic the Hedgehog" width="224">
-<img src="docs/images/plugin-sms.png" alt="Master System: Castle of Illusion" width="224">
-<img src="docs/images/plugin-sg.png" alt="SG-1000: Bank Panic" width="224">
-<img src="docs/images/plugin-gb.png" alt="Game Boy: Batman - Return of the Joker" width="224">
-<img src="docs/images/plugin-cv.png" alt="ColecoVision: Donkey Kong" width="224">
+<img src="docs/images/menu-folders.png" alt="A folder for each system" width="336">
 </p>
+
+| Plugin | System | Files | State |
+|---|---|---|---|
+| `PLUG_GG.BIN` (ggswan) | Sega Game Gear | `.gg` (up to 1 MiB) | stable |
+| `PLUG_SMS.BIN` (smsswan) | Sega Master System | `.sms` (Codemasters mapper too) | stable |
+| `PLUG_SG.BIN` (sgswan) | Sega SG-1000 | `.sg` | stable |
+| `PLUG_SF.BIN` (sfswan) | Sega SC-3000 with the SF-7000 disk unit | `.sf` disk images | stable |
+| `PLUG_GB.BIN` (gbswan) | Nintendo Game Boy | `.gb` (MBC1, MBC2, MBC3 with its clock, MBC5) | stable |
+| `PLUG_CV.BIN` (cvswan) | ColecoVision | `.col` (up to 32 KiB, or MegaCart up to 1 MiB) | stable |
+| `PLUG_MSX.BIN` (msxswan) | MSX1 | `.rom`, `.mx1` (plain and MegaROM, up to 512 KiB) | new |
+| `PLUG_ZX.BIN` (zxswan) | ZX Spectrum 48K | `.sna`, `.z80` snapshots, `.tap` tapes | **experimental** |
+
+<p>
+<img src="docs/images/gg-aladdin.png" alt="Game Gear: Aladdin" width="224">
+<img src="docs/images/sms-alex.png" alt="Master System: Alex Kidd in Miracle World" width="224">
+<img src="docs/images/sg-congo.png" alt="SG-1000: Congo Bongo" width="224">
+<img src="docs/images/gb-sml2.png" alt="Game Boy: Super Mario Land 2" width="224">
+<img src="docs/images/cv-burgertime.png" alt="ColecoVision: Burgertime" width="224">
+<img src="docs/images/msx-salamander.png" alt="MSX: Salamander" width="224">
+<img src="docs/images/sf-bomber.png" alt="SC-3000 with the SF-7000: Bomber" width="224">
+<img src="docs/images/zx-bruce.png" alt="ZX Spectrum: Bruce Lee" width="224">
+</p>
+
+### What every plugin offers
+
+- Battery saves (`.sav` next to the ROM).
+- **Save states** (`.st0` next to the ROM): START + A held to save, START + B
+  held to load. A state brought back keeps the code already translated.
+- **An on-screen menu** (START + Y3 (Y down)) with video, audio, state and
+  option pages; the options are saved for the plugin or for one game. In it:
+  - the screen's **refresh rate**, 75, 60 or 50 Hz, for the original screen
+    and for IPS screens;
+  - frame skip, and a stretch of the whole picture into the 144 lines where
+    the system's picture is taller;
+  - the profiler: frames a second, where the time goes, and **PROFILER
+    SAVE**, which writes the numbers to a `.pf` file to send in a report;
+  - ABOUT, with the plugin's patch number and a way back to the menu even
+    when a game runs slowly.
+- START + Y1 (Y up) held: back to the menu.
+- Y1-Y4 move the view where the system's picture is larger than the
+  WonderSwan's 224x144 (Master System, SG-1000, ColecoVision, MSX, Spectrum).
+- Pause and frame-by-frame stepping (Y2 (Y right) + Y4 (Y left), then Y3 (Y down)).
+- An error at loading (a missing BIOS, a file too large) is shown on the
+  screen, and A goes back to the menu.
 
 The on-screen menu (START + Y3 (Y down)):
 
 <p>
-<img src="docs/images/plugin-menu.png" alt="The plugins' on-screen menu" width="336">
+<img src="docs/images/plugin-menu.png" alt="The plugins' on-screen menu" width="224">
+<img src="docs/images/plugin-video.png" alt="VIDEO: frame skip, refresh, stretch, profiler" width="224">
+<img src="docs/images/plugin-audio.png" alt="AUDIO" width="224">
+<img src="docs/images/plugin-states.png" alt="STATES" width="224">
+<img src="docs/images/plugin-options.png" alt="OPTIONS" width="224">
+<img src="docs/images/plugin-about.png" alt="ABOUT, with the way back to the menu" width="224">
 </p>
 
-The SF-7000 plugin needs a disk with Disk BASIC on it, copied as
-`/NILESWAN/SF7000.SF` (not included).
+The start screen: the plugin's patch number, the game, the card, the ROM's
+banks and the start-up times in milliseconds (the card's mount, the ROM's
+read, the rest):
 
-The ColecoVision plugin uses the ColecoVision BIOS (8 KiB) copied as
-`/NILESWAN/COLECO.ROM` (not included); without it, a BIOS of its own,
-written from scratch (its title screen says CUSTOM BIOS). Its keypad is on
-the screen:
-START + Y2 (Y right) opens it, X1-X4 choose a key, A presses it, B closes
-it. MegaCart cartridges (over 32 KiB) work; Super Game Module games are
-not supported yet.
+<p>
+<img src="docs/images/cv-list.png" alt="A folder of ColecoVision games" width="336">
+<img src="docs/images/cv-start.png" alt="The plugin's start screen" width="336">
+</p>
 
-The plugins and how they are made are described in
-[src/ggswan/README.md](src/ggswan/README.md) and the documents next to it.
+### Game Gear (ggswan) and Master System (smsswan)
 
-### Back to the menu from WonderSwan games (START + Y1)
+The Game Gear's 160x144 picture fits the WonderSwan's screen whole, with its
+4,096 colours brought to the WonderSwan Color's; the Master System's 256x192
+is shown 224x144 at a time (Y1-Y4 move the view) or squeezed whole. Mappers
+up to 1 MiB, the Codemasters one too, the SN76489 on the WonderSwan's sound
+channels, and (held Y1 (Y up) at the start) background tiles in front of
+the sprites, on the second screen layer.
+
+<p>
+<img src="docs/images/gg-start-aladdin.png" alt="The plugin's start screen" width="224">
+<img src="docs/images/gg-aladdin.png" alt="Game Gear: Aladdin" width="224">
+<img src="docs/images/gg-aladdin2.png" alt="Game Gear: Aladdin, a cut scene" width="224">
+<img src="docs/images/gg-smgp2.png" alt="Game Gear: Ayrton Senna's Super Monaco GP II" width="224">
+<img src="docs/images/gg-columns.png" alt="Game Gear: Columns" width="224">
+</p>
+
+<p>
+<img src="docs/images/sms-alex-title.png" alt="Master System: Alex Kidd in Miracle World" width="224">
+<img src="docs/images/sms-alex.png" alt="Master System: Alex Kidd in Miracle World in play" width="224">
+<img src="docs/images/sms-coi-title.png" alt="Master System: Castle of Illusion" width="224">
+<img src="docs/images/sms-coi.png" alt="Master System: Castle of Illusion in play" width="224">
+<img src="docs/images/sms-coi-stretch.png" alt="Castle of Illusion, the whole picture squeezed in (STRETCH)" width="224">
+</p>
+
+### SG-1000 (sgswan)
+
+Sega's first console: the TMS9918A video chip, the SN76489, cartridges of up
+to 48 KiB. The 256x192 picture is shown 224x144 at a time (Y1-Y4 move the
+view) or squeezed whole with VIDEO > STRETCH; four sprites to a line, as the
+chip, are VIDEO > SPRITE LIMIT.
+
+<p>
+<img src="docs/images/sg-start-bankpanic.png" alt="The plugin's start screen" width="224">
+<img src="docs/images/sg-bankpanic.png" alt="SG-1000: Bank Panic" width="224">
+<img src="docs/images/sg-bankpanic-stretch.png" alt="Bank Panic, the whole picture squeezed in (STRETCH)" width="224">
+<img src="docs/images/sg-congo-title.png" alt="SG-1000: Congo Bongo" width="224">
+<img src="docs/images/sg-congo.png" alt="SG-1000: Congo Bongo in play" width="224">
+</p>
+
+### Game Boy (gbswan)
+
+The Game Boy's 160x144 picture fits the WonderSwan's screen whole, with its
+four shades. Its CPU has a recompiler of its own; cartridges with MBC1, MBC2,
+MBC3 (with its clock) and MBC5, and their battery saves.
+
+<p>
+<img src="docs/images/gb-list.png" alt="A folder of Game Boy games, with a thumbnail" width="224">
+<img src="docs/images/gb-start-sml2.png" alt="The plugin's start screen" width="224">
+<img src="docs/images/gb-sml.png" alt="Game Boy: Super Mario Land" width="224">
+<img src="docs/images/gb-sml2.png" alt="Game Boy: Super Mario Land 2" width="224">
+</p>
+
+### MSX1 (msxswan)
+
+- **C-BIOS** 0.33, the free MSX BIOS, is on the card (`cbios_main_msx1.rom`
+  and `cbios_logo_msx1.rom` in `/NILESWAN`, put there by the build); your own
+  32 KiB BIOS can be used instead, copied as `/NILESWAN/MSX.ROM`.
+- Plain cartridges and the MegaROM mappers: Konami, Konami SCC (with the
+  SCC's sound, on or off in the AUDIO page), ASCII8, ASCII16 and R-Type's.
+- The TMS9918A video chip on the WonderSwan's tiles and sprites, the AY-3-8910
+  on its sound channels, the joystick on the X pad: B is trigger 1 / SPACE,
+  A trigger 2 / GRAPH, START is F1.
+- **An MSX keyboard on the screen** (START + Y2 (Y right)), over the bottom
+  of the picture: every key of the MSX, F1-F5, ESC, TAB, STOP, SELECT, INS,
+  DEL, CAPS and GRAPH, with SHIFT and CTRL for the next key.
+
+<p>
+<img src="docs/images/msx-start-abbaye.png" alt="The plugin's start screen: C-BIOS and its logo from the card" width="224">
+<img src="docs/images/msx-abbaye-title.png" alt="MSX: L'Abbaye des Morts" width="224">
+<img src="docs/images/msx-abbaye.png" alt="MSX: L'Abbaye des Morts in play" width="224">
+<img src="docs/images/msx-abbaye-stretch.png" alt="L'Abbaye des Morts, the whole picture squeezed in (STRETCH)" width="224">
+<img src="docs/images/msx-salamander.png" alt="MSX: Salamander (Konami SCC)" width="224">
+<img src="docs/images/msx-salamander-stretch.png" alt="Salamander, the whole picture squeezed in (STRETCH)" width="224">
+<img src="docs/images/msx-arkanoid.png" alt="MSX: Arkanoid" width="224">
+<img src="docs/images/msx-arkanoid-stretch.png" alt="Arkanoid, the whole picture squeezed in (STRETCH)" width="224">
+<img src="docs/images/msx-keyboard.png" alt="MSX: the keyboard on the screen" width="224">
+</p>
+
+The MSX's picture is 256x192: the WonderSwan shows 224x144 of it, moved
+with Y1-Y4, or all of it squeezed in with VIDEO > STRETCH (the status bars
+of Salamander and Arkanoid come into view).
+
+### ZX Spectrum 48K (zxswan, experimental)
+
+The newest plugin. It runs `.sna` and `.z80` snapshots of the 48K and `.tap`
+tapes, for which `LOAD ""` is typed and the ROM's loader is given the blocks
+at once. It needs the Spectrum's 16 KiB ROM, your own, copied as
+`/NILESWAN/SPEC48.ROM`.
+
+- The joystick on the X pad and A, as Kempston, Sinclair, Cursor or QAOP (or
+  none), chosen in OPTIONS or on the keyboard; B is SPACE.
+- **A Spectrum keyboard on the screen** (START + Y2 (Y right)), with CAPS
+  SHIFT, SYMBOL SHIFT and BREAK.
+- The beeper's sound, the screen's attributes and the "floating bus" some
+  games read.
+- The menu's status bar tells, for a `.sna`, `.z80` or `.tap`, which Spectrum
+  it needs (48K or 128K) and whether a tape has a loader of its own.
+
+<p>
+<img src="docs/images/zx-menu-48k.png" alt="The menu's status bar on a 48K snapshot: 48K, its size" width="336">
+<img src="docs/images/zx-menu-128k.png" alt="The menu's status bar on a 128K snapshot: 128K NOT YET" width="336">
+</p>
+
+Why experimental: the Spectrum draws everything through its CPU, and many
+games run well below full speed. Not done yet: the 128K and its AY sound,
+the border, `.tzx` tapes, tapes with a loader of their own.
+
+<p>
+<img src="docs/images/zx-start-arkanoid.png" alt="The plugin's start screen" width="224">
+<img src="docs/images/zx-arkanoid-title.png" alt="ZX Spectrum: Arkanoid" width="224">
+<img src="docs/images/zx-keyboard.png" alt="ZX Spectrum: the keyboard on the screen, with the joystick's place (KM: Kempston)" width="224">
+<img src="docs/images/zx-options.png" alt="ZX Spectrum: the joystick chosen in OPTIONS" width="224">
+<img src="docs/images/zx-bruce.png" alt="ZX Spectrum: Bruce Lee" width="224">
+<img src="docs/images/zx-bruce-stretch.png" alt="Bruce Lee, the whole picture squeezed in (STRETCH)" width="224">
+</p>
+
+### ColecoVision (cvswan) and its BIOS written from scratch
+
+The ColecoVision's games call the routines of its BIOS (OS 7) for nearly
+everything: the video, the sound, the controllers, the timers, the moving
+objects. Its 8 KiB are not free to give away. So cvswan comes with **a BIOS
+of its own, written from scratch** (`src/ggswan/core/cv_bios.asm`), clean
+room: from the public documentation of the OS 7 functions and from what they
+are seen to do when a test program calls them, with none of the original's
+code. Its title screen says CUSTOM BIOS, followed by the cartridge's own
+lines.
+
+- **Complete**: start-up, the VDP routines, the controllers, the timers,
+  GAME_OPT, the sound engine with its songs and effects, and the objects
+  (PUTOBJ with its semi-mobile, mobile, sprite and complex objects,
+  reflections, rotation, enlargement).
+- **Checked against the original**: 253 test programs call each function with
+  the same inputs on both BIOSes, and the RAM, the video memory, the video
+  registers and the sound writes must come out the same; 21 test songs give
+  the same sound writes frame by frame. Games such as Zaxxon, Pitfall II,
+  Star Trek and Boulder Dash leave the same screen after 900 frames.
+- **Why we use it, and not only for the licence**: because its code is ours,
+  the recompiler can replace its busiest routines with V30MZ code of its own
+  that does the same work, with the same registers, flags and cycles:
+  TEST_SIGNAL, TIME_MGR, READ_REGISTER, RAND_GEN and the sprite table's
+  upload. Donkey Kong in play needs 7% less time a frame this way. With the
+  original BIOS this cannot be done: its code must run as it is.
+
+<p>
+<img src="docs/images/cv-custom-bios.png" alt="The built-in BIOS's title screen: CUSTOM BIOS" width="224">
+<img src="docs/images/cv-burgertime.png" alt="ColecoVision: Burgertime" width="224">
+<img src="docs/images/cv-burgertime-stretch.png" alt="Burgertime, the whole picture squeezed in (STRETCH)" width="224">
+<img src="docs/images/cv-bc.png" alt="ColecoVision: BC's Quest for Tires" width="224">
+<img src="docs/images/cv-bc-stretch.png" alt="BC's Quest for Tires, the whole picture squeezed in (STRETCH)" width="224">
+<img src="docs/images/cv-fps.png" alt="ColecoVision: Gyruss, with the frames a second shown" width="224">
+</p>
+
+The ColecoVision's picture is 192 lines high: the WonderSwan shows 144 of
+them, moved with Y1-Y4, or all of them squeezed in with VIDEO > STRETCH (the
+second picture of each pair above).
+
+The original BIOS is still used when it is on the card, copied as
+`/NILESWAN/COLECO.ROM` (8 KiB, not included). The keypad is on the screen:
+START + Y2 (Y right) opens it, X1-X4 choose a key, A presses it, B closes it.
+MegaCart cartridges work; the Super Game Module is not supported.
+
+### SC-3000 with the SF-7000 disk unit (sfswan)
+
+Sega's home computer with its disk unit: the plugin boots Disk BASIC and
+reads `.sf` disk images, with the SC-3000's keyboard on the screen (START),
+whose last row also types `FILES`, `LOAD "`, `RUN` and `BOOT` for you. It needs a disk with
+Disk BASIC on it, copied as `/NILESWAN/SF7000.SF` (not included).
+
+<p>
+<img src="docs/images/sf-basic.png" alt="SC-3000: Disk BASIC ready" width="224">
+<img src="docs/images/sf-keyboard.png" alt="SC-3000: the keyboard on the screen" width="224">
+<img src="docs/images/sf-files.png" alt="SC-3000: FILES lists a disk" width="224">
+<img src="docs/images/sf-game-menu.png" alt="SC-3000: a game from the disk" width="224">
+<img src="docs/images/sf-bomber.png" alt="SC-3000: Bomber, from the disk" width="224">
+</p>
+
+## How the plugins are made fast
+
+The WonderSwan's V30MZ runs at 3.072 MHz; a Z80 at 3.58 MHz, and the Game
+Boy's CPU, would take far longer to interpret one instruction at a time. Each
+plugin therefore translates the game's code into V30MZ code as it reaches it,
+and runs the translation.
+
+- **Dynamic recompiler.** Blocks of guest code are translated once, kept in a
+  code cache in the cartridge's PSRAM and run from there. Z80 registers live in
+  V30MZ registers; the flags are worked out only where something reads them
+  (a liveness pass over each block finds which are still wanted).
+- **Blocks linked to each other.** A jump to a block already translated is
+  patched into a direct jump; a return or a `JP (HL)` goes through a 4-way
+  inline cache that remembers where it went before. Rarely used paths are moved
+  out of the way ("cold islands") so the usual path runs straight.
+- **Translation kept between sessions.** The blocks a game needs are listed in
+  a `.dyn` file next to the ROM and translated at the start, so the game does
+  not stutter the first time it reaches new code.
+- **The hardware where the game waits on it.** Loops that wait for the video
+  chip's status or a timer are recognised and their time passed at once, with
+  the cycles counted exactly. Copies and fills of video memory are done in
+  bulk. Memory-mapped bank switches, writes to the video ports and the sound
+  chips are done in the translated code instead of through C.
+- **The video chip on the WonderSwan's own hardware.** The TMS9918A, the Game
+  Gear and Master System VDP and the Game Boy's PPU are mapped onto the
+  WonderSwan's tiles, two screen layers and sprites; only the tiles that
+  changed are converted.
+- **Measured, not guessed.** Every change is measured on a model of the console
+  that counts its real costs (fetch, wait states, jumps), and checked by
+  running each game with the recompiler and with a plain interpreter side by
+  side, comparing memory and screens. Proposals that measured slower, or no
+  faster, were left out.
+- **Test modes** for finding a problem: the recompiler without links, without
+  fast paths, or checking every block against the interpreter.
+
+The Game Boy plugin has its own recompiler for the Game Boy's CPU; the other
+seven share the Z80 recompiler.
+
+### Speed on the console
+
+Frames a second on a SwanCrystal with a nileswan, plugins of patch 364, the
+screen at 75 Hz, no frame skip (Game Boy: AUTO); the average of two to four
+profiles taken in play with PROFILER SAVE. The systems run at 60 frames a
+second (the Spectrum at 50).
+
+| Plugin | Game | Frames a second |
+|---|---|---|
+| Game Gear | Columns | 57 |
+| Game Gear | Aladdin | 26 |
+| Game Gear | Ayrton Senna's Super Monaco GP II | 22 |
+| Master System | Castle of Illusion | 55 |
+| Master System | Alex Kidd in Miracle World | 39 |
+| SG-1000 | Bank Panic | 43 |
+| SG-1000 | Congo Bongo | 42 |
+| ColecoVision | Burgertime | 41 |
+| ColecoVision | BC's Quest for Tires | 38 |
+| ColecoVision | Gyruss | 32 |
+| Game Boy | Super Mario Land | 56 |
+| Game Boy | Super Mario Land 2 | 54 |
+| MSX | Arkanoid | 56 |
+| MSX | Salamander | 28 |
+| MSX | L'Abbaye des Morts | 26 |
+| ZX Spectrum | Bruce Lee | 23 (of 50) |
+| ZX Spectrum | Arkanoid | 21 (of 50) |
+| SC-3000 + SF-7000 | Complete Arcade Pack (BASIC games) | 3 |
+
+Games run at their own speed when the WonderSwan keeps up, and slower
+(never faster) when it does not: a game at 30 frames a second plays at half
+speed, its music too.
+
+## Back to the menu from WonderSwan games (START + Y1)
 
 With *Settings > System > Advanced > START+Y1 back to menu* on, holding
 START + Y1 (Y up) in a WonderSwan or WonderSwan Color game resets to the menu,
-keeping the game's save. The game's key-reading routine is patched when the
-game is launched:
+keeping the game's save. The game's key-reading routine is patched in memory
+when the game is launched, the ROM on the card is never changed:
 - by a patch file for that game from `/NILESWAN/PATCHES` (`.Y1P`), when
   there is one;
 - otherwise by searching the ROM for the usual forms of that routine.
@@ -91,12 +372,13 @@ The patch files are made with [SwanShell_RebootPatcher](https://github.com/mario
 which also ships the database of patches for the games that need one of their
 own.
 
-### Menu
+## Menu
 
 - **Game pictures:** screenshots and a thumbnail for each game, in
   `/NILESWAN/IMAGES/<ROM name>/` (`1.bmp`, `2.bmp`, ... and `thumb.bmp`). There
   is a viewer, a preview and an indicator in the list. Make them with
   [SwanShell_ImageBuilder](https://github.com/mariovirgili/SwanShell_ImageBuilder).
+- **IPS and BPS patches** applied on the fly at launch.
 - **Icon sets** chosen from the card (*Theme > Icons*, `/NILESWAN/ICONS/*.ICN`).
   Make and edit them with [SwanShell_IconEditor](https://github.com/mariovirgili/SwanShell_IconEditor).
 - **Wallpapers** chosen from the card (`/NILESWAN/WALLPAPERS`, 224x144 BMP).
@@ -114,34 +396,46 @@ own.
   - *Last directory* puts the cursor on the last game opened;
   - hold Y1 (Y up) at start-up to launch the last recent game.
 - **Long names** scroll pixel by pixel, at a speed you set.
-- **IPS and BPS patches** applied on the fly at launch.
-- **ROM info:** header details, publisher and checksum check.
-- **Save backups** in `/NILESWAN/SAVES`, made at launch, with restore and erase.
+- **ROM info** in the status bar and in a page: header details, publisher and
+  checksum check for WonderSwan games, the Spectrum model for Spectrum files.
+- **Save backups** in `/NILESWAN/SAVES`, made at launch (as many as you
+  choose), with restore and erase; the save to use can be chosen at launch.
 - **Help:** a page after *Settings* in the START menu, with the keys of the
   plugin of the selected file.
 - **Other options:** hide the `NILESWAN` folder, hide save files, and a
   low-battery warning at start-up.
+- **Help for every setting:** Y1 (Y up) on a setting explains it.
+- **Hardware diagnostics** (*Settings > System > Advanced*): a test of every
+  key, and the cartridge's accelerometer's values live.
 
-Game pictures: the thumbnail in the list, and the viewer (Y3 (Y down), or
-*Images* in the START menu):
+<p>
+<img src="docs/images/menu-splash.png" alt="The start-up screen" width="336">
+<img src="docs/images/menu-list.png" alt="The file list" width="336">
+</p>
+
+Game pictures: the thumbnail in the list (here in *Most played*, with the
+launch count and the last date), and the viewer (Y3 (Y down), or *Images*
+in the START menu):
 
 <p>
 <img src="docs/images/menu-thumbnail.png" alt="Thumbnail of the selected game" width="336">
 <img src="docs/images/menu-viewer.png" alt="The picture viewer" width="336">
 </p>
 
-The START menu and the Help page with the keys of the selected file's plugin:
+The START menu, the file's own menu and the tools:
 
 <p>
 <img src="docs/images/menu-start.png" alt="The START menu" width="336">
+<img src="docs/images/menu-file.png" alt="The File... menu" width="336">
+<img src="docs/images/menu-tools.png" alt="The Tools menu" width="336">
 <img src="docs/images/menu-help.png" alt="Help for the Game Boy plugin" width="336">
 </p>
 
-The VGM player: the track's text, its position and time; Start chooses
-next, shuffle or repeat, or makes the track the menu music:
+The VGM player: a folder of tracks; Start chooses next, shuffle or repeat,
+or makes the track the menu music:
 
 <p>
-<img src="docs/images/menu-vgm.png" alt="The VGM player" width="336">
+<img src="docs/images/menu-vgm-list.png" alt="A folder of VGM tracks" width="336">
 <img src="docs/images/menu-vgm-mode.png" alt="The VGM player's Start menu" width="336">
 </p>
 
@@ -150,7 +444,21 @@ Theme: wallpapers and icon sets from the card, with a preview:
 <p>
 <img src="docs/images/menu-theme.png" alt="Theme settings" width="336">
 <img src="docs/images/menu-wallpaper.png" alt="Choosing a wallpaper" width="336">
+<img src="docs/images/menu-wallpaper-full.png" alt="A wallpaper's preview" width="336">
 <img src="docs/images/menu-icons.png" alt="Choosing an icon set" width="336">
+</p>
+
+Settings: the file browser, the saves, the advanced page with START + Y1 back
+to the menu, the hardware diagnostics, and the help of a setting:
+
+<p>
+<img src="docs/images/menu-settings.png" alt="Settings" width="336">
+<img src="docs/images/menu-browser.png" alt="File browser settings" width="336">
+<img src="docs/images/menu-browser2.png" alt="File browser settings, page 2" width="336">
+<img src="docs/images/menu-system.png" alt="System settings" width="336">
+<img src="docs/images/menu-advanced.png" alt="Advanced settings" width="336">
+<img src="docs/images/menu-diagnostics.png" alt="Hardware diagnostics" width="336">
+<img src="docs/images/menu-option-help.png" alt="The help of a setting" width="336">
 </p>
 
 ## Tools
@@ -192,17 +500,20 @@ console in color and mono, 16x16 and 8x8.
 
 ## Installation
 
-1. Get the files: build them (below), or take them from a release when there
-   is one.
+1. Get the files: take them from a
+   [release](https://github.com/mariovirgili/swanshellDX/releases), or build
+   them (below).
 2. Copy the contents of `dist/` to the root of the nileswan's microSD card
-   (FAT32). This gives the menu, the BIOS files, the fonts and the plugins in
-   `/NILESWAN`.
-3. Optional:
-   - patch files in `/NILESWAN/PATCHES`, from
+   (FAT32). This gives the menu, the BIOS files, the fonts, the plugins and
+   C-BIOS in `/NILESWAN`.
+3. Optional, in `/NILESWAN`:
+   - `COLECO.ROM` (the ColecoVision BIOS, 8 KiB): without it, the built-in one;
+   - `MSX.ROM` (an MSX1 BIOS, 32 KiB): without it, C-BIOS;
+   - `SPEC48.ROM` (the Spectrum 48K ROM, 16 KiB): needed by zxswan;
+   - `SF7000.SF` (a Disk BASIC disk): needed by sfswan;
+   - patch files in `PATCHES`, from
      [SwanShell_RebootPatcher](https://github.com/mariovirgili/SwanShell_RebootPatcher);
-   - pictures in `/NILESWAN/IMAGES`;
-   - icon sets in `/NILESWAN/ICONS`;
-   - wallpapers in `/NILESWAN/WALLPAPERS`.
+   - pictures in `IMAGES`, icon sets in `ICONS`, wallpapers in `WALLPAPERS`.
 4. Put your ROMs anywhere on the card.
 
 ## Building
@@ -216,10 +527,12 @@ Requirements, as for swanshell:
 Then:
 
     git submodule update --init --recursive
-    make          # the menu and the six plugins
-    make dist     # also the BIOS files, fonts and licences, in dist/
+    make          # the menu and the eight plugins
+    make dist     # also the BIOS files, C-BIOS, fonts and licences, in dist/
 
-`make plugin-ggswan` builds only the plugins.
+`make plugin-ggswan` builds only the plugins. The plugins and how they are
+made are described in [src/ggswan/README.md](src/ggswan/README.md) and the
+documents next to it.
 
 ## Credits
 
@@ -232,6 +545,8 @@ Then:
   `nile_soft_reset`.
 - **AthenaOS** (the BIOS files) and **uxnws** (`PLUG_UXN.BIN`): asie.
 - **Wonderful Toolchain**: asie.
+- **C-BIOS** (the MSX BIOS on the card): the C-BIOS team, under its own
+  licence (in `/NILESWAN/license` in a build, and `src/ggswan/cbios`).
 - **Game Boy MBC3 clock**: the registers' behaviour follows
   [Peanut-GB](https://github.com/deltabeard/Peanut-GB) by Mahyar Koshkouei
   (MIT licence).
@@ -239,9 +554,9 @@ Then:
   (asie, zlib licence).
 - **Fonts**: Misaki, Boutique bitmap, M+, Baekmuk and Ark Pixel, under their
   own licences (in `fonts/` and `vendor/`; in a build, in `/NILESWAN/license`).
-- **SwanShellDX**, the plugins and the tools above: Gio-74, made with Claude
-  (Anthropic). Some optimisation proposals came from Gemini and ChatGPT and
-  were verified and measured before going in.
+- **SwanShellDX**, the plugins, the ColecoVision BIOS and the tools above:
+  Gio-74, made with Claude (Anthropic). Some optimisation proposals came from
+  Gemini and ChatGPT and were verified and measured before going in.
 
 ## License
 
@@ -249,5 +564,5 @@ Then:
   pictures that belong to their owners; they are there only to show
   SwanShellDX at work.
 - `src/`: GPLv3
-- Fonts and vendored components: their own licences (see `fonts/`, `vendor/`
-  and `docs/license`).
+- Fonts, C-BIOS and vendored components: their own licences (see `fonts/`,
+  `vendor/`, `src/ggswan/cbios` and `docs/license`).
