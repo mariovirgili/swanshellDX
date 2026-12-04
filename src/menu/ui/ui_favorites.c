@@ -14,6 +14,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <ws.h>
@@ -429,6 +430,21 @@ int16_t favorites_note_played(const char *path) {
 
 /* === Loading into the file selector === */
 
+// a name of the folder just read against the last part of a path in the
+// list (FAT names: letters in either case)
+static bool name_matches(const char __far *path_name, const char *name) {
+    for (;; path_name++, name++) {
+        char a = *path_name, b = *name;
+        if (a >= 'a' && a <= 'z') a -= 32;
+        if (b >= 'a' && b <= 'z') b -= 32;
+        if (a != b) return false;
+        if (!a) return true;
+    }
+}
+
+// (the paths' folders read once each: see favorites_load)
+#define FAVORITES_LOAD_CAND_MAX 40
+
 int16_t favorites_load(uint8_t list, uint16_t *count) {
     FIL in;
     line_reader_t r;
@@ -445,9 +461,22 @@ int16_t favorites_load(uint8_t list, uint16_t *count) {
     if (result != FR_OK)
         return result;
 
+    /*
+     * The short lists (Recent, Most played) can point into large folders.
+     * An f_stat for each path read the whole folder each time (twenty times
+     * for Most played: the SD's folder of ROMs again and again, slow to
+     * open). Here the paths are taken first, then each of their folders is
+     * read once and its entries matched against them; paths not found (a
+     * file moved or deleted) are left out as before. The favorites, which
+     * can be many, are checked with f_stat as before.
+     */
+    bool grouped = list == FAVORITES_LIST_PLAYED || list == FAVORITES_LIST_RECENT;
+    uint16_t cand_max = grouped ? FAVORITES_LOAD_CAND_MAX : max;
+    uint8_t state[FAVORITES_LOAD_CAND_MAX];   // grouped: 0 not looked up, 1 found, 2 its folder read, not found
+
     memset(&r, 0, sizeof(r));
     r.fp = &in;
-    while (n < max && read_line(&r, line, sizeof(line))) {
+    while (n < cand_max && read_line(&r, line, sizeof(line))) {
         // STATS.TXT: the path follows the count and the date
         const char *path = line;
         if (list == FAVORITES_LIST_PLAYED) {
@@ -458,9 +487,11 @@ int16_t favorites_load(uint8_t list, uint16_t *count) {
         if (path[0] != '/')
             continue;
         file_selector_entry_t __far *fno = ui_file_selector_open_fno_direct(n);
-        // files that were moved or deleted are skipped (the list keeps them)
-        if (f_stat(path, &fno->fno) != FR_OK || (fno->fno.fattrib & AM_DIR))
-            continue;
+        if (!grouped) {
+            // files that were moved or deleted are skipped (the list keeps them)
+            if (f_stat(path, &fno->fno) != FR_OK || (fno->fno.fattrib & AM_DIR))
+                continue;
+        }
 
         // fname holds the whole path; the extension is looked up in the
         // last path component only
@@ -475,9 +506,74 @@ int16_t favorites_load(uint8_t list, uint16_t *count) {
         }
         fno->fno.fname[i] = 0;
         fno->extension_loc = ext_loc;
+        if (grouped) state[n] = 0;
         n++;
     }
     f_close(&in);
+
+    if (grouped && n) {
+        DIR dir;
+        FILINFO info;
+        for (uint16_t c = 0; c < n; c++) {
+            // (every path up to c looked up: enough found among them?)
+            uint16_t found = 0;
+            for (uint16_t d = 0; d < c; d++)
+                if (state[d] == 1) found++;
+            if (found >= max) break;
+            if (state[c]) continue;
+            // the folder of path c, in line (up to its last '/'; "/" for the root)
+            file_selector_entry_t __far *fc = ui_file_selector_open_fno_direct(c);
+            uint16_t dlen = 0, k = 0;
+            for (; fc->fno.fname[k]; k++)
+                if (fc->fno.fname[k] == '/') dlen = k;
+            if (dlen + 1 >= sizeof(line)) { state[c] = 2; continue; }
+            for (k = 0; k < dlen; k++) line[k] = fc->fno.fname[k];
+            line[dlen ? dlen : 1] = 0;
+            if (!dlen) line[0] = '/';
+            // the other paths in the same folder: read with it
+            for (uint16_t d = c; d < n; d++) {
+                if (state[d]) continue;
+                file_selector_entry_t __far *fd = ui_file_selector_open_fno_direct(d);
+                uint16_t e = 0;
+                for (k = 0; fd->fno.fname[k]; k++)
+                    if (fd->fno.fname[k] == '/') e = k;
+                bool same = e == dlen;
+                for (k = 0; same && k < dlen; k++)
+                    if (fd->fno.fname[k] != line[k]) same = false;
+                if (same) state[d] = 2;   // (2 until found in the folder)
+            }
+            if (f_opendir(&dir, line) != FR_OK)
+                continue;
+            while (f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+                if (info.fattrib & AM_DIR) continue;
+                for (uint16_t d = c; d < n; d++) {
+                    if (state[d] != 2) continue;
+                    file_selector_entry_t __far *fd = ui_file_selector_open_fno_direct(d);
+                    uint16_t e = 0;
+                    for (k = 0; fd->fno.fname[k]; k++)
+                        if (fd->fno.fname[k] == '/') e = k;
+                    if (e != dlen || !name_matches(fd->fno.fname + e + 1, info.fname))
+                        continue;
+                    // the folder's entry for it; fname keeps the whole path
+                    _fmemcpy(&fd->fno, &info, offsetof(FILINFO, fname));
+                    state[d] = 1;
+                }
+            }
+            f_closedir(&dir);
+        }
+        // the paths found, in the file's order, at most max
+        uint16_t m = 0;
+        for (uint16_t c = 0; c < n && m < max; c++) {
+            if (state[c] != 1) continue;
+            if (c != m) {
+                file_selector_entry_t __far *from = ui_file_selector_open_fno_direct(c);
+                file_selector_entry_t __far *to = ui_file_selector_open_fno_direct(m);
+                _fmemcpy(to, from, sizeof(file_selector_entry_t));
+            }
+            m++;
+        }
+        n = m;
+    }
 
     // keep the order of the file (no sorting)
     outportw(WS_CART_EXTBANK_RAM_PORT, FILE_SELECTOR_INDEX_BANK);

@@ -206,6 +206,25 @@ static void text_kb(const char __far *label, uint32_t bytes) {
     }
 }
 
+// a number in decimal, where text_hex puts its value (the patch: as the
+// other plugins show it)
+static void text_dec(const char __far *label, uint16_t v) {
+    char t[6], d[5];
+    uint8_t k = 0, n = 0;
+    do {
+        d[k++] = '0' + (uint8_t) (v % 10);
+        v /= 10;
+    } while (v);
+    while (k)
+        t[n++] = d[--k];
+    t[n] = 0;
+    if (text_row < 17) {
+        text_put(text_row, 1, label);
+        text_put(text_row, 16, t);
+        text_row += 2;
+    }
+}
+
 // back to the menu, as the other plugins
 static void leave(void) {
     ia16_disable_irq();
@@ -1261,7 +1280,7 @@ int main(void) {
 #endif
     text_init();
     text_print("GBSWAN");
-    text_hex("PATCH", GGSWAN_PATCH);
+    text_dec("PATCH", GGSWAN_PATCH);
 
     // the path of the .gb file, left by the menu in the IPC area
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);

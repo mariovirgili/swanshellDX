@@ -196,8 +196,13 @@ reload_menu:
                 ui_draw_titlebar(lang_keys[s->name]);
                 ui_draw_statusbar(NULL);
 
+                // (a help longer than the page in the large font: the
+                // small one, so that none of it falls off the bottom)
                 bitmapfont_set_active_font(font16_bitmap);
+                if (bitmapfont_draw_string_box(&ui_bitmap, 2, 10, lang_keys[s->help], screen_width - 4, 0, BITMAPFONT_BOX_MEASURE) > screen_height - 16 - 4)
+                    bitmapfont_set_active_font(font8_bitmap);
                 bitmapfont_draw_string_box(&ui_bitmap, 2, 10, lang_keys[s->help], screen_width - 4, 0, 0);
+                bitmapfont_set_active_font(font16_bitmap);
 
                 input_wait_any_key();
 

@@ -161,7 +161,7 @@ static const char __far s_help_cv_2[] =
 static const char __far s_help_msx_1[] =
     "MSX1 (msxswan)\n\n"
     "X pad: joystick / cursor keys\n"
-    "A: trigger 1 / SPACE   B: trigger 2 / GRAPH\n"
+    "B: trigger 1 / SPACE   A: trigger 2 / GRAPH\n"
     "START: F1 (pause in many games)\n"
     "Y1, Y2, Y3, Y4: move the view over the picture\n\n"
     "START + Y2 (Y right): the keyboard on the screen\n"

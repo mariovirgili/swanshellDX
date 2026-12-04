@@ -318,7 +318,7 @@ uint16_t bitmapfont_draw_string_box(const bitmap_t *bitmap, uint16_t xofs, uint1
                 if (flags & BITMAPFONT_BOX_CENTERED) {
                     local_xofs += (width - break_line_width) >> 1;
                 }
-                while (start_str < break_str) {
+                while (!(flags & BITMAPFONT_BOX_MEASURE) && start_str < break_str) {
                     ch = wsx_utf8_decode_next(&start_str);
                     local_xofs += bitmapfont_draw_char(bitmap, local_xofs, yofs, ch) + CONFIG_FONT_CHAR_GAP;
                 }

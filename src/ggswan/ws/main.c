@@ -4254,7 +4254,16 @@ static uint16_t load_rom(const char *path) {
     if (result != FR_OK)
         fail("OPEN", result);
     uint32_t size = f_size(&fp);
+#ifdef GGSWAN_SF7000
+    // (the second file, the Spectrum's ROM or the system disk: not SIZE twice)
+#ifdef GGSWAN_ZX
+    text_kb(load_bank == SF_SYS_BANK ? "ROM" : "SIZE", size);
+#else
+    text_kb(load_bank == SF_SYS_BANK ? "SYSTEM" : "SIZE", size);
+#endif
+#else
     text_kb("SIZE", size);
+#endif
     if (size > GG_ROM_MAX || size < 0x400)
         fail("ROM SIZE", size);
 #ifdef GGSWAN_ZX

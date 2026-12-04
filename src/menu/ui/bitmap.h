@@ -99,6 +99,7 @@ typedef struct __attribute__((packed)) {
 #define BITMAPFONT_HEADER_MAGIC 0x6653
 
 #define BITMAPFONT_BOX_CENTERED 0x0001
+#define BITMAPFONT_BOX_MEASURE  0x0002   // (nothing drawn: the height it would take)
 
 void bitmapfont_update_active_font(void);
 void bitmapfont_set_active_font(uint16_t font);

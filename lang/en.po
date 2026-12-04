@@ -446,7 +446,7 @@ msgid "SETTINGS_PROG_KEYPAD_RESET"
 msgstr "START+Y1 back to menu"
 
 msgid "SETTINGS_PROG_KEYPAD_RESET_HELP"
-msgstr "In WonderSwan games that read the buttons the classic way, START+Y1 resets into the menu.\n\nThe game is patched in memory at launch, never on the card. Also in Tools."
+msgstr "Holding START+Y1 in a WonderSwan game resets into the menu; the game's save is kept.\n\nThe game is patched in memory at launch, never on the card: with its patch file from /NILESWAN/PATCHES (.Y1P, made with SwanShell_RebootPatcher) when there is one, otherwise where it reads the buttons the classic way. Games that read them another way are not changed."
 
 msgid "SETTINGS_PROG_VERIFY_SAVES"
 msgstr "Verify written save data"
@@ -815,7 +815,7 @@ msgid "SETTINGS_ICONS_KEY"
 msgstr "Icons"
 
 msgid "SETTINGS_ICONS_HELP"
-msgstr "Choose the file icons among the sets in /NILESWAN/ICONS (.ICN files, made with the tools/icon_set.py tool). Each set has its own colors. Without a valid set the built-in icons are used.\n\nThe selected set is previewed on the right: normal, on the selected row and small."
+msgstr "Choose the file icons among the sets in /NILESWAN/ICONS (.ICN files, made with SwanShell_IconEditor or the tools/icon_set.py tool). Each set has its own colors. Without a valid set the built-in icons are used.\n\nThe selected set is previewed on the right: normal, on the selected row and small."
 
 msgid "UI_ICONS_BUILTIN"
 msgstr "(Built-in)"
