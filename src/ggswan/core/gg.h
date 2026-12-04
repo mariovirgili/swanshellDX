@@ -18,9 +18,20 @@
 #endif
 
 #define GG_LINES 262
+#ifdef GGSWAN_MSX
+/*
+ * The MSX adds a wait cycle to every M1 (each opcode fetch, prefixes
+ * included): its Z80 runs about 1/8 slower than the cycles counted here,
+ * which leave the waits out. So a line holds fewer of the counted cycles:
+ * 228 / 1.13. (Seleniak times a 31-cycle loop over a frame, 35 with the
+ * waits, and stopped on CPU TIMING ERROR with 228.)
+ */
+#define GG_CYCLES_PER_LINE 202
+#else
 #define GG_CYCLES_PER_LINE 228
+#endif
 /// cycles of a frame (unsigned: past the 16-bit int range)
-#define GG_FRAME_CYCLES ((uint16_t) (GG_LINES * 228u))
+#define GG_FRAME_CYCLES ((uint16_t) (GG_LINES * (unsigned) GG_CYCLES_PER_LINE))
 #define GG_ACTIVE_LINES 192
 #if defined(GGSWAN_SMS) && defined(GGSWAN_SG1000)
 #error "GGSWAN_SMS and GGSWAN_SG1000: one machine a build"
