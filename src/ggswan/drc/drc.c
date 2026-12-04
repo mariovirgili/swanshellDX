@@ -5436,6 +5436,34 @@ static int emit1(int i) {
             cyc += 9;
             return 1;
         case 0x40: case 0x48: case 0x50: case 0x58: case 0x60: case 0x68: case 0x78:
+#ifdef GGSWAN_COLECO
+            if (I->d == 3) {
+                // IN r,(C), C a controller port (known: the decoder): as
+                // IN A,(n) there, into r; S Z P from it, H N 0, C kept
+                uint8_t dst = r8x[(op >> 3) & 7];
+                clobber(live);
+                B(0x80); B(0xE4); B(0x01);                      // and ah, 1 (C)
+                B(0x50);                                        // push ax
+                if (I->nn & 2) {
+                    B(0xB0); B(0xFF);                           // mov al, FFh (controller 2: none)
+                } else {
+                    B(0x8B); B(0x36); W(SA(cv_ctrl));           // mov si, [cv_ctrl]
+                    B(0x8A); B(0x84); W(SA(cv_in));             // mov al, [si + cv_in]
+                }
+                if (dst) { B(0x88); B(0xC0 | dst); }            // mov r, al
+                B(0x84); B(0xC0);                               // test al, al
+                B(0x9F);                                        // lahf (S Z P: as the Z80's)
+                B(0x80); B(0xE4); B(0xC4);                      // and ah, C4h
+                B(0x89); B(0xE6);                               // mov si, sp
+                B(0x36); B(0x0A); B(0x64); B(0x01);             // or ah, ss:[si + 1] (C)
+                if (dst) { B(0x36); B(0x8A); B(0x04); }         // mov al, ss:[si] (A)
+                B(0x5E);                                        // pop si
+                if (dst == X_BX || dst == 7) hl_es = 0;
+                fkind = K_AH;
+                cyc += 12;
+                return 1;
+            }
+#endif
             if (I->d == 1) {
                 // IN r,(C), C the VDP data port (known: see the decoder):
                 // the prefetched byte as IN A,(BEh), into r; S Z P from it,
@@ -6809,6 +6837,16 @@ unprefixed:;
                     return 1;
                 }
 #ifdef GGSWAN_COLECO
+                if (!env->no_fast && (I->nn & 0xE0) == 0x80) {
+                    B(0xC6); B(0x06); W(SA(cv_ctrl)); B(0);   // mov byte [cv_ctrl], 0 (keypad)
+                    cyc += 11;
+                    return 1;
+                }
+                if (!env->no_fast && (I->nn & 0xE0) == 0xC0) {
+                    B(0xC6); B(0x06); W(SA(cv_ctrl)); B(1);   // mov byte [cv_ctrl], 1 (joystick)
+                    cyc += 11;
+                    return 1;
+                }
                 if ((I->nn & (ENV_VDP_PMASK | 1)) == (ENV_VDP_PVAL | 1))
                     materialize();   // VDP control write may abort the block on NMI
                 else
@@ -6933,6 +6971,20 @@ unprefixed:;
                         cyc += 11;
                         return 1;
                     }
+                }
+#endif
+#ifdef GGSWAN_COLECO
+                if (!env->no_fast && I->nn >= 0xE0) {
+                    // the controllers: 2 (A1 = 1) not there, FFh; 1 by its
+                    // mode (drc_rt.c: cv_in). IN A,(n) leaves the flags
+                    if (I->nn & 2) {
+                        B(0xB0); B(0xFF);                      // mov al, FFh
+                    } else {
+                        B(0x8B); B(0x36); W(SA(cv_ctrl));      // mov si, [cv_ctrl] (0 or 1)
+                        B(0x8A); B(0x84); W(SA(cv_in));        // mov al, [si + cv_in]
+                    }
+                    cyc += 11;
+                    return 1;
                 }
 #endif
                 if (FLAT && I->nn == 0xE4) {
@@ -10701,6 +10753,15 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                 K->step = 0; K->count = 0; K->nn = (uint16_t) c_known; K->d = 1;
                 K->fwrite = FALL & ~FC; K->fread = FC;
             }
+#ifdef GGSWAN_COLECO
+            // (the controllers, E0h-FFh: from drc_st.cv_in as IN A,(n);
+            // Q*bert reads them with IN A,(C), some 70 a frame)
+            if (K->pre == 0xED && (K->op & 0xC7) == 0x40 && K->op != 0x70
+                && c_known >= 0xE0 && !env->no_fast) {
+                K->step = 0; K->count = 0; K->nn = (uint16_t) c_known; K->d = 3;
+                K->fwrite = FALL & ~FC; K->fread = FC;
+            }
+#endif
 #if defined(GGSWAN_MSX) && defined(MSX_DRC_IO_FAST)
             if (!env->no_fast && !K->step && !K->dyn && !K->trace &&
                 K->term == T_END_AFTER && msx_known_out(c_known, K->pre, K->op)) {

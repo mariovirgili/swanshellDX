@@ -519,9 +519,14 @@ static void vdp_write_control(uint8_t v) {
 #endif
             update_irq();
             // interrupt settings changed: plan the timing again (the same
-            // value again changes nothing)
+            // value again changes nothing). Not on the ColecoVision: no
+            // line interrupt, no /INT, its NMI's edge just above; and its
+            // games turn R1's bit 5 off and on around their VRAM writes,
+            // each a way out of the translated code
+#ifndef GGSWAN_COLECO
             if ((r == 0 || r == 1 || r == 10) && old != gg.vdp.latch)
                 z80_break = 1;
+#endif
         }
         break;
     }

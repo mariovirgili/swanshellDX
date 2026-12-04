@@ -301,13 +301,20 @@ fill_vram:
  ld a,h
  or 40h
  out (VDP_CTRL),a
-fv_1:
- ld a,c
- out (VDP_DATA),a
+; (DE bytes, 0 counting 65536: E of them, then 256 at a time; B kept,
+; DE 0 at the end, as a byte at a time left them)
+ push bc
+ ld b,e
  dec de
- ld a,d
- or e
+ inc d
+ ld a,c
+fv_1:
+ out (VDP_DATA),a
+ djnz fv_1
+ dec d
  jr nz,fv_1
+ ld e,d
+ pop bc
  jr read_register
 ; set the VRAM address DE for writing
 vram_write_at:
@@ -771,6 +778,7 @@ wr_spr_nm_tbl:
  ld de,(VRAM_ADDR_TABLE)
  call vram_write_at
  ld hl,(SPRITE_ORDER)
+ ld de,(LOCAL_SPR_TABLE)
 ws_1:
  push bc
  push hl
@@ -778,7 +786,6 @@ ws_1:
  ld h,0
  add hl,hl
  add hl,hl
- ld de,(LOCAL_SPR_TABLE)
  add hl,de
  ld bc,4*256+VDP_DATA
  otir
@@ -1140,17 +1147,19 @@ controller_scan:
 ; DECODER: controller H (0, 1), segment L. Segment 0: L = the joystick,
 ; H = the left fire (40h), E = the spinner count (then 0). Segment 1:
 ; L = the key (0-9, 10 *, 11 #, 15 none), H = the right fire (40h).
+; (IN A,(n) for each controller, not IN A,(C): the recompiler does those
+; in its own code, IN A,(C) by a step of the interpreter; IN A,(n) leaves
+; the flags of OR A)
 decoder:
- ld a,h
- ld c,CTRL1
- or a
- jr z,dc_1
- ld c,CTRL2
-dc_1:
  ld a,l
  or a
  jr nz,dc_seg1
- in a,(c)
+ ld a,h
+ or a
+ in a,(CTRL1)
+ jr z,dc_1
+ in a,(CTRL2)
+dc_1:
  cpl
  ld d,a
  and 0Fh
@@ -1171,7 +1180,12 @@ dc_2:
  ret
 dc_seg1:
  out (STROBE_KEYPAD),a
- in a,(c)
+ ld a,h
+ or a
+ in a,(CTRL1)
+ jr z,dc_3
+ in a,(CTRL2)
+dc_3:
  cpl
  ld d,a
  out (STROBE_JOY),a
@@ -1518,6 +1532,8 @@ ts_no:
 free_signal:
  call timer_entry
  ret c
+ bit 5,(hl)          ; (free already: its bytes were given back then)
+ ret nz
  set 5,(hl)
  ld a,(hl)
  and 48h
@@ -1530,6 +1546,8 @@ free_signal:
  ld hl,(NEXT_TIMER_DATA)
  or a
  sbc hl,de
+ ld bc,-4
+ add hl,bc           ; (the bytes after its 4)
  ld b,h
  ld c,l
  ld h,d
@@ -1917,7 +1935,7 @@ put_obj:             ; IX = the object, B = the parameter (IX, IY changed)
 ; a sprite: its entry (Y, X, name, color) in WORK_BUFFER, then to the
 ; sprite names (to LOCAL_SPR_TABLE with MUX_SPRITES). Seen from 31 (8x8:
 ; 7) pixels off the top or the left to 255; further left the early clock
-; (X + 32 or 8). Not seen: the entry from the VRAM with X 0, color 80h.
+; (X + 32: the VDP's shift, whatever the size). Not seen: the entry from the VRAM with X 0, color 80h.
 put_spr:
  ld b,8
  cp 3
@@ -1957,6 +1975,8 @@ psp_1:
  add a,b
  jr nc,psp_hide
  jr z,psp_hide
+ ld a,e
+ add a,32            ; (the early clock: 32 pixels, 8x8 or not)
  ld (hl),a
  ld b,80h
  jr psp_3
@@ -2800,12 +2820,20 @@ fq_1:
  call msntolsn
  call fq_len
  ret z
+ ld a,(ix+4)
+ and 0F0h
+ push af             ; (the attenuation: a step below 0 borrowed from it)
  ld a,(ix+7)
  dec hl
  dec hl
  dec hl              ; (the frequency)
  call add816
- res 2,(ix+4)
+ pop af
+ xor (ix+4)
+ and 0F0h
+ xor (ix+4)          ; (its attenuation, the new frequency's bits)
+ and 0F3h            ; (10 bits)
+ ld (ix+4),a
  or 1                ; (NZ)
  ret
 ; ATN_SWEEP: IX = an area: one turn of its attenuation sweep
@@ -2988,7 +3016,7 @@ ps_t1:
  rlca
  rlca
  rlca
- and 0F0h
+ and 30h             ; (the frequency's bits 8 and 9: bits 6 and 7 0, a data byte)
  or b
  out (PSG),a
  ret

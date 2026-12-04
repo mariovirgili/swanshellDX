@@ -145,6 +145,14 @@ typedef struct {
                           // routine writes them there too (0: the borders'
                           // mask and diagnostics)
     uint8_t rec_line[DRC_MAX_SPLITS], rec_val[DRC_MAX_SPLITS];   // (rec_n)
+#ifdef GGSWAN_COLECO
+    // drc_rt.c: the controllers' mode (gg.cv_ctrl_mode: 0 keypad, OUT 80h-
+    // 9Fh; 1 joystick, OUT C0h-DFh; cv_ctrl_hi always 0, a word for SI)
+    // and what IN from controller 1 (E0h-FFh, A1 = 0) gives in each, made
+    // at the run's start: the translated code's OUT and IN there, no helper
+    uint8_t cv_ctrl, cv_ctrl_hi;
+    uint8_t cv_in[2];
+#endif
 #ifndef GGSWAN_SG1000
     // main.c: the 32 colors as the game last wrote them, as WS colors
     // (----RRRRGGGGBBBB), and whether any was written since the last frame

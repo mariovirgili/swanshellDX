@@ -2158,8 +2158,33 @@ static uint8_t msx_ramtest(void) {
 }
 #endif
 
+#ifdef GGSWAN_COLECO
+// the controllers' mode: drc_st.cv_ctrl while translated code runs (its
+// OUT 80h, C0h), gg.cv_ctrl_mode for C (z80_in, z80_out, the interpreter)
+static inline void cv_drc_sync_out(void) {
+    gg.cv_ctrl_mode = drc_st.cv_ctrl;
+}
+static inline void cv_drc_sync_in(void) {
+    drc_st.cv_ctrl = gg.cv_ctrl_mode ? 1 : 0;
+    drc_st.cv_ctrl_hi = 0;
+}
+// (at a run's start: the keys change between frames)
+static void cv_drc_inputs(void) {
+    uint8_t m = gg.cv_ctrl_mode;
+    gg.cv_ctrl_mode = 0;
+    drc_st.cv_in[0] = z80_in(0xFC);
+    gg.cv_ctrl_mode = 1;
+    drc_st.cv_in[1] = z80_in(0xFC);
+    gg.cv_ctrl_mode = m;
+    cv_drc_sync_in();
+}
+#endif
+
 static void interp_one(void) {
     prof_phase = PROF_INTERP;
+#ifdef GGSWAN_COLECO
+    cv_drc_sync_out();
+#endif
 #ifdef GGSWAN_MSX
     msx_drc_sync_out();
     uint16_t psg_before = msx_psg_revision;
@@ -2182,6 +2207,9 @@ static void interp_one(void) {
     if (!msx_ramtest())
 #endif
     z80_step();
+#ifdef GGSWAN_COLECO
+    cv_drc_sync_in();
+#endif
 #ifdef GGSWAN_MSX
     /* Input is sampled once per run; a Z80 instruction cannot modify it.
      * Scalar latches must still be copied after every interpreted step. */
@@ -2406,7 +2434,13 @@ static void drc_helper_body(void) {
         uint16_t psg_before = msx_psg_revision;
         msx_drc_sync_out();
 #endif
+#ifdef GGSWAN_COLECO
+        cv_drc_sync_out();
+#endif
         drc_helper_op();
+#ifdef GGSWAN_COLECO
+        cv_drc_sync_in();
+#endif
 #ifdef GGSWAN_MSX
         msx_drc_sync_helper_in(psg_before);
 #endif
@@ -2448,7 +2482,13 @@ static void drc_helper_body(void) {
     msx_drc_sync_out();
     msx_map_pages = 0;
 #endif
+#ifdef GGSWAN_COLECO
+    cv_drc_sync_out();
+#endif
     drc_helper_op();
+#ifdef GGSWAN_COLECO
+    cv_drc_sync_in();
+#endif
 #ifdef GGSWAN_MSX
     /*
      * A bank switch by a write (cart_write: the pages it changed) of
@@ -3532,6 +3572,9 @@ int32_t drc_z80_run(int32_t cycles) {
 #ifdef GGSWAN_MSX
     msx_drc_sync_in();
 #endif
+#ifdef GGSWAN_COLECO
+    cv_drc_inputs();
+#endif
     const uint16_t __far *const tw = MK_FP(DRC_TABLE_SEG, 0);
     const uint8_t __far *const tb = (const uint8_t __far*) tw;
     for (;;) {
@@ -3853,6 +3896,9 @@ int32_t drc_z80_run(int32_t cycles) {
     }
 #ifdef GGSWAN_MSX
     msx_drc_sync_out();
+#endif
+#ifdef GGSWAN_COLECO
+    cv_drc_sync_out();
 #endif
     run_pc = z80.pc;
     prof_phase = PROF_OTHER;

@@ -736,6 +736,7 @@ void z80_nmi(void) {
     z80.halted = 0;
     z80.iff2 = z80.iff1;
     z80.iff1 = 0;
+    inc_r();                    // (as an interrupt taken: take_irq)
     push16(z80.pc);
     z80.pc = 0x66;
     z80.cycles -= 11;
