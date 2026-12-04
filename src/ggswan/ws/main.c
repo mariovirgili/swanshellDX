@@ -27,6 +27,8 @@
 #include "gg.h"
 #include "z80.h"
 #include "version.h"
+#define REFRESH_DEFINE
+#include "refresh.h"
 #include "drc_rt.h"
 
 /* === IRAM layout (color mode) ===
@@ -1369,7 +1371,7 @@ static void hscroll_write(uint8_t value) {
 
 // diagnostics (X4 screen, right column): the end-of-screen interrupt's
 // worst lateness and VRAM-write time in lines, and how many per second
-#define WS_LINES 159
+#define WS_LINES refresh_lines   // (159 at 75 Hz: refresh.h)
 static volatile uint8_t diag_late, diag_commit, diag_ends, diag_splits, diag_split_line;
 volatile uint16_t diag_calls;   // (drc_asm.s too)
 static uint16_t diag_regs, diag_ram;   // (at the last frame with a split)
@@ -3529,7 +3531,7 @@ static void read_keys(uint16_t k) {
         if (!st_held) {
             st_held = 1;
             st_t0 = vblanks;
-        } else if (st_held == 1 && (uint8_t) (vblanks - st_t0 + (vblanks < st_t0 ? 75 : 0)) >= 38) {
+        } else if (st_held == 1 && (uint8_t) (vblanks - st_t0 + (vblanks < st_t0 ? refresh_hz[refresh_mode] : 0)) >= refresh_hz[refresh_mode] / 2) {
             st_req = (k & WS_KEY_A) ? 1 : 2;
             st_held = 2;
             st_wait = 1;
@@ -4158,9 +4160,14 @@ void drc_check_failed(uint16_t pc, const z80_t *before, const z80_t *drc,
 
 static volatile uint8_t vblanks;
 // frame limiter: the Game Gear shows 59.92 frames a second, the WS 75.47:
-// every WS frame earns 5992, a Game Gear frame costs 7547
+// every WS frame earns 5992, a Game Gear frame costs 7547. At 60 Hz
+// (refresh.h: 59.70, the default) a frame earns what one costs, one each,
+// the game 0.4% slower: each frame shown once, none twice; at 50 Hz
+// (50.21) 5992 for 159 lines, 9007 for 239
 #define FRAME_EARN 5992
 #define FRAME_COST 7547
+static const uint16_t frame_earn_hz[REFRESH_MODES] = { FRAME_COST, FRAME_EARN, 9007 };
+static volatile uint16_t frame_earn = FRAME_EARN;   // (refresh_set)
 static volatile uint16_t frame_credit;
 
 /*
@@ -4231,6 +4238,7 @@ static void exit_check(uint16_t k) {
     outportb(WS_SDMA_CTRL_PORT, 0);
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
     outportb(WS_DISPLAY_CTRL_PORT, 0);
+    refresh_restore();   // (the menu's screen at the WonderSwan's own 75 Hz)
     // the cartridge as the menu's own soft reset finds it: the RAM window
     // back on SRAM, no SPI device selected, cartridge features as at power
     // on (the plugin set them for the Game Gear)
@@ -4748,7 +4756,7 @@ enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_NONE, MI_PAGE_VIDEO, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_STRETCH, MI_PROFILER, MI_SPRITES, MI_SAVE, MI_LOAD,
        MI_VOLUME, MI_SOUND, MI_SCOPE, MI_DEFAULTS, MI_BIOS_HLE,
-       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER };
+       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER, MI_REFRESH };
 // the settings saved per game (the ROM's .cfg) rather than for the
 // plugin (OPTIONS; below, cfg_*)
 static uint8_t cfg_game;
@@ -4815,6 +4823,7 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         break;
     case MP_VIDEO:
         it[n++] = MI_FRAMESKIP;
+        it[n++] = MI_REFRESH;
 #if defined(GGSWAN_SMS) || defined(GGSWAN_SG1000)
         it[n++] = MI_STRETCH;
 #endif
@@ -4875,11 +4884,24 @@ static void prof_level_set(uint8_t l) {
         stats_toggle();
 }
 
+// the VIDEO page's REFRESH: the screen's lines (refresh.h) and what a WS
+// frame earns of a game's frame
+// (from the menu, and from cfg_load before the interrupts are on: none
+// turned on or off here; each word written in one instruction)
+static void refresh_set(uint8_t mode) {
+    refresh_apply(mode);
+    frame_earn = frame_earn_hz[refresh_mode];
+}
+
 static void menu_change(uint8_t item, uint8_t back) {
     switch (item) {
     case MI_FRAMESKIP:
         fs_mode = back ? (fs_mode ? fs_mode - 1 : 5) : (fs_mode < 5 ? fs_mode + 1 : 0);
         fs_run = 0;
+        break;
+    case MI_REFRESH:
+        refresh_set(back ? (refresh_mode ? refresh_mode - 1 : REFRESH_MODES - 1)
+                         : (refresh_mode + 1 < REFRESH_MODES ? refresh_mode + 1 : 0));
         break;
     case MI_VOLUME:
         // (X2 (X right) and A louder, X4 (X left) softer: no wrapping)
@@ -4951,6 +4973,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_PAGE_STATES: return "STATES";
     case MI_PAGE_ABOUT: return "ABOUT";
     case MI_FRAMESKIP: return "FRAMESKIP";
+    case MI_REFRESH: return "REFRESH";
     case MI_STRETCH: return "STRETCH";
     case MI_PROFILER: return "PROFILER";
     case MI_SPRITES: return "SPRITE LIMIT";
@@ -5022,6 +5045,8 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
             for (uint8_t k = fs_mode; k; k--)
                 while (*v++) {}
             menu_text(row, 22, v);
+        } else if (it[i] == MI_REFRESH) {
+            menu_text(row, 22, refresh_name());
         } else if (it[i] == MI_VOLUME) {
             char t[4] = { (char) ('0' + snd_vol), '/', '8', 0 };
             menu_text(row, 22, t);
@@ -5138,6 +5163,7 @@ static void cfg_get(struct cfg *c) {
     c->stretch = menu_on(MI_STRETCH);
     c->profiler = prof_level();
     c->sprites = menu_on(MI_SPRITES);
+    c->pad[4] = refresh_mode;
 #ifdef GGSWAN_MSX
     c->pad[0] = msx.mapper_override;
     c->pad[1] = msx_scc_en;
@@ -5155,6 +5181,7 @@ static void cfg_set(const struct cfg *c) {
     if (menu_on(MI_STRETCH) != c->stretch) menu_change(MI_STRETCH, 0);
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
     if (menu_on(MI_SPRITES) != c->sprites) menu_change(MI_SPRITES, 0);
+    refresh_set(c->pad[4]);   // (always: the screen still at 75 Hz at the start)
 #ifdef GGSWAN_MSX
     msx_scc_en = c->pad[1] ? 1 : 0;
     msx_states_en = c->pad[2] ? 0 : 1;
@@ -5176,6 +5203,7 @@ static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1
         && c->stretch <= 1 && c->profiler <= 2 && c->sprites <= 1
+        && c->pad[4] < REFRESH_MODES
 #ifdef GGSWAN_MSX
         && c->pad[0] <= 5 && c->pad[1] <= 1 && c->pad[2] <= 1 && c->pad[3] <= 2
 #endif
@@ -5254,6 +5282,7 @@ static uint8_t cfg_write_file(const char *path, const struct cfg *c) {
 static void cfg_load(void) {
     struct cfg c;
     cfg_get(&cfg_dflt);
+    cfg_dflt.pad[4] = REFRESH_60;   // (the default refresh, Gio: 60 Hz)
     cfg_saved = cfg_dflt;
     cfg_io_begin();
     uint8_t found = 0;
@@ -5271,6 +5300,8 @@ static void cfg_load(void) {
     if (found) {
         cfg_set(&c);
         cfg_get(&cfg_saved);
+    } else {
+        refresh_set(cfg_dflt.pad[4]);
     }
 }
 
@@ -5416,7 +5447,7 @@ void vblank_irq_entry(void);
 void vblank_irq(void) {
     vblanks++;
     if (frame_credit < 3 * FRAME_COST)   // (no catching up after slow parts)
-        frame_credit += FRAME_EARN;
+        frame_credit += frame_earn;
     // profiler: one sample of what the plugin is doing, 75 times a second
     prof_count[prof_phase]++;
     prof_total++;
@@ -5468,7 +5499,7 @@ static bool show_stats;
 static void show_profile(void) {
     static const char __far labels[] = "ALCDDIPOSTINTRVI";   // (enum order)
     uint16_t total = prof_total - prof_count[PROF_IDLE];   // (time spent busy)
-    if (prof_total < 75)
+    if (prof_total < refresh_hz[refresh_mode])
         return;
     if (total == 0)
         total = 1;
@@ -5920,9 +5951,10 @@ int main(void) {
         niledbg_poll();
 #endif
         frames++;
-        // frames per second, in the left border (the WS shows 75.47 Hz)
-        if (vblanks >= 75) {
-            vblanks -= 75;
+        // frames per second, in the left border (the WS shows 75.47 Hz,
+        // or the VIDEO page's REFRESH)
+        if (vblanks >= refresh_hz[refresh_mode]) {
+            vblanks -= refresh_hz[refresh_mode];
             last_fps = frames;
 #ifdef ST_STATES
             if (st_note && !--st_note && !stats_hide) put_text(3, 0, "    ");

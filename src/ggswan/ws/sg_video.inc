@@ -56,7 +56,7 @@ static inline void irq_restore(uint16_t f) {
 
 // (diagnostics, as the Game Gear's: show_fps. Here K is the tiles drawn in
 // the last second, M the background slots in use)
-#define WS_LINES 159
+#define WS_LINES refresh_lines   // (159 at 75 Hz: refresh.h)
 #define SG_DIAG __attribute__((unused))
 static volatile uint8_t diag_late SG_DIAG, diag_ends SG_DIAG, diag_split_line SG_DIAG;
 static uint16_t diag_commit, diag_splits;

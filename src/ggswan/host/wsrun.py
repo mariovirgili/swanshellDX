@@ -257,7 +257,7 @@ PCSYM = syms['z80'] + 22   # z80.pc
 WS_KEYS = dict((int(x.split(':')[0]), int(x.split(':')[1], 16)) for x in os.environ.get('WSRUN_WSKEYS', '').split(',') if x)
 ws_keys = [WS_KEYS.get(0, 0)]   # (frame 0: held while the plugin starts)
 def h_in(uc, port, size, ud):
-    if port == 0x02: return int(st['cyc'] // 256) % 159
+    if port == 0x02: return int(st['cyc'] // 256) % (ports[0x16] + 1 if ports[0x16] else 159)   # (LCD_VTOTAL: refresh.h)
     if port == 0xB5:
         # the keypad, a group at a time (ws_keypad_scan): WSRUN_WSKEYS
         k, g = ws_keys[0], ports[0xB5]

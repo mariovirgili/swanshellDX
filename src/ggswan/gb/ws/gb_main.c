@@ -26,6 +26,7 @@
 #include "gb_ws.h"
 #include "gb_drc.h"
 #include "../../ws/version.h"
+#include "../../ws/refresh.h"
 
 #define ROM_MAX_BANKS 64        // of 16 KiB: 1 MiB (PSRAM banks 0-15)
 #define PATH_SIZE 260
@@ -212,6 +213,7 @@ static void leave(void) {
     outportb(WS_SDMA_CTRL_PORT, 0);
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
     outportb(WS_DISPLAY_CTRL_PORT, 0);
+    refresh_restore();      // (the menu's screen at the WonderSwan's own 75 Hz)
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, 0);
     outportw(WS_CART_EXTBANK_ROM0_PORT, 0xFFFF);
@@ -781,7 +783,8 @@ void gb_frame_keys(void) {
 #define MENU_KEEP ((uint16_t*) 0x9000)  // (18 rows of 32: free internal RAM)
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_PAGE_VIDEO = 1, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
-       MI_FRAMESKIP, MI_PROFILER, MI_VOLUME, MI_SOUND, MI_SAVE, MI_LOAD, MI_SCOPE, MI_DEFAULTS };
+       MI_FRAMESKIP, MI_PROFILER, MI_VOLUME, MI_SOUND, MI_SAVE, MI_LOAD, MI_SCOPE, MI_DEFAULTS,
+       MI_REFRESH };
 static uint8_t cfg_game;
 
 static void menu_put(uint8_t row, uint8_t col, const char __far *t) {
@@ -803,7 +806,7 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         it[n++] = MI_PAGE_VIDEO; it[n++] = MI_PAGE_AUDIO; it[n++] = MI_PAGE_STATES;
         it[n++] = MI_PAGE_OPTIONS; it[n++] = MI_PAGE_ABOUT;
         break;
-    case MP_VIDEO: it[n++] = MI_FRAMESKIP; it[n++] = MI_PROFILER; break;
+    case MP_VIDEO: it[n++] = MI_FRAMESKIP; it[n++] = MI_REFRESH; it[n++] = MI_PROFILER; break;
     case MP_AUDIO: it[n++] = MI_VOLUME; it[n++] = MI_SOUND; break;
     case MP_STATES: it[n++] = MI_SAVE; it[n++] = MI_LOAD; break;
     case MP_OPTIONS: it[n++] = MI_SCOPE; it[n++] = MI_DEFAULTS; break;
@@ -818,6 +821,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_PAGE_OPTIONS: return "OPTIONS";
     case MI_PAGE_ABOUT: return "ABOUT";
     case MI_FRAMESKIP: return "FRAMESKIP";
+    case MI_REFRESH: return "REFRESH";
     case MI_PROFILER: return "PROFILER";
     case MI_VOLUME: return "VOLUME";
     case MI_SOUND: return "SOUND";
@@ -838,6 +842,13 @@ static void prof_level_set(uint8_t l) {
     if (l) gbv_stats_toggle();
 }
 
+/* the VIDEO page's REFRESH (refresh.h): the screen's lines, the frames'
+   time from now (gb_video.c counts it in lines) */
+static void refresh_set(uint8_t mode) {
+    refresh_apply(mode);
+    gbv_resync();
+}
+
 /* the settings, as the other plugins' (src/ggswan/ws/main.c: struct cfg) */
 #define CFG_VERSION 1
 struct cfg {
@@ -855,22 +866,26 @@ static void cfg_get(struct cfg *c) {
     c->volume = gb_snd_vol;
     c->mute = gb_snd_mute;
     c->profiler = prof_level();
+    c->pad[4] = refresh_mode;
 }
 static void cfg_set(const struct cfg *c) {
     gbv_fs_mode = c->frameskip;
     gb_snd_vol = c->volume;
     gb_snd_mute = c->mute;
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
+    refresh_set(c->pad[4]);
 }
 static void cfg_defaults(void) {
     struct cfg c;
     memset(&c, 0, sizeof(c));
     c.volume = 8;
+    c.pad[4] = REFRESH_60;
     cfg_set(&c);
 }
 static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
-        && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1 && c->profiler <= 2;
+        && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1 && c->profiler <= 2
+        && c->pad[4] < REFRESH_MODES;
 }
 // rom_path is the state's (.st0, state_path): its extension made "cfg"
 // and back again
@@ -925,8 +940,10 @@ static void cfg_load(void) {
     cfg_game_saved = cfg_game;
     if (found) {
         cfg_set(&c);
-        cfg_get(&cfg_saved);
+    } else {
+        refresh_set(REFRESH_60);    // (the default refresh, Gio: 60 Hz)
     }
+    cfg_get(&cfg_saved);
 }
 static void cfg_store(void) {
     struct cfg c;
@@ -998,6 +1015,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
             break;
         }
         case MI_SOUND: menu_put(row, 22, gb_snd_mute ? "OFF" : "ON"); break;
+        case MI_REFRESH: menu_put(row, 22, refresh_name()); break;
         // (on the same row: on the next one it touched the item below)
         case MI_SCOPE: menu_put(row, 17, cfg_game ? "THIS GAME" : "ALL GAMES"); break;
         }
@@ -1021,6 +1039,10 @@ static void menu_change(uint8_t item, uint8_t back) {
         else if (gb_snd_vol < 8) gb_snd_vol++;
         break;
     case MI_SOUND: gb_snd_mute ^= 1; break;
+    case MI_REFRESH:
+        refresh_set(back ? (refresh_mode ? refresh_mode - 1 : REFRESH_MODES - 1)
+                         : (refresh_mode + 1 < REFRESH_MODES ? refresh_mode + 1 : 0));
+        break;
     case MI_SCOPE: cfg_game ^= 1; break;
     case MI_DEFAULTS: cfg_defaults(); break;
     }

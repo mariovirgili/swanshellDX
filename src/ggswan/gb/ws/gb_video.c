@@ -41,6 +41,8 @@
 #include "gb_ws.h"
 #include "gb_drc.h"
 #include "../../ws/version.h"
+#define REFRESH_DEFINE
+#include "../../ws/refresh.h"
 
 #define SCR1        ((uint16_t*) 0x4000)
 // The Game Boy's two maps (9800h, 9C00h) each as two WS maps: with the
@@ -104,7 +106,7 @@ __attribute__((noinline)) uint16_t gbv_now_lines(void) {
         b = line_base;
         l = inportb(WS_DISPLAY_LINE_PORT);
     } while (b != line_base);
-    return b + (l >= 144 ? l - 144 : l + 15);
+    return b + (l >= 144 ? l - 144 : l + (refresh_lines - 144));
 }
 
 /* ---- the patterns a frame late ----
@@ -265,7 +267,7 @@ static uint8_t fs_run, fs_max;
 void gb_vblank_irq(void) {
     gbv_vblanks++;
     phase_n[gb_phase]++;
-    line_base += 159;
+    line_base += refresh_lines;
     if (gbv_menu) {
         ws_int_ack(WS_INT_ACK_VBLANK | WS_INT_ACK_LINE_MATCH);
         return;
@@ -564,7 +566,7 @@ static void stats_show(void) {
     for (uint8_t i = 0; i < GB_PHASES; i++) { n[i] = phase_n[i]; phase_n[i] = 0; }
     ia16_enable_irq();
     stat_put(0, "FPS");
-    stat_num(1, (uint32_t) stats_frames * 7547 / ((uint32_t) total * 100), 0);
+    stat_num(1, (uint32_t) stats_frames * 12000u / ((uint32_t) total * refresh_lines), 0);   // (12,000 lines a second)
     stats_frames = 0;
     if (gbv_fps_only) {
         if (gbv_fs_mode) {          // (the frameskip under the FPS)
@@ -619,9 +621,15 @@ static uint8_t fs_skip(void) {
 // wait for the next Game Boy frame's time (gbrun.py leaves this function's
 // cycles out of what a frame costs)
 __attribute__((noinline)) void gbv_wait(void) {
-    uint16_t f = next_frac;
-    next_frac += 59775u;
-    next_at += 200 + (next_frac < f);
+    if (refresh_mode == REFRESH_60) {
+        // (59.70 Hz, refresh.h: a Game Boy frame each WS frame, 201
+        // lines, 0.05% slower than the Game Boy: each shown once)
+        next_at += refresh_lines;
+    } else {
+        uint16_t f = next_frac;
+        next_frac += 59775u;
+        next_at += 200 + (next_frac < f);
+    }
     int16_t late = gbv_now_lines() - next_at;
     if (late > 400) next_at += late;        // (slow: the time lost is not made up)
     else while ((int16_t) (gbv_now_lines() - next_at) < 0) { }
@@ -701,7 +709,7 @@ shown:
     if (note_left && !--note_left && !stats_on) stat_put(0, "");
     if (stats_on) {
         stats_frames++;
-        if (gbv_vblanks >= 75) stats_show();
+        if (gbv_vblanks >= refresh_hz[refresh_mode]) stats_show();
     }
     // the frame's time (none to wait for when the plugin is slow)
     gb_phase = GB_PHASE_IDLE;

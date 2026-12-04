@@ -82,7 +82,7 @@ closes it too). The game stops while the menu is open.
 
 | Page | Lines |
 |---|---|
-| VIDEO | FRAMESKIP (OFF, AUTO, 1, 2, 3, 5); STRETCH (smsswan, sgswan, sfswan: the whole picture squeezed into the 144 lines); PROFILER (OFF, FPS, ON: the numbers); SPRITE LIMIT (sgswan, sfswan: four sprites to a line, as the chip); GAME FPS, the game's frames in the last second before the menu opened (patch 254) |
+| VIDEO | FRAMESKIP (OFF, AUTO, 1, 2, 3, 5); REFRESH (60 HZ, the default, 75 HZ, 50 HZ: the screen's lines a frame, 201, 159 as the WonderSwan, 239; patch 346); STRETCH (smsswan, sgswan, sfswan: the whole picture squeezed into the 144 lines); PROFILER (OFF, FPS, ON: the numbers); SPRITE LIMIT (sgswan, sfswan: four sprites to a line, as the chip); GAME FPS, the game's frames in the last second before the menu opened (patch 254) |
 | AUDIO | VOLUME (0-8), SOUND (on, off) |
 | STATES | SAVE, LOAD (not in sfswan) |
 | OPTIONS | SETTINGS FOR: ALL GAMES or THIS GAME; RESET TO DEFAULTS |
@@ -212,7 +212,7 @@ the keys do.
 | START + B, held half a second | **The state brought back** (`LOAD`; `NONE` when none has been kept). A pause of a moment follows, and others as the game goes on: what was translated is translated again |
 | START + Y1 (Y up), held for a second | Back to the menu |
 | START + Y4 (Y left) | The numbers in the left border, on and off |
-| START + Y3 (Y down) | The on-screen menu (patch 229): VIDEO (FRAMESKIP, PROFILER), AUDIO, STATES, OPTIONS (settings for all games, `/NILESWAN/PLUG_GB.CFG`, or for this game), ABOUT |
+| START + Y3 (Y down) | The on-screen menu (patch 229): VIDEO (FRAMESKIP, REFRESH, PROFILER), AUDIO, STATES, OPTIONS (settings for all games, `/NILESWAN/PLUG_GB.CFG`, or for this game), ABOUT |
 
 The state is kept in the cartridge's PSRAM and, since patch 182, in a
 file next to the ROM with `.st0` for its extension, written when the

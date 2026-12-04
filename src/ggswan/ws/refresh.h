@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The screen's refresh (the plugins' VIDEO page, REFRESH): the WonderSwan's
+// own 75.47 Hz (159 lines a frame), 59.70 Hz (the default) or 50.21 Hz. Lines go at
+// 12,000 a second (3.072 MHz, 256 cycles a line) whatever the setting;
+// LCD_VTOTAL (port 16h) is the frame's last line, even values only (the
+// ports' notes in wonderful), LCD_STN_VSYNC (17h) three less on the WS
+// and WSC's STN screens. A frame of 201 lines is the nearest to the Game
+// Gear's 59.92 Hz and the Game Boy's 59.73 Hz; 239 lines to 50 Hz.
+// The plugins' timing (frame credits, the frames-per-second count,
+// the Game Boy's frame start in lines) follows refresh_lines.
+#ifndef GGSWAN_REFRESH_H
+#define GGSWAN_REFRESH_H
+
+#include <stdint.h>
+
+#ifndef WS_LCD_VTOTAL_PORT          // (the PC's builds: host/)
+#define WS_LCD_VTOTAL_PORT 0x16
+#define WS_LCD_STN_VSYNC_PORT 0x17
+#endif
+
+// (60 Hz 0: the default, and what a settings file from before patch 346
+// holds there)
+#define REFRESH_60 0
+#define REFRESH_75 1
+#define REFRESH_50 2
+#define REFRESH_MODES 3
+
+static const uint8_t refresh_vtotal[REFRESH_MODES] = { 200, 158, 238 };
+// (whole frames a second: the counters that show a figure a second)
+static const uint8_t refresh_hz[REFRESH_MODES] = { 60, 75, 50 };
+
+// (defined in the file that includes this with REFRESH_DEFINE: main.c,
+// gb_video.c)
+#ifdef REFRESH_DEFINE
+uint8_t refresh_mode = REFRESH_75;   // (as the console starts, until refresh_apply)
+uint8_t refresh_lines = 159;
+#else
+extern uint8_t refresh_mode, refresh_lines;
+#endif
+
+static inline void refresh_apply(uint8_t mode) {
+    if (mode >= REFRESH_MODES)
+        mode = REFRESH_60;
+    refresh_mode = mode;
+    uint8_t v = refresh_vtotal[mode];
+    refresh_lines = v + 1;
+    outportb(WS_LCD_STN_VSYNC_PORT, v - 3);
+    outportb(WS_LCD_VTOTAL_PORT, v);
+}
+
+// back to the WonderSwan's own (before leaving for the menu)
+static inline void refresh_restore(void) {
+    refresh_apply(REFRESH_75);
+}
+
+static inline const char __far *refresh_name(void) {
+    return refresh_mode == REFRESH_60 ? "60 HZ" : refresh_mode == REFRESH_50 ? "50 HZ" : "75 HZ";
+}
+
+#endif

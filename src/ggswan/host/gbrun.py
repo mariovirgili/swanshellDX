@@ -679,7 +679,7 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
             # (Unicorn stops after a HLT: wait for an interrupt)
             st['halted'] = True
     y = st['line']
-    st['line'] = (y + 1) % 159
+    st['line'] = (y + 1) % (ports[0x16] + 1 if ports[0x16] else 159)   # (LCD_VTOTAL: refresh.h)
     y = st['line']
     if y == 0 and 'list_shown' in syms and os.environ.get('GBRUN_TRUTH'):
         ls = bytes(iram.raw[syms['list_shown'] & 0xFFFF:(syms['list_shown'] & 0xFFFF) + 2])
