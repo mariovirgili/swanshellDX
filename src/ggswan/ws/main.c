@@ -3089,8 +3089,8 @@ GGSWAN_HOST_VISIBLE void sound_init(void) {
  * SPACE fire). X1-X4 (X up, right, down, left) the directions, A the
  * fire, B the SPACE key (ENTER with QAOP, whose fire is SPACE).
  *
- * START shows and hides the keyboard, at the top of the screen (screen
- * 2, over the picture): the Spectrum's 40 keys in four rows of ten (> is
+ * START (or START + Y2 (Y right)) shows and hides the keyboard, at the
+ * top of the screen (screen 2, over the picture): the Spectrum's 40 keys in four rows of ten (> is
  * ENTER), and a row of five: CS CAPS SHIFT and SS SYMBOL SHIFT (for the
  * next key; again: off), SP the space, EN ENTER, BK BREAK (CAPS SHIFT +
  * SPACE). X1-X4 move over them, A is the finger (down while A is down), B
@@ -3732,6 +3732,16 @@ static uint8_t stats_hide __attribute__((unused));
 // the profiler's FPS value only (the menu's PROFILER: FPS, patch 227):
 // the FPS and the frameskip under it, nothing else
 static uint8_t fps_only __attribute__((unused));
+static __attribute__((unused)) void stats_toggle(void);
+// START + Y4: the numbers on and off, or, with PROFILER SAVE, them written
+// to a file (pf_write, the main loop)
+static uint8_t pf_save_en, pf_req;
+static __attribute__((unused)) void stats_key(void) {
+    if (pf_save_en)
+        pf_req = 1;
+    else
+        stats_toggle();
+}
 static __attribute__((unused)) void stats_toggle(void) {
 #ifndef GGSWAN_HOST
 #if defined(GGSWAN_SG1000)
@@ -3899,7 +3909,7 @@ static void read_keys(uint16_t k) {
                 start_sq = 0;
             }
             if (k & WS_KEY_Y4) {
-                if (!start_st) stats_toggle();
+                if (!start_st) stats_key();
                 start_st = 1;
                 start_y = 1;
             } else {
@@ -3907,8 +3917,12 @@ static void read_keys(uint16_t k) {
             }
             if (k & WS_KEY_Y2) {
                 if (!start_y3) {
+#ifdef GGSWAN_ZX
+                    kb_show(!kb_open);   // (zxswan: the keyboard, as msxswan's and cvswan's keypad)
+#else
                     sg_limit ^= 1;
                     sg_spr_dirty = 2;
+#endif
                 }
                 start_y3 = 1;
                 start_y = 1;
@@ -3948,7 +3962,7 @@ static void read_keys(uint16_t k) {
             }
             // START + Y4 (Y left): the numbers, or the priority
             if (k & WS_KEY_Y4) {
-                if (!start_st) stats_toggle();
+                if (!start_st) stats_key();
                 start_st = 1;
                 start_y1 = 1;
             } else {
@@ -4004,7 +4018,7 @@ static void read_keys(uint16_t k) {
             }
             // START + Y4 (Y left): the numbers over the sides of the picture
             if (k & WS_KEY_Y4) {
-                if (!start_st) stats_toggle();
+                if (!start_st) stats_key();
                 start_st = 1;
                 start_y1 = 1;
             } else {
@@ -4032,7 +4046,7 @@ static void read_keys(uint16_t k) {
             st_used = 1;   // (no Start for the game when START is let go)
 #endif
         } else if ((k & (WS_KEY_START | WS_KEY_Y4)) == (WS_KEY_START | WS_KEY_Y4)) {
-            if (!start_st) stats_toggle();
+            if (!start_st) stats_key();
             start_st = 1;
         } else {
             start_st = 0;
@@ -5039,7 +5053,7 @@ enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_NONE, MI_PAGE_VIDEO, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_STRETCH, MI_PROFILER, MI_SPRITES, MI_SAVE, MI_LOAD,
        MI_VOLUME, MI_SOUND, MI_SCOPE, MI_DEFAULTS, MI_BIOS_HLE,
-       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER, MI_REFRESH, MI_ZX_JOY };
+       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER, MI_REFRESH, MI_ZX_JOY, MI_PROF_SAVE };
 // the settings saved per game (the ROM's .cfg) rather than for the
 // plugin (OPTIONS; below, cfg_*)
 static uint8_t cfg_game;
@@ -5113,6 +5127,7 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         it[n++] = MI_STRETCH;
 #endif
         it[n++] = MI_PROFILER;
+        it[n++] = MI_PROF_SAVE;
 #if defined(GGSWAN_SG1000) && !defined(GGSWAN_ZX)
         it[n++] = MI_SPRITES;
 #endif
@@ -5201,6 +5216,9 @@ static void menu_change(uint8_t item, uint8_t back) {
     case MI_SCOPE:
         cfg_game ^= 1;
         break;
+    case MI_PROF_SAVE:
+        pf_save_en ^= 1;
+        break;
     case MI_DEFAULTS:
         cfg_defaults();
         break;
@@ -5271,6 +5289,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_MSX_STATES: return "SAVE STATES";
     case MI_MSX_MAPPER: return "MAPPER";
     case MI_ZX_JOY: return "JOYSTICK";
+    case MI_PROF_SAVE: return "PROFILER SAVE";
     case MI_SAVE: return "SAVE";
     case MI_LOAD: return "LOAD";
     }
@@ -5350,6 +5369,8 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
             menu_text(row, 22, l == 0 ? "OFF" : l == 2 ? "FPS" : "ON");
         } else if (it[i] == MI_SOUND) {
             menu_text(row, 22, snd_mute ? "OFF" : "ON");
+        } else if (it[i] == MI_PROF_SAVE) {
+            menu_text(row, 22, pf_save_en ? "ON" : "OFF");
 #ifdef GGSWAN_MSX
         } else if (it[i] == MI_MSX_MAPPER) {
             static const char __far map_names[] = "AUTO\0PLAIN\0KONAMI\0SCC\0ASCII8\0ASCII16";
@@ -5375,8 +5396,8 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
     // carries the game's tiles in front of the sprites: with it on,
     // those are not drawn)
     if (page == MP_VIDEO) {
-        menu_text(11, 2, "PROFILER ON/FPS: SPRITES");
-        menu_text(12, 2, "IN FRONT OF ALL THE TILES");
+        menu_text(13, 2, "PROFILER ON/FPS: SPRITES");
+        menu_text(14, 2, "IN FRONT OF ALL THE TILES");
     }
 #endif
     if (page == MP_VIDEO) {
@@ -5386,10 +5407,12 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
         if (v >= 10) *p++ = '0' + (v / 10) % 10;
         *p++ = '0' + v % 10;
         *p = 0;
-        menu_text(14, 3, "GAME FPS");
-        menu_text(14, 22, t);
+        // (row 15: the VIDEO page's six lines take rows 4-14 since
+        // PROFILER SAVE, patch 350)
+        menu_text(15, 3, "GAME FPS");
+        menu_text(15, 22, t);
     }
-    menu_text(16, 2, page == MP_MAIN ? "A: OPEN  B: CLOSE" : "A: CHANGE  B: BACK");
+    menu_text(17, 2, page == MP_MAIN ? "A: OPEN  B: CLOSE" : "A: CHANGE  B: BACK");
 }
 
 static void menu_wait_frame(void) {
@@ -5466,6 +5489,7 @@ static void cfg_get(struct cfg *c) {
     c->profiler = prof_level();
     c->sprites = menu_on(MI_SPRITES);
     c->pad[4] = refresh_mode;
+    c->pad[5] = pf_save_en;
 #ifdef GGSWAN_MSX
     c->pad[0] = msx.mapper_override;
     c->pad[1] = msx_scc_en;
@@ -5486,6 +5510,7 @@ static void cfg_set(const struct cfg *c) {
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
     if (menu_on(MI_SPRITES) != c->sprites) menu_change(MI_SPRITES, 0);
     refresh_set(c->pad[4]);   // (always: the screen still at 75 Hz at the start)
+    pf_save_en = c->pad[5] ? 1 : 0;
 #ifdef GGSWAN_MSX
     msx_scc_en = c->pad[1] ? 1 : 0;
     msx_states_en = c->pad[2] ? 0 : 1;
@@ -5509,7 +5534,7 @@ static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1
         && c->stretch <= 1 && c->profiler <= 2 && c->sprites <= 1
-        && c->pad[4] < REFRESH_MODES
+        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1
 #ifdef GGSWAN_MSX
         && c->pad[0] <= 5 && c->pad[1] <= 1 && c->pad[2] <= 1 && c->pad[3] <= 2
 #endif
@@ -5913,6 +5938,140 @@ static void show_fps(uint8_t fps) {
     for (uint8_t i = 0; i < 5; i++) l_help[i] = drc_stat_helper[i];
 }
 
+/*
+ * PROFILER SAVE (the VIDEO page, patch 350): with it ON, START + Y4 (Y
+ * left) writes the last second's numbers - what the profiler shows, and
+ * the helpers' and video's lines it leaves out - to a text file next to
+ * the game, its name with .pf0, .pf1... (the first not there; .pf9 again
+ * when all ten are), instead of showing or hiding the numbers. The menu
+ * hides .pf0-.pf9 with the saves. pf_capture keeps them every second,
+ * whatever is shown.
+ */
+// the numbers: pf_v[] in the order of pf_names (the file has them one
+// a line, "name value"); the helpers by DRC_H_* (calls, then WS lines of
+// 256 cycles), the video's parts (WS lines), the profiler's samples by
+// phase (AL other, CD translated code, DI dispatcher, PO helpers, ST
+// steps, IN interpreter, TR translating, VI video, ID idle: one a WS
+// frame)
+enum { PF_SECOND, PF_FPS, PF_SKIP, PF_REFRESH, PF_FRAMESKIP, PF_SAMPLES,
+       PF_PROF, PF_BLOCKS = PF_PROF + PROF_COUNT, PF_DISP, PF_FLUSHES, PF_INTERP,
+       PF_IRQ, PF_LAST_TR, PF_LAST_INTERP, PF_COMMIT, PF_SPLITS, PF_VP,
+       PF_OP = PF_VP + VP_N, PF_OPL = PF_OP + 16, PF_N = PF_OPL + 16 };
+static const char __far pf_names[] =
+    "second fps skip_max refresh_hz frameskip samples "
+    "AL CD DI PO ST IN TR VI ID "
+    "translations dispatches flushes interpreted interrupts last_tr last_interp K M "
+    "video_PSG video_MAP video_LOG video_BACK video_SPR video_ALL "
+    "op0 WRITE OUT IN STEP OUTI OUTD MAP SYNC PSG VWAIT op11 op12 op13 op14 op15 "
+    "op0_lines WRITE_lines OUT_lines IN_lines STEP_lines OUTI_lines OUTD_lines MAP_lines "
+    "SYNC_lines PSG_lines VWAIT_lines op11_lines op12_lines op13_lines op14_lines op15_lines ";
+_Static_assert(PROF_COUNT == 9 && VP_N == 6, "pf_names");
+static uint32_t pf_v[PF_N];
+static void pf_capture(uint8_t fps) {
+    static uint32_t l_blocks, l_disp, l_interp, l_irq;
+    uint32_t *v = pf_v;
+    v[PF_SECOND]++;
+    v[PF_FPS] = fps;
+    v[PF_SKIP] = fs_max;
+    v[PF_REFRESH] = refresh_hz[refresh_mode];
+    v[PF_FRAMESKIP] = fs_mode;
+    ia16_disable_irq();
+    for (uint8_t i = 0; i < PROF_COUNT; i++)
+        v[PF_PROF + i] = prof_count[i];
+    v[PF_SAMPLES] = prof_total;
+    ia16_enable_irq();
+    v[PF_BLOCKS] = drc_stat_blocks - l_blocks;
+    v[PF_DISP] = drc_stat_dispatch - l_disp;
+    v[PF_INTERP] = drc_stat_interp - l_interp;
+    v[PF_IRQ] = drc_stat_irq - l_irq;
+    l_blocks = drc_stat_blocks; l_disp = drc_stat_dispatch; l_interp = drc_stat_interp; l_irq = drc_stat_irq;
+    v[PF_FLUSHES] = drc_stat_flushes;
+    v[PF_LAST_TR] = drc_last_tr_pc;
+    v[PF_LAST_INTERP] = drc_last_interp_pc;
+    v[PF_COMMIT] = diag_commit;
+    v[PF_SPLITS] = diag_splits;
+    for (uint8_t i = 0; i < VP_N; i++)
+        v[PF_VP + i] = vp_lines[i];
+    for (uint8_t i = 0; i < 16; i++) {
+        v[PF_OP + i] = drc_stat_op[i];
+        v[PF_OPL + i] = drc_stat_op_lines[i];
+    }
+}
+// (after the numbers were shown, or not: the counts of the second start
+// again - show_fps and show_profile do it when they show them)
+static void pf_restart(void) {
+    ia16_disable_irq();
+    for (uint8_t i = 0; i < PROF_COUNT; i++)
+        prof_count[i] = 0;
+    prof_total = 0;
+    ia16_enable_irq();
+    for (uint8_t i = 0; i < 16; i++)
+        drc_stat_op[i] = drc_stat_op_lines[i] = 0;
+    for (uint8_t i = 0; i < VP_N; i++)
+        vp_lines[i] = 0;
+    diag_commit = 0;
+    diag_splits = 0;
+}
+
+static void pf_write(void) {
+    // the file: the ROM's path, its extension .pfN (as cfg_rom_path)
+    uint16_t n = 0, dot = 0;
+    while (rom_path[n]) {
+        if (rom_path[n] == '.') dot = n;
+        if (rom_path[n] == '/') dot = 0;
+        n++;
+    }
+    if (!dot || dot + 4 >= ROM_PATH_SIZE)
+        return;
+    char ext[4];
+    for (uint8_t i = 0; i < 4; i++) ext[i] = rom_path[dot + 1 + i];
+    rom_path[dot + 1] = 'p'; rom_path[dot + 2] = 'f'; rom_path[dot + 4] = 0;
+    cfg_io_begin();
+    uint8_t k;
+    for (k = 0; k < 9; k++) {
+        FILINFO fi;
+        rom_path[dot + 3] = (char) ('0' + k);
+        if (f_stat(rom_path, &fi) != FR_OK)
+            break;
+    }
+    rom_path[dot + 3] = (char) ('0' + k);
+    uint8_t ok = f_open(&cfg_fp, rom_path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
+    for (uint8_t i = 0; i < 4; i++) rom_path[dot + 1 + i] = ext[i];
+    if (ok) {
+        // "patch N", the game's path, then "name value" a line
+        char line[ROM_PATH_SIZE + 4];
+        UINT bw;
+        const char __far *nm = pf_names;
+        for (int16_t i = -2; i < PF_N; i++) {
+            uint16_t len = 0;
+            uint32_t v = i == -2 ? GGSWAN_PATCH : pf_v[i < 0 ? 0 : i];
+            if (i == -1) {
+                while (rom_path[len] && len < ROM_PATH_SIZE) { line[len] = rom_path[len]; len++; }
+            } else {
+                const char __far *t = i == -2 ? "patch " : nm;
+                while (*t != ' ' || i == -2) {
+                    if (!*t) break;
+                    line[len++] = *t++;
+                    if (i == -2 && *(t - 1) == ' ') break;
+                }
+                if (i >= 0) { nm = t + 1; line[len++] = ' '; }
+                char d[10];
+                uint8_t c = 0;
+                do { d[c++] = (char) ('0' + v % 10); v /= 10; } while (v);
+                while (c) line[len++] = d[--c];
+            }
+            line[len++] = '\r';
+            line[len++] = '\n';
+            if (f_write(&cfg_fp, line, len, &bw) != FR_OK || bw != len)
+                ok = 0;
+        }
+        if (f_close(&cfg_fp) != FR_OK) ok = 0;
+    }
+    cfg_io_end();
+    // (a note under the FPS: P and the file's number, or E: not written)
+    put_value(3, 0, ok ? 'P' : 'E', k);
+}
+
 int main(void) {
     // The bootstub hides the nileswan registers and powers the TF card off
     // before starting a plugin: turn them back on. Bank masks: keep the ROM
@@ -6297,6 +6456,10 @@ int main(void) {
             else state_load();
         }
 #endif
+        if (pf_req) {
+            pf_req = 0;
+            pf_write();
+        }
         gg_run_frame();   // (video_present at its line 168)
 #ifdef GGSWAN_NILEDBG
         // niledebug (USB debugger, build with NILEDBG=1, inject with
@@ -6319,11 +6482,13 @@ int main(void) {
 #elif defined(GGSWAN_MSX)
             if (!msx_kp_open)
 #endif
+            pf_capture(frames);
             if (!stats_hide) {
             show_fps(frames);
             if (!diag_mode)
                 show_profile();
             }
+            pf_restart();
 #ifdef GGSWAN_COLECO
             if (cv_kp_open)
                 cv_kp_draw();

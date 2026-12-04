@@ -109,6 +109,9 @@ bool ui_file_selector_default_predicate(const FILINFO __far *fno, const char __f
             if (!strcasecmp(ext, s_file_ext_state)) return false;
             if (!strcasecmp(ext, s_file_ext_cfg)) return false;
             if (!strcasecmp(ext, s_file_ext_dyn)) return false;
+            // (the plugins' PROFILER SAVE files, .pf0-.pf9)
+            if ((ext[1] | 0x20) == 'p' && (ext[2] | 0x20) == 'f'
+                    && ext[3] >= '0' && ext[3] <= '9' && !ext[4]) return false;
         }
     }
 

@@ -85,7 +85,7 @@ static const char __far s_help_sms_1[] =
     "START + Y3 (Y down): the menu (video, sound, states, options)";
 static const char __far s_help_sms_2[] =
     "Master System: more keys\n\n"
-    "START + Y4 (Y left): the numbers, on and off (the sprites then in front of everything)\n"
+    "START + Y4 (Y left): the numbers, on and off (the sprites then in front of everything; PROFILER SAVE: to a .pf file)\n"
     "Y2 + Y4 (Y right + Y left): pause; Y3 (Y down) then runs one frame\n\n"
     "Y1 (Y up) held when the game starts: diagnostics";
 
@@ -102,7 +102,7 @@ static const char __far s_help_sg_1[] =
 static const char __far s_help_sg_2[] =
     "SG-1000: more keys\n\n"
     "START + Y2 (Y right): four sprites to a line, as the SG-1000, on and off\n"
-    "START + Y4 (Y left): the numbers, on and off\n"
+    "START + Y4 (Y left): the numbers, on and off (PROFILER SAVE: to a .pf file)\n"
     "Y2 + Y4 (Y right + Y left): pause; Y3 (Y down) then runs one frame";
 
 static const char __far s_help_sf_1[] =
@@ -113,7 +113,7 @@ static const char __far s_help_sf_1[] =
     "START + Y1 (Y up), a second: back to the menu\n"
     "START + Y2 (Y right): four sprites to a line, on and off\n"
     "START + Y3 (Y down): the menu (video, sound, options)\n"
-    "START + Y4 (Y left): the numbers, on and off";
+    "START + Y4 (Y left): the numbers, on and off (PROFILER SAVE: to a .pf file)";
 static const char __far s_help_sf_2[] =
     "SF-7000: disks\n\n"
     "A disk that does not start by itself needs the system disk: "
@@ -153,7 +153,7 @@ static const char __far s_help_cv_2[] =
     "ColecoVision: keypad and BIOS\n\n"
     "With the keypad open: X pad selects a key, A holds it down, "
     "B or START + Y2 closes it.\n\n"
-    "START + Y4 (Y left): the numbers, on and off\n"
+    "START + Y4 (Y left): the numbers, on and off (PROFILER SAVE: to a .pf file)\n"
     "Y2 + Y4 (Y right + Y left): pause; Y3 (Y down) then runs one frame\n\n"
     "BIOS: /NILESWAN/COLECO.ROM (8 KB); without it a built-in "
     "one (some games only, for now)";
@@ -172,7 +172,7 @@ static const char __far s_help_msx_2[] =
     "MSX1: keyboard and BIOS\n\n"
     "START + Y2 (Y right): the keyboard. X pad selects, A holds the key "
     "down, B or START + Y2 closes it. SH and CT are for the next key.\n\n"
-    "START + Y4 (Y left): the numbers, on and off\n"
+    "START + Y4 (Y left): the numbers, on and off (PROFILER SAVE: to a .pf file)\n"
     "Y2 + Y4 (Y right + Y left): pause; Y3 (Y down) then runs one frame\n\n"
     "Uses built-in C-BIOS (MSX1); put a 32 KB /NILESWAN/MSX.ROM on the "
     "card to use your own BIOS. Plain and MegaROM (.rom or .mx1, up to 512 KB).";
@@ -181,11 +181,11 @@ static const char __far s_help_zx_1[] =
     "ZX Spectrum 48K (zxswan)\n\n"
     "X pad, A: the joystick (OPTIONS: Kempston, Sinclair, Cursor, QAOP)\n"
     "B: SPACE (ENTER with QAOP)\n"
-    "START: the keyboard on the screen, on and off\n"
+    "START or START + Y2 (Y right): the keyboard on the screen\n"
     "Y1, Y2, Y3, Y4: move the view over the picture\n\n"
     "START + Y1 (Y up), a second: back to the menu\n"
     "START + Y3 (Y down): the menu (video, sound, options)\n"
-    "START + Y4 (Y left): the numbers, on and off";
+    "START + Y4 (Y left): the numbers, on and off (or saved)";
 static const char __far s_help_zx_2[] =
     "ZX Spectrum: keyboard and ROM\n\n"
     "The keyboard: X pad selects, A holds the key down, B is ENTER. "

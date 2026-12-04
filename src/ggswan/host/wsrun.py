@@ -328,6 +328,10 @@ def sd(name):
         # system disk; anything else opened is the ROM or disk given)
         path = bytes(uc.mem_read(uc.reg_read(UC_X86_REG_DX), 64)).split(b'\0')[0]
         if os.environ.get('WSRUN_STDBG'): print('f_open', path, uc.reg_read(UC_X86_REG_CX) & 255)
+        if len(path) > 4 and path.upper()[-4:-1] == b'.PF':
+            # (PROFILER SAVE: kept here, printed at the end)
+            pf_file[0] = bytearray(); cur[0] = None; wr_to[0] = pf_file
+            uc.reg_write(UC_X86_REG_AX, 0); retf(); return
         if path.upper().endswith(b'.DYN'):
             # (FA_CREATE_ALWAYS: empty; FA_OPEN_ALWAYS: made if not there.
             # Read from its start; written at its end, where the plugin
@@ -390,8 +394,11 @@ def sd(name):
             open(DYN_F, 'wb').write(dyn_file[0])
         uc.mem_write(bwp, n.to_bytes(2, 'little'))
         uc.reg_write(UC_X86_REG_AX, 0); retf(4); return
+    elif name == 'f_stat':
+        uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
     uc.reg_write(UC_X86_REG_AX, 0); retf()
-SD = {syms[n]: n for n in ('f_mount', 'f_open', 'f_read', 'f_close', 'f_write') if n in syms}
+pf_file = [None]
+SD = {syms[n]: n for n in ('f_mount', 'f_open', 'f_read', 'f_close', 'f_write', 'f_stat') if n in syms}
 FAIL, FRAME, TRANS = syms['fail'], syms['gg_run_frame'], syms['drc_translate']
 # (a state kept and brought back: the frames; WSRUN_STCMP=1: what is not
 # as it was when kept, at the first frame run after it is brought back)
@@ -921,3 +928,5 @@ if STACK_END:
 if os.environ.get('WSRUN_DUMPRAM'):
     open(os.environ['WSRUN_DUMPRAM'], 'wb').write(bytes(psram[0].raw))
     open(os.environ['WSRUN_DUMPRAM'] + '.wsd', 'wb').write(bytes(uc.mem_read(0, 0x10000)) + bytes(ports))
+if pf_file[0] is not None:
+    print('profile file:'); print(pf_file[0].decode('latin-1'))
