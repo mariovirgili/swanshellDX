@@ -357,9 +357,18 @@ def sd(name):
             else:
                 cur[0] = bytes(state_file[0]); rom_pos[0] = 0
             uc.reg_write(UC_X86_REG_AX, 0); retf(); return
-        if b'MSX.ROM' in path.upper():
-            # (msxswan's own BIOS: none, the built-in C-BIOS)
+        if b'MSX.ROM' in path.upper() and b'CBIOS' not in path.upper():
+            # (msxswan's own BIOS: none, C-BIOS)
             uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
+        if b'CBIOS_' in path.upper():
+            # (msxswan: C-BIOS from the card since patch 359: the files of
+            # WSRUN_CBIOS=dir, cbios_main_msx1.rom and cbios_logo_msx1.rom)
+            fn = os.path.join(os.environ.get('WSRUN_CBIOS', ''), path.split(b'/')[-1].decode().lower())
+            if not os.environ.get('WSRUN_CBIOS') or not os.path.exists(fn):
+                uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
+            cur[0] = open(fn, 'rb').read()
+            uc.mem_write(ax + 0xA, len(cur[0]).to_bytes(4, 'little')); rom_pos[0] = 0
+            uc.reg_write(UC_X86_REG_AX, 0); retf(); return
         if b'SPEC48.ROM' in path.upper():
             # (zxswan: the Spectrum's ROM, WSRUN_ZXROM=file; else none)
             zr = os.environ.get('WSRUN_ZXROM')
@@ -414,6 +423,8 @@ STEP_AT = syms.get('z80_step', -1) if os.environ.get('WSRUN_STEPPC') else -1
 step_pc = collections.Counter()
 Z80MEM_AT = None
 import atexit
+if os.environ.get('WSRUN_PEEK'):
+    atexit.register(lambda: [print('   peek %s = %s' % (n, bytes(uc.mem_read(syms[n], 2)).hex())) for n in os.environ['WSRUN_PEEK'].split(',') if n in syms])
 atexit.register(lambda: STEP_AT != -1 and print('   steps by PC: ' + ', '.join('%04X %s %d' % (k[0], k[1], v) for k, v in step_pc.most_common(20))))
 # (a state kept and brought back: the frames; WSRUN_STCMP=1: what is not
 # as it was when kept, at the first frame run after it is brought back)

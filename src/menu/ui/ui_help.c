@@ -174,8 +174,9 @@ static const char __far s_help_msx_2[] =
     "down, B or START + Y2 closes it. SH and CT are for the next key.\n\n"
     "START + Y4 (Y left): the numbers, on and off (PROFILER SAVE: to a .pf file)\n"
     "Y2 + Y4 (Y right + Y left): pause; Y3 (Y down) then runs one frame\n\n"
-    "Uses built-in C-BIOS (MSX1); put a 32 KB /NILESWAN/MSX.ROM on the "
-    "card to use your own BIOS. Plain and MegaROM (.rom or .mx1, up to 512 KB).";
+    "Uses C-BIOS (MSX1) from the card: /NILESWAN/cbios_main_msx1.rom "
+    "(and cbios_logo_msx1.rom, the logo); put a 32 KB /NILESWAN/MSX.ROM on "
+    "the card to use your own BIOS. Plain and MegaROM (.rom or .mx1, up to 512 KB).";
 
 static const char __far s_help_zx_1[] =
     "ZX Spectrum 48K (zxswan)\n\n"

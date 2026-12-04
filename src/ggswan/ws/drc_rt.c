@@ -2114,7 +2114,8 @@ static inline void msx_drc_sync_helper_in(uint16_t psg_before) {
 // one instruction (or an interrupt) with the interpreter
 #ifdef GGSWAN_MSX
 /*
- * C-BIOS's RAM test (0A2Ah, built-in C-BIOS only), the pages that pass it
+ * C-BIOS's RAM test (drc_msx_ramtest_at: 0A2Ah in 0.32, 0A2Fh in 0.33; not
+ * with the user's own BIOS), the pages that pass it
  * at once. It runs before the RAM is found (the stack is not in it): on
  * the interpreter, a turn at a time, 5376 of its turns cost about 13
  * seconds on the WonderSwan at the start. Its loop:
@@ -2129,11 +2130,11 @@ static const uint8_t __far msx_ramtest_code[14] = {
     0x3E, 0x0F, 0x77, 0xBE, 0x20, 0x08, 0x2F, 0x77, 0xBE, 0x20, 0x03, 0x25, 0x18, 0xF2
 };
 static uint8_t msx_ramtest(void) {
-    if (z80.pc != 0x0A2A || drc_msx_bios_own || drc_check || z80.iff1 || z80.ei_pending
+    if (z80.pc != drc_msx_ramtest_at || !drc_msx_ramtest_at || drc_msx_bios_own || drc_check || z80.iff1 || z80.ei_pending
             || z80.halted || z80_break || (msx.ppi_a & 3) || z80.cycles <= 69 * 2)
         return 0;
     for (uint8_t i = 0; i < 14; i++)
-        if (z80_read((uint16_t) (0x0A2A + i)) != msx_ramtest_code[i])
+        if (z80_read((uint16_t) (drc_msx_ramtest_at + i)) != msx_ramtest_code[i])
             return 0;
     uint16_t m1 = 0;
     for (;;) {
@@ -2143,7 +2144,7 @@ static uint8_t msx_ramtest(void) {
         z80_write(hl, 0x0F);
         if (z80_read(hl) != 0x0F) {
             z80.a = 0x0F;
-            z80.pc = 0x0A2D;
+            z80.pc = (uint16_t) (drc_msx_ramtest_at + 3);
             z80.cycles -= 7 + 7;
             m1 += 2;
             break;
@@ -2152,7 +2153,7 @@ static uint8_t msx_ramtest(void) {
         if (z80_read(hl) != 0xF0) {
             z80.a = 0xF0;
             z80.f = 0x72;   // (cp equal, then cpl)
-            z80.pc = 0x0A32;
+            z80.pc = (uint16_t) (drc_msx_ramtest_at + 8);
             z80.cycles -= 7 + 7 + 7 + 7 + 4 + 7;
             m1 += 6;
             break;
@@ -2411,6 +2412,8 @@ static void drc_helper_body(void);
 uint8_t drc_msx_hle = 0;
 uint8_t drc_msx_scc_interp = 0;
 uint8_t drc_msx_bios_own;
+// where C-BIOS's RAM test is (main.c finds it by its bytes; 0: none)
+uint16_t drc_msx_ramtest_at = 0x0A2A;
 void drc_rt_set_msx_hle(uint8_t on) {
 #ifdef MSX_HLE_EXPERIMENTAL
     drc_msx_hle = on ? 1 : 0;
@@ -3871,6 +3874,14 @@ int32_t drc_z80_run(int32_t cycles) {
             pending_link = 0;
             zx_tape_trap();
             z80.cycles -= 200;
+            continue;
+        }
+#endif
+#ifdef GGSWAN_MSX
+        // (C-BIOS's RAM test: its pages at once here too - 0.33 runs it
+        // with SP already in RAM, as translated code, not interpreted)
+        if (pc == drc_msx_ramtest_at && msx_ramtest()) {
+            pending_link = 0;
             continue;
         }
 #endif

@@ -130,6 +130,8 @@ dist: all athenaos-compatible athenaos-native plugin-uxnws dist/NILESWAN/font8/d
 	@cp fonts/mplus/LICENSE_E dist/NILESWAN/license/font/default16/LICENSE.mplus
 	@cp vendor/modified-ark-pixel-font/LICENSE-OFL dist/NILESWAN/license/font/default16/LICENSE.arkpixel
 	@cp vendor/uxnws/uxnws.nileswan.wsc dist/NILESWAN/PLUG_UXN.BIN
+	@$(MKDIR) -p dist/NILESWAN/license/cbios
+	@cp src/ggswan/cbios/LICENSE.cbios dist/NILESWAN/license/cbios/LICENSE.cbios
 
 dist/NILESWAN/unicode/shiftjis.tbl: fonts/tables/SHIFTJIS.TXT fonts/tablegen.lua
 	@echo "  TABLE   $@"
@@ -224,6 +226,8 @@ plugin-ggswan: libnile-medium
 	$(_V)$(MAKE) -f Makefile.ggswan MSX=1 --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan GB=1 --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan ZX=1 --no-print-directory
+	@$(MKDIR) -p dist/NILESWAN
+	@cp src/ggswan/cbios/cbios_main_msx1.rom src/ggswan/cbios/cbios_logo_msx1.rom dist/NILESWAN/
 
 build/bootstub.bin: libnile-bootfriend
 	$(_V)$(MAKE) -f Makefile.bootstub --no-print-directory

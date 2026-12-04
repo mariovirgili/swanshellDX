@@ -120,9 +120,6 @@ static uint8_t frame_skip_now(void);
 #endif
 #ifdef GGSWAN_MSX
 #include "msx.h"
-#ifndef GGSWAN_HOST
-#include "msx_bios.h"
-#endif
 #endif
 #ifdef GGSWAN_SF7000
 #include "sf7000.h"
@@ -3685,20 +3682,24 @@ static void msx_kp_show(uint8_t on) {
         return;
     }
     msx_kp_prev = 0xFFFF;
-    // the keys' characters: C-BIOS's font (CGTABL, 0004h), a pixel to the right
-    uint16_t cg = (uint16_t) (msx_bios_main0[4] | (msx_bios_main0[5] << 8));
+    // the keys' characters: the BIOS's font (CGTABL, 0004h), a pixel to the
+    // right; the BIOS read in its PSRAM bank (gg_platform_vram_store's way)
+    outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+    const uint8_t __far *bios = MK_FP(0x1000, 0);
+    uint16_t cg = (uint16_t) ((bios[4] | (bios[5] << 8)) & 0x7FFF);
     for (uint8_t i = 0; i < MSX_KP_GLYPHS; i++) {
         uint16_t at = (uint16_t) (cg + (uint8_t) msx_kp_keys[i] * 8u);
         uint8_t *t = TILE_PTR(FONT_TILE + i);
         for (uint8_t r = 0; r < 8; r++) {
-            uint16_t a = (uint16_t) (at + r);
-            uint8_t v = (uint8_t) ((a < 0x4000 ? msx_bios_main0[a] : msx_bios_main1[a - 0x4000]) >> 1);
+            uint16_t a = (uint16_t) ((at + r) & 0x7FFF);
+            uint8_t v = (uint8_t) (bios[a] >> 1);
             t[r * 4] = v;
             t[r * 4 + 1] = (uint8_t) ~v;
             t[r * 4 + 2] = 0;
             t[r * 4 + 3] = 0;
         }
     }
+    outportw(WS_CART_EXTBANK_RAM_PORT, ram_window_bank);
     WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[1] = 0xFFF;
     WS_DISPLAY_COLOR_MEM(FONT_PALETTE)[2] = 0x000;
     WS_DISPLAY_COLOR_MEM(MSX_KP_PAL_SEL)[1] = 0x000;
@@ -4187,6 +4188,35 @@ static void read_keys(uint16_t k) {
 
 static FIL fp;
 
+#if defined(GGSWAN_MSX)
+// msxswan: a file of the card into MSX_BIOS_BANK at off, len bytes (8 KiB
+// at a time through the internal RAM at GG_RAM_ADDR): 1 done, 0 not there
+// or not len bytes long
+static uint8_t msx_bios_file(const char *path, uint16_t off, uint16_t len) {
+    if (f_open(&fp, path, FA_READ | FA_OPEN_EXISTING) != FR_OK)
+        return 0;
+    if (f_size(&fp) != len) {
+        f_close(&fp);
+        return 0;
+    }
+    uint8_t *buf = (uint8_t*) GG_RAM_ADDR;
+    for (uint16_t k = 0; k < len; k += 0x2000) {
+        unsigned int br = 0;
+        FRESULT r = f_read(&fp, buf, 0x2000, &br);
+        if (r != FR_OK || br != 0x2000) {
+            f_close(&fp);
+            fail("BIOS READ", r);
+        }
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+        outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+        _fmemcpy(MK_FP(0x1000, (uint16_t) (off + k)), buf, 0x2000);
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+    }
+    f_close(&fp);
+    return 1;
+}
+#endif
+
 // (sfswan: a disk image, into the PSRAM banks from load_bank)
 #ifdef GGSWAN_SF7000
 static uint16_t load_bank = SF_DISK_BANK;
@@ -4349,55 +4379,46 @@ static uint16_t load_rom(const char *path) {
     f_close(&fp);
     msx_win_reset();
 
-    // Load MSX1 BIOS into MSX_BIOS_BANK: /NILESWAN/MSX.ROM (32 KiB) if present,
-    // otherwise the built-in C-BIOS v0.32 Main (32 KiB) + Logo (16 KiB).
+    // The BIOS into MSX_BIOS_BANK (0000h-BFFFh): /NILESWAN/MSX.ROM (32 KiB,
+    // the user's own) if there, else C-BIOS from the card (patch 359: no
+    // longer built in, 32 KiB less of plugin): /NILESWAN/cbios_main_msx1.rom
+    // (32 KiB) and, if there, cbios_logo_msx1.rom (16 KiB, the logo at the
+    // start; else 8000h-BFFFh FFh). C-BIOS's start-up pause (LD B,120 /
+    // CALL, 0D76h in 0.32 and 0.33) made one frame, and its RAM test found
+    // for drc_rt.c (0A2Ah in 0.32, 0A2Fh in 0.33): by their bytes.
     {
-        static const char bios_path[] = "/NILESWAN/MSX.ROM";
-        result = f_open(&fp, bios_path, FA_READ | FA_OPEN_EXISTING);
-        if (result == FR_OK && f_size(&fp) == 0x8000) {
-            for (uint16_t off = 0; off < 0x8000; off += 0x2000) {
-                unsigned int br = 0;
-                result = f_read(&fp, buf, 0x2000, &br);
-                if (result != FR_OK || br != 0x2000) {
-                    f_close(&fp);
-                    fail("BIOS READ", result);
-                }
-                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-                outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
-                _fmemcpy(MK_FP(0x1000, off), buf, 0x2000);
-                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-            }
-            f_close(&fp);
-            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-            outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
-            _fmemset(MK_FP(0x1000, 0x8000), 0xFF, 0x4000);
-            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-            drc_msx_bios_own = 1;
-            text_print("BIOS: /NILESWAN/MSX.ROM");
-        } else {
-            if (result == FR_OK)
-                f_close(&fp);
-            for (uint16_t off = 0; off < 0x4000; off += 0x2000) {
-                _fmemcpy(buf, msx_bios_main0 + off, 0x2000);
-                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-                outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
-                _fmemcpy(MK_FP(0x1000, off), buf, 0x2000);
-                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-            }
-            for (uint16_t off = 0; off < 0x4000; off += 0x2000) {
-                _fmemcpy(buf, msx_bios_main1 + off, 0x2000);
-                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-                outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
-                _fmemcpy(MK_FP(0x1000, 0x4000u + off), buf, 0x2000);
-                outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-            }
-            // (8000h-BFFFh: no logo ROM, FFh)
-            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-            outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
-            _fmemset(MK_FP(0x1000, 0x8000u), 0xFF, 0x4000);
-            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-            text_print("BIOS: C-BIOS 0.32");
+        static const char own_path[] = "/NILESWAN/MSX.ROM";
+        static const char main_path[] = "/NILESWAN/cbios_main_msx1.rom";
+        static const char logo_path[] = "/NILESWAN/cbios_logo_msx1.rom";
+        uint8_t own = msx_bios_file(own_path, 0, 0x8000) == 1;
+        if (!own && msx_bios_file(main_path, 0, 0x8000) != 1) {
+            text_print("NO /NILESWAN/");
+            text_print("CBIOS_MAIN_MSX1.ROM");
+            fail("BIOS", 0);
         }
+        uint8_t logo = !own && msx_bios_file(logo_path, 0x8000, 0x4000) == 1;
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+        outportw(WS_CART_EXTBANK_RAM_PORT, MSX_BIOS_BANK);
+        uint8_t __far *bios = MK_FP(0x1000, 0);
+        if (!logo)
+            _fmemset(bios + 0x8000u, 0xFF, 0x4000);
+        drc_msx_ramtest_at = 0;
+        if (!own) {
+            if (bios[0x0D76] == 0x06 && bios[0x0D77] == 0x78 && bios[0x0D78] == 0xCD && bios[0x0D7A] == 0x10)
+                bios[0x0D77] = 0x01;
+            static const uint8_t ramtest[14] = {
+                0x3E, 0x0F, 0x77, 0xBE, 0x20, 0x08, 0x2F, 0x77, 0xBE, 0x20, 0x03, 0x25, 0x18, 0xF2 };
+            for (uint16_t at = 0x0800; at < 0x1000 && !drc_msx_ramtest_at; at++) {
+                uint8_t k = 0;
+                while (k < 14 && bios[at + k] == ramtest[k])
+                    k++;
+                if (k == 14)
+                    drc_msx_ramtest_at = at;
+            }
+        }
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+        drc_msx_bios_own = own;
+        text_print(own ? "BIOS: /NILESWAN/MSX.ROM" : logo ? "BIOS: C-BIOS + LOGO" : "BIOS: C-BIOS");
     }
     // MSX_RAM_BANK E000h-FFFFh holds 8 KiB of FFh open bus for empty slots
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);

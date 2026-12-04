@@ -104,6 +104,8 @@ void drc_rt_set_cv_hle(uint8_t on);
 /// msxswan: C-BIOS entries done natively (on by default; the plugin's menu),
 /// with the built-in C-BIOS only (drc_msx_bios_own: /NILESWAN/MSX.ROM loaded)
 extern uint8_t drc_msx_bios_own;
+/// where C-BIOS's RAM test starts (main.c, from the BIOS loaded; 0: not found)
+extern uint16_t drc_msx_ramtest_at;
 extern uint8_t drc_msx_hle;
 /// msxswan: Konami SCC cartridges on the interpreter only (1; 0: translated,
 /// reads of the SCC registers at 9800h-98FFh from translated code then
