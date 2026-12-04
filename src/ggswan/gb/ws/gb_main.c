@@ -876,26 +876,28 @@ static void cfg_get(struct cfg *c) {
     c->profiler = prof_level();
     c->pad[4] = refresh_mode;
     c->pad[5] = pf_save_en;
+    c->pad[6] = 1;   // (pad[4] chosen since patch 352: ws/refresh.h)
 }
 static void cfg_set(const struct cfg *c) {
     gbv_fs_mode = c->frameskip;
     gb_snd_vol = c->volume;
     gb_snd_mute = c->mute;
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
-    refresh_set(c->pad[4]);
+    refresh_set(c->pad[6] ? c->pad[4] : REFRESH_75);
     pf_save_en = c->pad[5] ? 1 : 0;
 }
 static void cfg_defaults(void) {
     struct cfg c;
     memset(&c, 0, sizeof(c));
     c.volume = 8;
-    c.pad[4] = REFRESH_60;
+    c.pad[4] = REFRESH_75;
+    c.pad[6] = 1;
     cfg_set(&c);
 }
 static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1 && c->profiler <= 2
-        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1;
+        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1 && c->pad[6] <= 1;
 }
 // rom_path is the state's (.st0, state_path): its extension made "cfg"
 // and back again
@@ -951,7 +953,7 @@ static void cfg_load(void) {
     if (found) {
         cfg_set(&c);
     } else {
-        refresh_set(REFRESH_60);    // (the default refresh, Gio: 60 Hz)
+        refresh_set(REFRESH_75);    // (the default refresh since patch 352: ws/refresh.h)
     }
     cfg_get(&cfg_saved);
 }

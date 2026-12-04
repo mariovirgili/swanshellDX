@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The screen's refresh (the plugins' VIDEO page, REFRESH): the WonderSwan's
-// own 75.47 Hz (159 lines a frame), 59.70 Hz (the default) or 50.21 Hz. Lines go at
+// own 75.47 Hz (159 lines a frame: the default), 59.70 Hz or 50.21 Hz. Lines go at
 // 12,000 a second (3.072 MHz, 256 cycles a line) whatever the setting;
 // LCD_VTOTAL (port 16h) is the frame's last line, even values only (the
 // ports' notes in wonderful), LCD_STN_VSYNC (17h) three less on the WS
@@ -18,8 +18,11 @@
 #define WS_LCD_STN_VSYNC_PORT 0x17
 #endif
 
-// (60 Hz 0: the default, and what a settings file from before patch 346
-// holds there)
+// (the indexes as patch 346 left them, in the settings files: 60 Hz 0.
+// The default is 75 Hz since patch 352 - Gio's SwanCrystal with its Y1P
+// screen kit shows only the WS's own 159-line frame in its place, the
+// picture moved down by the lines added otherwise (as Fire Lancer, made
+// 75 Hz for it); a file from before 352, pad[6] 0, is taken as 75 Hz)
 #define REFRESH_60 0
 #define REFRESH_75 1
 #define REFRESH_50 2
@@ -40,7 +43,7 @@ extern uint8_t refresh_mode, refresh_lines;
 
 static inline void refresh_apply(uint8_t mode) {
     if (mode >= REFRESH_MODES)
-        mode = REFRESH_60;
+        mode = REFRESH_75;
     refresh_mode = mode;
     uint8_t v = refresh_vtotal[mode];
     refresh_lines = v + 1;

@@ -4452,14 +4452,13 @@ void drc_check_failed(uint16_t pc, const z80_t *before, const z80_t *drc,
 static volatile uint8_t vblanks;
 // frame limiter: the Game Gear shows 59.92 frames a second, the WS 75.47:
 // every WS frame earns 5992, a Game Gear frame costs 7547. At 60 Hz
-// (refresh.h: 59.70, the default) a frame earns what one costs, one each,
+// (refresh.h: 59.70) a frame earns what one costs, one each,
 // the game 0.4% slower: each frame shown once, none twice; at 50 Hz
 // (50.21) 5992 for 159 lines, 9007 for 239
 #define FRAME_EARN 5992
 #define FRAME_COST 7547
 #ifdef GGSWAN_ZX
-// (zxswan: the Spectrum's 50.08 frames a second. At 50 Hz, the default,
-// one each, the Spectrum 0.3% faster; at 60 Hz 6331 and 75 Hz 5008)
+// (zxswan: the Spectrum's 50.08 frames a second. At 50 Hz one each, the Spectrum 0.3% faster; at 60 Hz 6331 and 75 Hz 5008)
 static const uint16_t frame_earn_hz[REFRESH_MODES] = { 6331, 5008, FRAME_COST };
 #else
 static const uint16_t frame_earn_hz[REFRESH_MODES] = { FRAME_COST, FRAME_EARN, 9007 };
@@ -5490,6 +5489,7 @@ static void cfg_get(struct cfg *c) {
     c->sprites = menu_on(MI_SPRITES);
     c->pad[4] = refresh_mode;
     c->pad[5] = pf_save_en;
+    c->pad[6] = 1;   // (pad[4] chosen since patch 352: refresh.h)
 #ifdef GGSWAN_MSX
     c->pad[0] = msx.mapper_override;
     c->pad[1] = msx_scc_en;
@@ -5509,7 +5509,7 @@ static void cfg_set(const struct cfg *c) {
     if (menu_on(MI_STRETCH) != c->stretch) menu_change(MI_STRETCH, 0);
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
     if (menu_on(MI_SPRITES) != c->sprites) menu_change(MI_SPRITES, 0);
-    refresh_set(c->pad[4]);   // (always: the screen still at 75 Hz at the start)
+    refresh_set(c->pad[6] ? c->pad[4] : REFRESH_75);   // (always: the screen still at 75 Hz at the start)
     pf_save_en = c->pad[5] ? 1 : 0;
 #ifdef GGSWAN_MSX
     msx_scc_en = c->pad[1] ? 1 : 0;
@@ -5534,7 +5534,7 @@ static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1
         && c->stretch <= 1 && c->profiler <= 2 && c->sprites <= 1
-        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1
+        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1 && c->pad[6] <= 1
 #ifdef GGSWAN_MSX
         && c->pad[0] <= 5 && c->pad[1] <= 1 && c->pad[2] <= 1 && c->pad[3] <= 2
 #endif
@@ -5613,11 +5613,7 @@ static uint8_t cfg_write_file(const char *path, const struct cfg *c) {
 static void cfg_load(void) {
     struct cfg c;
     cfg_get(&cfg_dflt);
-#ifdef GGSWAN_ZX
-    cfg_dflt.pad[4] = REFRESH_50;   // (zxswan: the Spectrum's 50 Hz, Gio)
-#else
-    cfg_dflt.pad[4] = REFRESH_60;   // (the default refresh, Gio: 60 Hz)
-#endif
+    cfg_dflt.pad[4] = REFRESH_75;   // (the default refresh since patch 352: refresh.h)
     cfg_saved = cfg_dflt;
     cfg_io_begin();
     uint8_t found = 0;
