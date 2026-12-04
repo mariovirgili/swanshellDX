@@ -181,7 +181,7 @@ static const char __far s_help_zx_1[] =
     "ZX Spectrum 48K (zxswan)\n\n"
     "X pad, A: the joystick (OPTIONS: Kempston, Sinclair, Cursor, QAOP)\n"
     "B: SPACE (ENTER with QAOP)\n"
-    "START or START + Y2 (Y right): the keyboard on the screen\n"
+    "START + Y2 (Y right): the keyboard on the screen\n"
     "Y1, Y2, Y3, Y4: move the view over the picture\n\n"
     "START + Y1 (Y up), a second: back to the menu\n"
     "START + Y3 (Y down): the menu (video, sound, options)\n"

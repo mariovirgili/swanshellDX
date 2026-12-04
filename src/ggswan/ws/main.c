@@ -3120,7 +3120,7 @@ GGSWAN_HOST_VISIBLE void sound_init(void) {
  * SPACE fire). X1-X4 (X up, right, down, left) the directions, A the
  * fire, B the SPACE key (ENTER with QAOP, whose fire is SPACE).
  *
- * START (or START + Y2 (Y right)) shows and hides the keyboard, at the
+ * START + Y2 (Y right) shows and hides the keyboard, at the
  * top of the screen (screen 2, over the picture): the Spectrum's 40 keys in four rows of ten (> is
  * ENTER), and a row of five: CS CAPS SHIFT and SS SYMBOL SHIFT (for the
  * next key; again: off), SP the space, EN ENTER, BK BREAK (CAPS SHIFT +
@@ -3965,8 +3965,11 @@ static void read_keys(uint16_t k) {
             if (st_used) start_y = 1;
             st_used = 0;
 #endif
+#ifndef GGSWAN_ZX
             if (start_held && !start_y)
                 kb_show(!kb_open);
+#endif
+            (void) start_y;   // (zxswan: the keyboard with START + Y2 only)
             start_held = 0;
         }
         g = kb_frame(k);
