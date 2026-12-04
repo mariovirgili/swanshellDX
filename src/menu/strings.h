@@ -111,6 +111,18 @@ DEFINE_STRING(s_rom_info_kb_tpl, "%u KB");
 DEFINE_STRING(s_rom_info_sram_tpl, "SRAM %u KB");
 DEFINE_STRING(s_rom_info_eeprom_kb_tpl, "EEPROM %u KB");
 DEFINE_STRING(s_rom_info_eeprom_b_tpl, "EEPROM %u B");
+DEFINE_STRING(s_zx_info_48k, "48K");
+DEFINE_STRING(s_zx_info_16k, "16K");
+DEFINE_STRING(s_zx_info_128k, "128K");
+DEFINE_STRING(s_zx_info_plus2, "+2");
+DEFINE_STRING(s_zx_info_plus2a, "+2A");
+DEFINE_STRING(s_zx_info_plus3, "+3");
+DEFINE_STRING(s_zx_info_pentagon, "PENTAGON");
+DEFINE_STRING(s_zx_info_other, "OTHER MACHINE");
+DEFINE_STRING(s_zx_info_not_yet, "NOT YET");
+DEFINE_STRING(s_zx_info_rom_loader, "ROM LOADER");
+DEFINE_STRING(s_zx_info_custom_loader, "OWN LOADER");
+DEFINE_STRING(s_zx_info_blocks_tpl, "%u BLOCKS");
 
 DEFINE_STRING(s_path_plugin_uxn, "/NILESWAN/PLUG_UXN.BIN");
 DEFINE_STRING(s_path_plugin_gg, "/NILESWAN/PLUG_GG.BIN");

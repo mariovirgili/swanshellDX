@@ -627,6 +627,152 @@ static uint16_t ui_file_selector_entry_stats(file_selector_entry_t __far *fno, c
     return favorites_get_stats(status_path, date);
 }
 
+/* === zxswan: what a .sna, .z80 or .tap is for ===
+ *
+ * The Spectrum it needs (zxswan runs the 48K only for now: a 128K one says
+ * "NOT YET"), and for a tape whether the ROM's loader reads it all (zxswan
+ * gives a block at once to the ROM's LD-BYTES; a game's own loader, turbo
+ * or headerless blocks, does not load).
+ */
+#define ZX_MODEL_48K 0
+#define ZX_MODEL_16K 1
+#define ZX_MODEL_128K 2
+#define ZX_MODEL_PLUS2 3
+#define ZX_MODEL_PLUS2A 4
+#define ZX_MODEL_PLUS3 5
+#define ZX_MODEL_PENTAGON 6
+#define ZX_MODEL_OTHER 7
+static const char __far* const __far zx_model_names[] = {
+    s_zx_info_48k, s_zx_info_16k, s_zx_info_128k, s_zx_info_plus2,
+    s_zx_info_plus2a, s_zx_info_plus3, s_zx_info_pentagon, s_zx_info_other
+};
+
+// .z80: version 1 (a PC in its header) is a 48K; versions 2 and 3 say
+// the machine in byte 34 (the numbers differ between them), byte 37's
+// bit 7 the 16K (or the +2 for a 128K)
+static uint8_t zx_z80_model(const uint8_t *h, UINT n) {
+    if (n < 30)
+        return ZX_MODEL_OTHER;
+    if (h[6] | h[7])
+        return ZX_MODEL_48K;
+    if (n < 38)
+        return ZX_MODEL_OTHER;
+    uint16_t hl = h[30] | (h[31] << 8);
+    uint8_t hw = h[34], mod = h[37] & 0x80;
+    if (hw == 0 || hw == 1 || (hl != 23 && hw == 3))
+        return mod ? ZX_MODEL_16K : ZX_MODEL_48K;
+    if ((hl == 23 && (hw == 3 || hw == 4)) || (hl != 23 && (hw == 4 || hw == 5 || hw == 6)))
+        return mod ? ZX_MODEL_PLUS2 : ZX_MODEL_128K;
+    if (hw == 7 || hw == 8)
+        return mod ? ZX_MODEL_PLUS2A : ZX_MODEL_PLUS3;
+    if (hw == 12) return ZX_MODEL_PLUS2;
+    if (hw == 13) return ZX_MODEL_PLUS2A;
+    if (hw == 9) return ZX_MODEL_PENTAGON;
+    return ZX_MODEL_OTHER;
+}
+
+// .tap: the blocks walked (two bytes of length, then the flag and the
+// data). A loader of the game's own: a header of a type the ROM does not
+// load (Exolon's and Nebulus's 42), a flag other than 00h (header) and
+// FFh (data), or a data block with no header before it unless the tape
+// calls LD-BYTES itself before it (CALL or JP 0556h: Army Moves). A 128K
+// game is told by its paging: LD BC,7FFDh in the code, or OUT 32765 in
+// BASIC.
+#define ZX_TAP_SCAN_MAX (192UL * 1024)
+static uint8_t zx_tap_scan(FIL *f, uint32_t size, uint16_t *blocks, bool *own_loader) {
+    uint8_t chunk[64];
+    uint8_t model = ZX_MODEL_48K;
+    bool after_header = false, rom_call = false;
+    // the last bytes seen, for the patterns across chunks and blocks
+    uint8_t w[5] = {0, 0, 0, 0, 0};
+    uint32_t pos = 0;
+    *blocks = 0;
+    *own_loader = false;
+    if (size > ZX_TAP_SCAN_MAX)
+        size = ZX_TAP_SCAN_MAX;
+    while (pos + 2 <= size) {
+        UINT br;
+        if (f_read(f, chunk, 2, &br) != FR_OK || br != 2)
+            break;
+        uint16_t len = chunk[0] | (chunk[1] << 8);
+        pos += 2;
+        if (!len || pos + len > size)
+            break;
+        (*blocks)++;
+        uint16_t left = len;
+        bool first = true;
+        while (left) {
+            UINT want = left > sizeof(chunk) ? sizeof(chunk) : left;
+            if (f_read(f, chunk, want, &br) != FR_OK || br != want)
+                return model;
+            if (first) {
+                if (chunk[0] == 0x00 && len == 19) {
+                    after_header = true;
+                    if (chunk[1] > 3)
+                        *own_loader = true;
+                } else {
+                    if (chunk[0] != 0xFF || (!after_header && !rom_call))
+                        *own_loader = true;
+                    after_header = false;
+                }
+                first = false;
+            }
+            for (UINT i = 0; i < want; i++) {
+                w[0] = w[1]; w[1] = w[2]; w[2] = w[3]; w[3] = w[4]; w[4] = chunk[i];
+                if (w[2] == 0x01 && w[3] == 0xFD && w[4] == 0x7F)
+                    model = ZX_MODEL_128K;
+                if ((w[2] == 0xCD || w[2] == 0xC3) && w[3] == 0x56 && w[4] == 0x05)
+                    rom_call = true;
+                if (w[0] == '3' && w[1] == '2' && w[2] == '7' && w[3] == '6' && w[4] == '5')
+                    model = ZX_MODEL_128K;
+            }
+            left -= want;
+        }
+        pos += len;
+    }
+    return model;
+}
+
+static bool zx_status_text(const char __far *ext, char *buf, uint16_t buf_len) {
+    FIL f;
+    if (f_open(&f, status_path, FA_OPEN_EXISTING | FA_READ) != FR_OK)
+        return false;
+    uint32_t size = f_size(&f);
+    uint8_t model;
+    uint16_t blocks = 0;
+    bool tape = !strcasecmp(ext, s_file_ext_tap), own_loader = false;
+    if (tape) {
+        model = zx_tap_scan(&f, size, &blocks, &own_loader);
+    } else if (!strcasecmp(ext, s_file_ext_sna)) {
+        // .sna: 49179 bytes the 48K's, 131103 or 147487 the 128K's
+        model = size == 49179 ? ZX_MODEL_48K : (size == 131103 || size == 147487) ? ZX_MODEL_128K : ZX_MODEL_OTHER;
+    } else {
+        uint8_t h[38];
+        UINT br = 0;
+        f_read(&f, h, sizeof(h), &br);
+        model = zx_z80_model(h, br);
+    }
+    f_close(&f);
+
+    char num[16];
+    char *p = buf, *end = buf + buf_len;
+    *p = 0;
+    p = status_append(buf, p, end, zx_model_names[model]);
+    if (model != ZX_MODEL_48K && model != ZX_MODEL_16K)
+        p = status_append(buf, p, end, s_zx_info_not_yet);
+    if (tape) {
+        p = status_append(buf, p, end, own_loader ? s_zx_info_custom_loader : s_zx_info_rom_loader);
+        if (model == ZX_MODEL_48K) {
+            snprintf(num, sizeof(num), s_zx_info_blocks_tpl, blocks);
+            p = status_append(buf, p, end, num);
+        }
+    } else {
+        snprintf(num, sizeof(num), s_rom_info_kb_tpl, (uint16_t) ((size + 1023) >> 10));
+        p = status_append(buf, p, end, num);
+    }
+    return true;
+}
+
 static bool ui_file_selector_status_text(struct ui_selector_config *config, uint16_t idx, char *buf, uint16_t buf_len) {
     file_selector_entry_t __far *fno = ui_file_selector_open_fno(idx);
     if ((fno->fno.fattrib & AM_DIR) || !FILE_SELECTOR_ENTRY_HAS_EXTENSION(fno))
@@ -647,6 +793,21 @@ static bool ui_file_selector_status_text(struct ui_selector_config *config, uint
     }
 
     const char __far *ext = FILE_SELECTOR_ENTRY_GET_EXTENSION(fno);
+    if (!strcasecmp(ext, s_file_ext_sna) || !strcasecmp(ext, s_file_ext_z80) || !strcasecmp(ext, s_file_ext_tap)) {
+        strncpy(status_path, fno->fno.fname, sizeof(status_path) - 1);
+        status_path[sizeof(status_path) - 1] = 0;
+        if (!zx_status_text(ext, buf, buf_len))
+            return false;
+        if (listing_list == FAVORITES_LIST_NONE) {
+            played = ui_file_selector_entry_stats(fno, date);
+            if (played) {
+                char num[8];
+                snprintf(num, sizeof(num), s_stats_count_tpl, played);
+                status_append(buf, buf + strlen(buf), buf + buf_len, num);
+            }
+        }
+        return true;
+    }
     if (strcasecmp(ext, s_file_ext_ws) && strcasecmp(ext, s_file_ext_wsc) && strcasecmp(ext, s_file_ext_pc2))
         return false;
 
