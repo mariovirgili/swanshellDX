@@ -47,6 +47,10 @@ extern uint8_t ZXFAR *zx_mem;
 
 /// rom16k: copied into the memory by zx_reset; 0: the one there kept
 void zx_init(uint8_t ZXFAR *mem64k, const uint8_t ZXFAR *rom16k);
+/// T-states to count as run before the IN of a wait for the picture on
+/// the floating bus at pc (IN A,(C); INC A; JR Z back), at most left - 64:
+/// 0: none
+int32_t zx_float_skip(uint16_t pc, int32_t left);
 void zx_reset(void);
 /// One frame: the interrupt at its start, 69,888 T-states (zx.frame_t)
 void zx_run_frame(void);

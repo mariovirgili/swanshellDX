@@ -105,6 +105,55 @@ static uint8_t floating_bus(void) {
     return zx_mem[0x4000 | ((line & 0xC0) << 5) | ((line & 7) << 8) | ((line & 0x38) << 2) | col];
 }
 
+/*
+ * A wait for the picture on the floating bus: IN A,(C) (C odd, B's bit 5
+ * set: no Kempston), INC A, JR Z back to it (before it at most a DI, NOPs
+ * and LD BC,nn). It turns until the ULA fetches a byte other than FFh,
+ * some 500 times a frame from the frame's start to the picture's first
+ * line; on the WonderSwan each turn an interpreted step. Arkanoid does it
+ * every frame (8493h). The T-states of the turns until the next fetch
+ * (the line's start, or its next 8 T-states) are given back here, whole
+ * turns of the loop, for the caller to count as run: the IN then reads
+ * what it would have read; no more than `left` (less 64) allows. 0: not
+ * such a wait, or not now.
+ */
+int32_t zx_float_skip(uint16_t pc, int32_t left) {
+    const uint8_t ZXFAR *m = zx_mem;
+    if (m[pc] != 0xED || m[(uint16_t) (pc + 1)] != 0x78 || m[(uint16_t) (pc + 2)] != 0x3C
+        || m[(uint16_t) (pc + 3)] != 0x28)
+        return 0;
+    uint16_t target = (uint16_t) (pc + 5 + (int8_t) m[(uint16_t) (pc + 4)]);
+    if ((uint16_t) (pc - target) > 8)
+        return 0;
+    uint16_t turn = 12 + 4 + 12;
+    for (uint16_t a = target; a != pc; ) {
+        uint8_t op = m[a];
+        if (op == 0xF3 || op == 0x00) { turn += 4; a++; }
+        else if (op == 0x01) { turn += 10; a += 3; }
+        else return 0;
+        if ((uint16_t) (a - target) > (uint16_t) (pc - target))
+            return 0;
+    }
+    uint8_t c = z80.c;
+    if (!(c & 1) || !(c & 0x20) || floating_bus() != 0xFF)
+        return 0;
+    uint32_t t = zx_now(), wait;
+    if (t < ZX_TOP_T) {
+        wait = ZX_TOP_T - t;
+    } else {
+        uint32_t d = t - ZX_TOP_T;
+        uint16_t line = (uint16_t) (d / ZX_LINE_T), x = (uint16_t) (d % ZX_LINE_T);
+        // (after the picture: until the next frame's, as far as this
+        // run goes - an interrupt, when enabled, comes at its end)
+        wait = line >= 192 ? 0x7FFFFFFFu : x >= 128 ? ZX_LINE_T - x : 8 - (x & 7);
+    }
+    if (left < 64 + (int32_t) turn)
+        return 0;
+    if (wait > (uint32_t) (left - 64))
+        wait = (uint32_t) (left - 64);
+    return (int32_t) ((wait / turn) * turn);
+}
+
 uint8_t z80_in(z80_port_t port) {
     if (!(port & 1)) {
         uint8_t v = 0x1F;

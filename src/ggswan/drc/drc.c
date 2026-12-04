@@ -4186,6 +4186,16 @@ static void decode(uint16_t pc, ins_t *I) {
             // blocks, so that long ones still let interrupts happen
             I->term = T_STOP; return;
         }
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+        if ((op & 0xC7) == 0x40 && op != 0x70 && FLAT && !env->no_fast
+            && !(op == 0x78 && rd(pc + 2) == 0x3C && rd(pc + 3) == 0x28)) {
+            // zxswan: IN r,(C) by the IN helper, BC the port (see emit);
+            // IN A,(C) / INC A / JR Z, a wait for the picture on the
+            // floating bus, stays a step (drc_rt.c: its turns at once)
+            I->fwrite = FALL & ~FC; I->fread = FC;
+            return;
+        }
+#endif
         // everything else: block instructions, I/O, LD A,I... interpreted
         I->step = 1;
         if (op == 0x63 || op == 0x6B) { I->len = 4; }   // LD (nn),HL / LD HL,(nn) (ED form)
@@ -5318,6 +5328,35 @@ static int emit1(int i) {
             }
             mem_rot(op >> 3, RAM_LINEAR ? 7 : 4, RAM_LINEAR ? (uint16_t) env->ram_delta : ENV_RAM_IRAM);
             B(0x83); B(0x2E); W(SA(cycles)); B(15);
+#ifdef GGSWAN_ZX
+            if (FLAT && RAM_LINEAR && !env->no_fast) {
+                // zxswan: the ROM (0000h-3FFFh) is read, not written: the
+                // byte (two, as a word) kept on the stack and put back
+                // after the shift, its flags those of the Z80 (Arkanoid's
+                // delay loops: SRA (HL) with HL 0000h, 900 a frame, each
+                // an interpreted step before)
+                uint8_t *jd = jcc8(0xEB);                // jmp done
+                land8(j1);
+                B(0x80); B(0xFF); B(0x40);               // cmp bh, 40h
+                j1 = jcc8(0x73);                         // jae slow
+                B(0x26); B(0xFF); B(0xB7); W((uint16_t) env->ram_delta);   // push word es:[bx + d]
+                mem_rot(op >> 3, 7, (uint16_t) env->ram_delta);
+                B(0x26); B(0x8F); B(0x87); W((uint16_t) env->ram_delta);   // pop word es:[bx + d]
+                B(0x83); B(0x2E); W(SA(cycles)); B(15);
+                if (!step_cold(j1, j2, I->pc)) {
+                    uint8_t *j3 = jcc8(0xEB);
+                    land8(j1);
+                    B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
+                    B(0xC6); B(0x06); W(SA(val)); B(1);
+                    helper(DRC_H_STEP);
+                    land8(j3);
+                }
+                land8(jd);
+                hl_es = 0;
+                fkind = K_AH;
+                return 1;
+            }
+#endif
             if (!step_cold(j1, j2, I->pc)) {
                 uint8_t *j3 = jcc8(0xEB);
                 land8(j1); land8(j2);
@@ -5546,6 +5585,34 @@ static int emit1(int i) {
             cyc += 9;
             return 1;
         case 0x40: case 0x48: case 0x50: case 0x58: case 0x60: case 0x68: case 0x78:
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+            if (FLAT && !env->no_fast) {
+                // zxswan: IN r,(C) by the IN helper with BC (B the port's
+                // A8-A15: the keyboard's rows, the Kempston, the floating
+                // bus: zx.c z80_in), each before an interpreted step
+                // (Arkanoid's raster waits: 420 a frame); into r, S Z P
+                // from it, H N 0, C kept
+                uint8_t dst = r8x[(op >> 3) & 7];
+                clobber(live);
+                B(0x80); B(0xE4); B(0x01);                      // and ah, 1 (C)
+                B(0x50);                                        // push ax
+                B(0x89); B(0x0E); W(SA(arg));                   // mov [arg], cx
+                helper(DRC_H_IN);
+                B(0xA0); W(SA(val));                            // mov al, [val]
+                if (dst) { B(0x88); B(0xC0 | dst); }            // mov r, al
+                B(0x84); B(0xC0);                               // test al, al
+                B(0x9F);                                        // lahf (S Z P: as the Z80's)
+                B(0x80); B(0xE4); B(0xC4);                      // and ah, C4h
+                B(0x89); B(0xE6);                               // mov si, sp
+                B(0x36); B(0x0A); B(0x64); B(0x01);             // or ah, ss:[si + 1] (C)
+                if (dst) { B(0x36); B(0x8A); B(0x04); }         // mov al, ss:[si] (A)
+                B(0x5E);                                        // pop si
+                if (dst == X_BX || dst == 7) hl_es = 0;
+                fkind = K_AH;
+                cyc += 12;
+                return 1;
+            }
+#endif
 #ifdef GGSWAN_COLECO
             if (I->d == 3) {
                 // IN r,(C), C a controller port (known: the decoder): as

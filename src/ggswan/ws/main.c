@@ -3114,7 +3114,8 @@ GGSWAN_HOST_VISIBLE void sound_init(void) {
 /* === zxswan: the joystick, and the keyboard on the screen === */
 
 /*
- * The joypad is a joystick (OPTIONS: JOYSTICK): Kempston (port 1Fh), or
+ * The joypad is a joystick (OPTIONS: JOYSTICK, or the keyboard's last
+ * place): Kempston (port 1Fh), or
  * keys - Sinclair (6 7 8 9 0: left right down up fire), Cursor (5 6 7 8
  * 0: left down up right fire), QAOP (Q up, A down, O left, P right,
  * SPACE fire). X1-X4 (X up, right, down, left) the directions, A the
@@ -3124,15 +3125,20 @@ GGSWAN_HOST_VISIBLE void sound_init(void) {
  * top of the screen (screen 2, over the picture): the Spectrum's 40 keys in four rows of ten (> is
  * ENTER), and a row of five: CS CAPS SHIFT and SS SYMBOL SHIFT (for the
  * next key; again: off), SP the space, EN ENTER, BK BREAK (CAPS SHIFT +
- * SPACE). X1-X4 move over them, A is the finger (down while A is down), B
+ * SPACE), and the joystick: KM, SN, CR, QA or -- (none: the port 1Fh reads
+ * FFh, the joypad not a joystick), A for the next. X1-X4 move over them, A is the finger (down while A is down), B
  * is ENTER. While it is shown the joypad is not the joystick.
  */
 #define KB_PAL_SEL 15
 #define KB_PAL_GAP 13
-enum { ZX_JOY_KEMPSTON, ZX_JOY_SINCLAIR, ZX_JOY_CURSOR, ZX_JOY_QAOP, ZX_JOY_MODES };
+enum { ZX_JOY_KEMPSTON, ZX_JOY_SINCLAIR, ZX_JOY_CURSOR, ZX_JOY_QAOP, ZX_JOY_NONE, ZX_JOY_MODES };
 static uint8_t zx_joy;
 static const char __far kb_keys[] = "1234567890" "QWERTYUIOP" "ASDFGHJKL>" "ZXCVBNM   ";
 static const char __far kb_items[] = "CSSSSPENBK";
+// the last row's sixth place: the joystick (KM Kempston, SN Sinclair, CR
+// Cursor, QA QAOP, -- none), A on it the next one
+static const char __far kb_joy_items[] = "KMSNCRQA--";
+#define KB_ROW4 6
 static uint8_t kb_open, kb_row, kb_col, kb_cs, kb_ss, kb_was_a;
 static uint16_t kb_prev;
 
@@ -3153,11 +3159,12 @@ static void kb_draw(void) {
                 m[1 + c * 2] = kb_glyph(kb_keys[row * 10 + c],
                     row == kb_row && c == kb_col ? KB_PAL_SEL : FONT_PALETTE);
         } else {
-            for (uint8_t c = 0; c < 5; c++) {
+            for (uint8_t c = 0; c < KB_ROW4; c++) {
                 uint8_t pal = (kb_row == 4 && c == kb_col) || (c == 0 && kb_cs) || (c == 1 && kb_ss)
                     ? KB_PAL_SEL : FONT_PALETTE;
-                m[1 + c * 4] = kb_glyph(kb_items[c * 2], pal);
-                m[2 + c * 4] = kb_glyph(kb_items[c * 2 + 1], pal);
+                const char __far *t = c < 5 ? kb_items + c * 2 : kb_joy_items + zx_joy * 2;
+                m[1 + c * 3] = kb_glyph(t[0], pal);
+                m[2 + c * 3] = kb_glyph(t[1], pal);
             }
         }
     }
@@ -3246,6 +3253,8 @@ static uint8_t kb_frame_keys(uint16_t k) {
     zx.kempston = 0;
     if (zx_auto_load_frame())
         return 0;
+    if (zx_joy == ZX_JOY_NONE)
+        zx.kempston = 0xFF;   // (no interface: the port reads FFh)
     if (!kb_open) {
         uint8_t j = 0;
         if (k & WS_KEY_X2) j |= 0x01;
@@ -3255,7 +3264,7 @@ static uint8_t kb_frame_keys(uint16_t k) {
         if (k & WS_KEY_A) j |= 0x10;
         if (zx_joy == ZX_JOY_KEMPSTON) {
             zx.kempston = j;
-        } else {
+        } else if (zx_joy != ZX_JOY_NONE) {
             for (uint8_t b = 0; b < 5; b++)
                 if (j & (1u << b))
                     kb_char(zx_joy_keys[zx_joy - 1][b]);
@@ -3264,14 +3273,14 @@ static uint8_t kb_frame_keys(uint16_t k) {
             kb_char(zx_joy == ZX_JOY_QAOP ? '\n' : ' ');
         return 0;
     }
-    uint8_t cols = kb_row == 4 ? 5 : 10, moved = 0;
+    uint8_t cols = kb_row == 4 ? KB_ROW4 : 10, moved = 0;
     if (pressed & WS_KEY_X2) { kb_col = kb_col + 1 < cols ? kb_col + 1 : 0; moved = 1; }
     if (pressed & WS_KEY_X4) { kb_col = kb_col ? kb_col - 1 : cols - 1; moved = 1; }
     if (pressed & (WS_KEY_X1 | WS_KEY_X3)) {
         uint8_t row = (pressed & WS_KEY_X1) ? (kb_row ? kb_row - 1 : 4) : (kb_row < 4 ? kb_row + 1 : 0);
-        // (the last row has 5 places for the others' 10)
-        if (row == 4 && kb_row != 4) kb_col = kb_col / 2;
-        else if (row != 4 && kb_row == 4) kb_col = kb_col * 2;
+        // (the last row has 6 places for the others' 10: 3 tiles each)
+        if (row == 4 && kb_row != 4) kb_col = kb_col < 9 ? (uint8_t) (kb_col * 2 / 3) : KB_ROW4 - 1;
+        else if (row != 4 && kb_row == 4) kb_col = (uint8_t) (kb_col * 3 / 2);
         kb_row = row;
         moved = 1;
     }
@@ -3293,6 +3302,8 @@ static uint8_t kb_frame_keys(uint16_t k) {
             kb_char(' ');
         } else if (kb_col == 3) {
             kb_char('\n');
+        } else if (kb_col == 5) {
+            if (edge) { zx_joy = zx_joy + 1 < ZX_JOY_MODES ? zx_joy + 1 : 0; moved = 1; }
         } else {
             zx_key(0, 0, 1);   // (BREAK: CAPS SHIFT + SPACE)
             kb_char(' ');
@@ -5400,7 +5411,7 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
 #endif
 #if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
         } else if (it[i] == MI_ZX_JOY) {
-            static const char __far joy_names[] = "KEMPSTON\0SINCLAIR\0CURSOR\0QAOP";
+            static const char __far joy_names[] = "KEMPSTON\0SINCLAIR\0CURSOR\0QAOP\0NONE";
             const char __far *v = joy_names;
             for (uint8_t k = zx_joy; k; k--)
                 while (*v++) {}

@@ -179,7 +179,7 @@ static const char __far s_help_msx_2[] =
 
 static const char __far s_help_zx_1[] =
     "ZX Spectrum 48K (zxswan)\n\n"
-    "X pad, A: the joystick (OPTIONS: Kempston, Sinclair, Cursor, QAOP)\n"
+    "X pad, A: the joystick (OPTIONS: Kempston, Sinclair, Cursor, QAOP, none)\n"
     "B: SPACE (ENTER with QAOP)\n"
     "START + Y2 (Y right): the keyboard on the screen\n"
     "Y1, Y2, Y3, Y4: move the view over the picture\n\n"
@@ -189,7 +189,9 @@ static const char __far s_help_zx_1[] =
 static const char __far s_help_zx_2[] =
     "ZX Spectrum: keyboard and ROM\n\n"
     "The keyboard: X pad selects, A holds the key down, B is ENTER. "
-    "CS and SS (CAPS and SYMBOL SHIFT) are for the next key; BK is BREAK.\n\n"
+    "CS and SS (CAPS and SYMBOL SHIFT) are for the next key; BK is BREAK; "
+    "the last place is the joystick (KM Kempston, SN Sinclair, CR Cursor, "
+    "QA QAOP, -- none): A for the next.\n\n"
     "ROM: /NILESWAN/SPEC48.ROM (16 KB), your own. "
     ".sna and .z80 snapshots of the 48K (not the 128K yet); .tap tapes: "
     "LOAD \"\" is typed, the ROM's loader takes the blocks at once "

@@ -408,6 +408,13 @@ FAIL, FRAME, TRANS = syms['fail'], syms['gg_run_frame'], syms['drc_translate']
 # the run ends at nile_soft_reset (back to the menu)
 FAIL_GO = os.environ.get('WSRUN_FAILGO') == '1'
 SOFT_RESET = syms.get('nile_soft_reset', -1)
+# WSRUN_STEPPC=1: the Z80 PCs of the instructions interpreted (z80_step),
+# printed at the end
+STEP_AT = syms.get('z80_step', -1) if os.environ.get('WSRUN_STEPPC') else -1
+step_pc = collections.Counter()
+Z80MEM_AT = None
+import atexit
+atexit.register(lambda: STEP_AT != -1 and print('   steps by PC: ' + ', '.join('%04X %s %d' % (k[0], k[1], v) for k, v in step_pc.most_common(20))))
 # (a state kept and brought back: the frames; WSRUN_STCMP=1: what is not
 # as it was when kept, at the first frame run after it is brought back)
 st_snap = [None, 0]
@@ -559,6 +566,9 @@ def h_code(uc, addr, size, ud):
     if addr == SOFT_RESET:
         raise SystemExit('back to the menu (nile_soft_reset) after %d keypad reads' % (fail_in[0] - 1))
     if addr in COUNT_AT: counts[COUNT_AT[addr]] += 1
+    if addr == STEP_AT:
+        _b = uc.mem_read(syms['z80'] + 22, 2); _p = _b[0] | _b[1] << 8
+        step_pc[(_p, bytes(uc.mem_read(Z80MEM_AT(_p), 4)).hex() if Z80MEM_AT else '')] += 1
     if addr in WATCH:
         # WSRUN_WATCH=function,...: every call, with the Game Gear frame and
         # line, the bytes in the log of deferred VRAM writes and the caller
