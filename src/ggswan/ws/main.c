@@ -3149,13 +3149,46 @@ static void kb_show(uint8_t on) {
     kb_draw();
 }
 
-// a key down: its character (zx.c's table; '\n' ENTER)
+// a key down: its character (zx.c's table; '\n' ENTER), SYMBOL SHIFT
+// with it for a symbol
 static void kb_char(char c) {
     uint8_t row, bit, sh;
     if (c >= 'A' && c <= 'Z')
         c = (char) (c - 'A' + 'a');   // (no CAPS SHIFT with it)
-    if (zx_char_key(c, &row, &bit, &sh))
+    if (zx_char_key(c, &row, &bit, &sh)) {
         zx_key(row, bit, 1);
+        if (sh == 2)
+            zx_key(7, 1, 1);
+    }
+}
+
+/*
+ * A tape (.TAP): LOAD "" typed when the ROM is up (its start takes about
+ * two seconds: from frame 150), a key every 12 frames, down for 4; the
+ * keypad is not the game's meanwhile. Then the ROM's loader takes the
+ * tape's blocks at once (zx.c zx_tape_trap), read here from the disk's
+ * banks through the ROM's second window.
+ */
+static uint8_t zx_auto_load;
+static const char __far zx_load_keys[] = "j\"\"\n";
+static uint8_t zx_auto_load_frame(void) {
+    if (!zx_auto_load)
+        return 0;
+    if (gg.frame < 150)
+        return 1;
+    uint16_t t = (uint16_t) (gg.frame - 150);
+    uint8_t k = (uint8_t) (t / 12);
+    if (k >= sizeof(zx_load_keys) - 1) {
+        zx_auto_load = 0;
+        return 0;
+    }
+    if (t % 12 < 4)
+        kb_char(zx_load_keys[k]);
+    return 1;
+}
+uint8_t zx_platform_tape_byte(uint32_t pos) {
+    outportw(WS_CART_EXTBANK_ROM1_PORT, SF_DISK_BANK + (uint16_t) (pos >> 16));
+    return *(const uint8_t __far*) MK_FP(0x3000, (uint16_t) pos);
 }
 
 // the joystick's keys: right, left, down, up, fire (Kempston's bit order)
@@ -3180,6 +3213,8 @@ static uint8_t kb_frame_keys(uint16_t k) {
     kb_prev = k;
     memset(zx.keys, 0x1F, sizeof(zx.keys));
     zx.kempston = 0;
+    if (zx_auto_load_frame())
+        return 0;
     if (!kb_open) {
         uint8_t j = 0;
         if (k & WS_KEY_X2) j |= 0x01;
@@ -4108,9 +4143,9 @@ static uint16_t load_rom(const char *path) {
     if (size > GG_ROM_MAX || size < 0x400)
         fail("ROM SIZE", size);
 #ifdef GGSWAN_ZX
-    // (zxswan: the snapshot, in the disk's banks; the ROM, 16 KiB, in the
-    // system disk's)
-    if (load_bank == SF_SYS_BANK ? size != 0x4000 : size > 0x10000)
+    // (zxswan: the snapshot or the tape, in the disk's three banks; the
+    // ROM, 16 KiB, in the system disk's)
+    if (load_bank == SF_SYS_BANK ? size != 0x4000 : size > (uint32_t) (SF_SYS_BANK - SF_DISK_BANK) << 16)
         fail(load_bank == SF_SYS_BANK ? "ROM SIZE" : "FILE SIZE", size);
     zx_file_size = size;
 #elif defined(GGSWAN_SF7000)
@@ -5982,12 +6017,14 @@ int main(void) {
     // the snapshot (.SNA or .Z80, by its name), then the Spectrum's ROM:
     // the user's, /NILESWAN/SPEC48.ROM (16 KiB)
     uint32_t zx_snap_size = zx_file_size;
-    uint8_t zx_is_sna;
+    uint8_t zx_is_sna, zx_is_tap;
     {
         uint16_t l = 0;
         while (rom_path[l]) l++;
         zx_is_sna = l > 4 && rom_path[l - 4] == '.' && (rom_path[l - 3] | 0x20) == 's'
             && (rom_path[l - 2] | 0x20) == 'n' && (rom_path[l - 1] | 0x20) == 'a';
+        zx_is_tap = l > 4 && rom_path[l - 4] == '.' && (rom_path[l - 3] | 0x20) == 't'
+            && (rom_path[l - 2] | 0x20) == 'a' && (rom_path[l - 1] | 0x20) == 'p';
         static const char zx_rom_path[] = "/NILESWAN/SPEC48.ROM";
         load_bank = SF_SYS_BANK;
         load_rom(zx_rom_path);
@@ -6191,7 +6228,12 @@ int main(void) {
     zx_init(sf_ram, 0);
     outportw(WS_CART_EXTBANK_ROM0_PORT, SG_TABLE_BANK);
     outportw(WS_CART_EXTBANK_ROM1_PORT, SF_DISK_BANK);
-    {
+    if (zx_is_tap) {
+        // a tape: the ROM starts, LOAD "" is typed (kb_frame), and its
+        // loader takes the blocks (zx.c zx_tape_trap)
+        zx_tape_set(zx_snap_size);
+        zx_auto_load = 1;
+    } else {
         const char *e = zx_is_sna ? zx_load_sna(MK_FP(0x3000, 0x0000), zx_snap_size)
                                   : zx_load_z80(MK_FP(0x3000, 0x0000), zx_snap_size);
         if (e) {

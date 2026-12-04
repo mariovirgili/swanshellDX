@@ -31,7 +31,7 @@
 /*
  * Help (Gio's request, 2026-11-16): the entry after Settings in the START
  * menu. What it shows goes by the file selected: the keys of the plugin
- * that runs it (.gg, .sms, .sg, .sf, .col, .gb, .sna, .z80), or the menu's own. The texts
+ * that runs it (.gg, .sms, .sg, .sf, .col, .gb, .sna, .z80, .tap), or the menu's own. The texts
  * are here, in English, a page a string (as many lines as fit the screen
  * in either layout: twelve short ones).
  */
@@ -49,7 +49,7 @@ static const char __far s_help_menu_2[] =
     "SwanShellDX: more\n\n"
     "Y1 (Y up) held when the menu starts: the last game played again.\n"
     "Saves: a game's save is written to its .sav file when the menu starts again.\n"
-    "Help on a .gg, .sms, .sg, .sf, .col, .gb, .sna or .z80 file: that plugin's keys.";
+    "Help on a .gg, .sms, .sg, .sf, .col, .gb, .sna, .z80 or .tap file: that plugin's keys.";
 
 static const char __far s_help_gg_1[] =
     "Game Gear (ggswan)\n\n"
@@ -191,7 +191,9 @@ static const char __far s_help_zx_2[] =
     "The keyboard: X pad selects, A holds the key down, B is ENTER. "
     "CS and SS (CAPS and SYMBOL SHIFT) are for the next key; BK is BREAK.\n\n"
     "ROM: /NILESWAN/SPEC48.ROM (16 KB), your own. "
-    ".sna and .z80 snapshots of the 48K (not the 128K yet).";
+    ".sna and .z80 snapshots of the 48K (not the 128K yet); .tap tapes: "
+    "LOAD \"\" is typed, the ROM's loader takes the blocks at once "
+    "(not the loaders of a game's own).";
 
 #define HELP_MAX_PAGES 3
 typedef struct {
@@ -210,6 +212,7 @@ static const help_topic_t __far help_topics[] = {
     { s_file_ext_rom, { s_help_msx_1, s_help_msx_2, NULL } },
     { s_file_ext_sna, { s_help_zx_1, s_help_zx_2, NULL } },
     { s_file_ext_z80, { s_help_zx_1, s_help_zx_2, NULL } },
+    { s_file_ext_tap, { s_help_zx_1, s_help_zx_2, NULL } },
     { NULL, { s_help_menu_1, s_help_menu_2, NULL } },
 };
 

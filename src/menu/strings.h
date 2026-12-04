@@ -55,6 +55,7 @@ DEFINE_STRING(s_file_ext_gb, ".gb");
 DEFINE_STRING(s_file_ext_sf, ".sf");
 DEFINE_STRING(s_file_ext_sna, ".sna");
 DEFINE_STRING(s_file_ext_z80, ".z80");
+DEFINE_STRING(s_file_ext_tap, ".tap");
 DEFINE_STRING(s_file_ext_sg, ".sg");
 DEFINE_STRING(s_file_ext_col, ".col");
 DEFINE_STRING(s_file_ext_mx1, ".mx1");

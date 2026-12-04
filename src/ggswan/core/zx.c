@@ -226,6 +226,61 @@ uint8_t zx_char_key(char c, uint8_t *row, uint8_t *bit, uint8_t *shift) {
     return 0;
 }
 
+/* === The tape === */
+
+uint32_t zx_tape_size, zx_tape_pos;
+
+void zx_tape_set(uint32_t size) {
+    zx_tape_size = size;
+    zx_tape_pos = 0;
+}
+
+// LD-BYTES: A the flag wanted, carry LOAD (else VERIFY), IX where, DE how
+// many. The next block's bytes in (through z80_write: the picture's
+// cells, code written over), then on to SA/LD-RET (053Fh: the border,
+// EI, the BREAK test) as the ROM's loader returns there; carry set if all
+// of it came in with a good checksum. Past the tape's end: none, carry
+// clear (the program's own message, or LOAD again)
+void zx_tape_trap(void) {
+    uint8_t ok = 0;
+    if (z80.pc == 0x0558) {
+        // (0556h's INC D and EX AF,AF' done: the flag and carry in AF')
+        uint8_t a = z80.a, f = z80.f;
+        z80.a = z80.a_; z80.f = z80.f_;
+        z80.a_ = a; z80.f_ = f;
+        z80.d--;
+    }
+    if (zx_tape_pos + 2 <= zx_tape_size) {
+        uint16_t len = (uint16_t) (zx_platform_tape_byte(zx_tape_pos)
+                                   | zx_platform_tape_byte(zx_tape_pos + 1) << 8);
+        uint32_t b = zx_tape_pos + 2;
+        zx_tape_pos = b + len;
+        if (zx_tape_pos > zx_tape_size)
+            len = (uint16_t) (zx_tape_size - b);
+        uint16_t de = (uint16_t) (z80.d << 8 | z80.e), ix = (uint16_t) (z80.ixh << 8 | z80.ixl);
+        if (len >= 2 && zx_platform_tape_byte(b) == z80.a) {
+            uint16_t n = (uint16_t) (len - 2) < de ? (uint16_t) (len - 2) : de;
+            uint8_t sum = 0;
+            for (uint16_t k = 0; k < len; k++)
+                sum ^= zx_platform_tape_byte(b + k);
+            uint8_t load = z80.f & 1;
+            uint8_t same = 1;
+            for (uint16_t k = 0; k < n; k++) {
+                uint8_t v = zx_platform_tape_byte(b + 1 + k);
+                if (load) z80_write((uint16_t) (ix + k), v);
+                else if (z80_read((uint16_t) (ix + k)) != v) same = 0;
+            }
+            ix = (uint16_t) (ix + n);
+            de = (uint16_t) (de - n);
+            ok = de == 0 && sum == 0 && same;
+        }
+        z80.d = (uint8_t) (de >> 8); z80.e = (uint8_t) de;
+        z80.ixh = (uint8_t) (ix >> 8); z80.ixl = (uint8_t) ix;
+    }
+    z80.f = (uint8_t) ((z80.f & ~1) | ok);
+    z80.pc = 0x053F;
+}
+
 /* === Snapshots === */
 
 static void set_af(uint8_t *a, uint8_t *f, const uint8_t ZXFAR *p) {

@@ -61,6 +61,17 @@ void zx_key(uint8_t row, uint8_t bit, uint8_t down);
 /// (with CAPS SHIFT or SYMBOL SHIFT: *shift 1 or 2); 0 if none
 uint8_t zx_char_key(char c, uint8_t *row, uint8_t *bit, uint8_t *shift);
 
+/// The tape (.TAP: blocks of 2 bytes of length, then flag, data,
+/// checksum), size bytes read through zx_platform_tape_byte; 0: none.
+/// The ROM's loader, LD-BYTES (0556h, or 0558h for a loader that did its
+/// first two instructions itself), then takes the next block at once:
+/// zx_tape_trap, called by the CPU's runner when the PC is there
+void zx_tape_set(uint32_t size);
+extern uint32_t zx_tape_size, zx_tape_pos;
+#define ZX_TAPE_TRAP(pc) (zx_tape_size && ((pc) == 0x0556 || (pc) == 0x0558))
+void zx_tape_trap(void);
+uint8_t zx_platform_tape_byte(uint32_t pos);
+
 // (provided by the platform: a write to 4000h-5AFFh, the picture; may be
 // empty)
 void zx_platform_screen_write(uint16_t a);

@@ -31,6 +31,9 @@
 #include "../drc/msx_link_fast.h"
 #endif
 #include "z80.h"
+#ifdef GGSWAN_ZX
+#include "zx.h"
+#endif
 #include "../drc/drc.h"
 #include "drc_rt.h"
 
@@ -3755,6 +3758,16 @@ int32_t drc_z80_run(int32_t cycles) {
         // (no interrupt waiting: the instruction after EI needs nothing
         // special, an interrupt can only arrive after the block)
         z80.ei_pending = 0;
+#ifdef GGSWAN_ZX
+        // zxswan: the ROM's tape loader, with a tape: the block taken at
+        // once (zx.c), on at 053Fh
+        if (ZX_TAPE_TRAP(pc)) {
+            pending_link = 0;
+            zx_tape_trap();
+            z80.cycles -= 200;
+            continue;
+        }
+#endif
         // work RAM C000-DFFF: translated blocks that check their bytes
         // (key RAM_KEY); the mirror and cartridge RAM: interpreter
 #ifdef GGSWAN_SF7000

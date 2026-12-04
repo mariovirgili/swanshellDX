@@ -109,44 +109,10 @@ static void kemp_frame(uint32_t fr, const char *spec) {
     }
 }
 
-// the tape: its blocks (2 bytes of length, then flag, data, checksum)
+// the tape (zx.c zx_tape_trap: the ROM's loader given its blocks)
 static uint8_t *tap;
-static uint32_t tap_n, tap_pos;
-
-// LD-BYTES at 0556h: A the flag wanted, carry LOAD (else VERIFY), IX
-// where, DE how many. The next block: its bytes in, then on to SA/LD-RET
-// (053Fh, the border, EI, the BREAK test), as the ROM's own loader would
-// return there; carry set if it all came in
-// (at 0558h: a loader of the game's own that did 0556h's INC D and EX
-// AF,AF' itself - the flag wanted and LOAD in AF', D one more)
-static void tap_trap(uint8_t at558) {
-    uint8_t ok = 0;
-    if (at558) {
-        uint8_t a = z80.a, f = z80.f;
-        z80.a = z80.a_; z80.f = z80.f_;
-        z80.a_ = a; z80.f_ = f;
-        z80.d--;
-    }
-    if (tap_pos + 2 <= tap_n) {
-        uint16_t len = (uint16_t) (tap[tap_pos] | tap[tap_pos + 1] << 8);
-        const uint8_t *b = tap + tap_pos + 2;
-        tap_pos += 2u + len;
-        uint16_t de = (uint16_t) (z80.d << 8 | z80.e), ix = (uint16_t) (z80.ixh << 8 | z80.ixl);
-        if (len >= 2 && b[0] == z80.a) {
-            uint16_t n = (uint16_t) (len - 2) < de ? (uint16_t) (len - 2) : de;
-            uint8_t sum = 0;
-            for (uint16_t k = 0; k < len; k++) sum ^= b[k];
-            if (z80.f & 1)
-                for (uint16_t k = 0; k < n; k++) z80_write((uint16_t) (ix + k), b[1 + k]);
-            ix = (uint16_t) (ix + n);
-            de = (uint16_t) (de - n);
-            ok = de == 0 && sum == 0;
-        }
-        z80.d = (uint8_t) (de >> 8); z80.e = (uint8_t) de;
-        z80.ixh = (uint8_t) (ix >> 8); z80.ixl = (uint8_t) ix;
-    }
-    z80.f = (uint8_t) ((z80.f & ~1) | ok);
-    z80.pc = 0x053F;
+uint8_t zx_platform_tape_byte(uint32_t pos) {
+    return tap[pos];
 }
 
 static int32_t tap_run(int32_t cycles) {
@@ -157,8 +123,8 @@ static int32_t tap_run(int32_t cycles) {
                 fprintf(stderr, "rom loader pc %04X sp %04X ret %02X%02X a %02X f %02X\n", z80.pc, z80.sp, mem[(uint16_t) (z80.sp + 1)], mem[z80.sp], z80.a, z80.f);
             last = z80.pc;
         }
-        if ((z80.pc == 0x0556 || z80.pc == 0x0558) && tap) {
-            tap_trap(z80.pc == 0x0558);
+        if (ZX_TAPE_TRAP(z80.pc)) {
+            zx_tape_trap();
             cycles -= 1000;
             continue;
         }
@@ -227,7 +193,7 @@ int main(int argc, char **argv) {
     size_t l = strlen(argv[2]);
     if (l > 4 && !strcasecmp(argv[2] + l - 4, ".tap")) {
         tap = g;
-        tap_n = n;
+        zx_tape_set(n);
         gg_cpu_run = tap_run;
     } else {
         const char *e = (l > 4 && !strcmp(argv[2] + l - 4, ".sna")) ? zx_load_sna(g, n) : zx_load_z80(g, n);

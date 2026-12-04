@@ -360,6 +360,14 @@ static uint8_t force_nolink;   // the next exit must return to the runtime
 // (a helper that changes the mapping makes the runtime end the block
 // without following links: see drc_rt.c)
 
+// zxswan: the ROM's tape loader with a tape (zx.c zx_tape_trap): the
+// runtime's, never a block's nor a link's (drc_rt.c takes it there)
+#ifdef GGSWAN_ZX
+#define ZX_TRAP(a) ZX_TAPE_TRAP(a)
+#else
+#define ZX_TRAP(a) 0
+#endif
+
 static int linkable(uint16_t target) {
 #ifdef GGSWAN_MSX
     if (force_nolink) return 0;
@@ -374,7 +382,7 @@ static int linkable(uint16_t target) {
         return 0;
     return ROM_CODE_ADDR(target);   // BIOS (0000h-1FFFh) and 32 KiB ROM (8000h-FFFFh)
 #endif
-    if (FLAT) return !force_nolink;   // (one memory: an address is one block)
+    if (FLAT) return !force_nolink && !ZX_TRAP(target);   // (one memory: an address is one block)
     // (blocks in work RAM check their bytes at entry: they can be linked)
     if (!force_nolink && env->ram_blocks && target >= 0xC000 && target < 0xDFC0) return 1;
     if (force_nolink || target >= 0xC000) return 0;
@@ -991,11 +999,47 @@ static void mem_rot(uint8_t y, uint8_t rm, uint16_t disp) {
     }
 }
 
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+// zxswan: the cell of a byte of the picture (zx_video.inc)
+static uint16_t zx_cell(uint16_t a) {
+    return a >= 0x5800 ? (uint16_t) (a - 0x5800) : (uint16_t) (((a & 0x1800) >> 3) | (a & 0xFF));
+}
+// a constant address in the picture, n bytes (1 or 2): when its code map
+// says 2 (the picture, no code there) the store is done by the caller
+// after this, the cells marked here; else to *slow. 0: not the picture
+static int zx_const_screen(uint16_t addr, uint8_t n, uint8_t **slow, uint8_t **slow2) {
+    *slow2 = 0;
+    if (env->no_fast || addr < 0x4000 || (uint16_t) (addr + n - 1) >= 0x5B00)
+        return 0;
+    B(0x80); B(0x3E); W(FENV(cmap) + (addr >> SF_CMAP_SHIFT)); B(2);   // cmp byte [cmap + its 64 bytes], 2
+    *slow = jcc8(0x75);                                                   // jne slow
+    if (n == 2 && ((uint16_t) (addr + 1) >> SF_CMAP_SHIFT) != (addr >> SF_CMAP_SHIFT)) {
+        B(0x80); B(0x3E); W(FENV(cmap) + ((uint16_t) (addr + 1) >> SF_CMAP_SHIFT)); B(2);
+        *slow2 = jcc8(0x75);
+    }
+    B(0xC6); B(0x06); W(ZX_DIRTY_ADDR + zx_cell(addr)); B(1);            // mov byte [dirty + cell], 1
+    if (n == 2 && zx_cell((uint16_t) (addr + 1)) != zx_cell(addr)) {
+        B(0xC6); B(0x06); W(ZX_DIRTY_ADDR + zx_cell((uint16_t) (addr + 1))); B(1);
+    }
+    B(0xC6); B(0x06); W(ZX_ANY_ADDR); B(1);                               // mov byte [any], 1
+    return 1;
+}
+#endif
+
 // sfswan: a register's 16 bits to a constant address (LD (nn),HL): there,
 // unless one of its two bytes is in 16 that have code (the helper then,
 // byte by byte). x86 flags destroyed.
 static void flat_write16(uint16_t addr, uint8_t xr, uint8_t live) {
     clobber(live);
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    uint8_t *zs1 = 0, *zs2 = 0, *zdone = 0;
+    if (zx_const_screen(addr, 2, &zs1, &zs2)) {
+        B(0x26); B(0x89); B(0x06 | (xr << 3)); W(addr);   // mov es:[addr], reg
+        zdone = jcc8(0xEB);
+        land8(zs1);
+        if (zs2) land8(zs2);
+    }
+#endif
     uint8_t *slow = 0;
     if (((uint16_t) (addr + 1) >> SF_CMAP_SHIFT) != (addr >> SF_CMAP_SHIFT)) {
         B(0x80); B(0x3E); W(FENV(cmap) + ((uint16_t) (addr + 1) >> SF_CMAP_SHIFT)); B(0);
@@ -1020,6 +1064,9 @@ static void flat_write16(uint16_t addr, uint8_t xr, uint8_t live) {
     land8(fast);
     B(0x26); B(0x89); B(0x06 | (xr << 3)); W(addr);     // mov es:[addr], reg
     land8(done);
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    if (zdone) land8(zdone);
+#endif
 }
 
 // LD (IX + d),r / n (src: x86 8-bit register, or 0xFF with imm)
@@ -1211,6 +1258,17 @@ static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
 #endif
     if (FLAT) {
         clobber(live);
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+        uint8_t *zs1 = 0, *zs2 = 0, *zdone = 0;
+        if (zx_const_screen(addr, 1, &zs1, &zs2)) {
+            B(0x26);
+            if (src == X_AX) { B(0xA2); }
+            else { B(0x88); B(0x06 | (src << 3)); }
+            W(addr);
+            zdone = jcc8(0xEB);
+            land8(zs1);
+        }
+#endif
         B(0x80); B(0x3E); W(FENV(cmap) + (addr >> SF_CMAP_SHIFT)); B(0);   // cmp byte [cmap + its 16 bytes], 0
         uint8_t *fast = jcc8(0x74);
         B(0x88); B(0x06 | (src << 3)); W(SA(val));
@@ -1224,6 +1282,9 @@ static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
         else { B(0x88); B(0x06 | (src << 3)); }
         W(addr);
         land8(done);
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+        if (zdone) land8(zdone);
+#endif
         return;
     }
     if ((uint16_t) (addr - ENV_RAM_BASE) < ENV_RAM_WIN
@@ -10928,6 +10989,7 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
         p += K->len;
         n++;
         if (K->term == T_NONE) {
+            if (ZX_TRAP(p)) break;   // (zxswan: the tape loader, the runtime's)
             K++;
             continue;
         }
@@ -10943,7 +11005,7 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
 #elif defined(GGSWAN_MSX)
                 int seen = t >= 0xC000 || ((t ^ pc) & 0xE000) || MSX_HLE(t) || MSX_SLICE_BOUNDARY(t);
 #else
-                int seen = t >= 0xC000 || ((t ^ pc) & 0xC000 && t >= 0x4000);
+                int seen = t >= 0xC000 || ((t ^ pc) & 0xC000 && t >= 0x4000) || ZX_TRAP(t);
 #endif
                 if (!seen) {
                     for (const ins_t *S = ins; S <= K; S++)
@@ -10965,7 +11027,7 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                 && !((K->nn ^ pc) & 0xE000) && K->nn < 0xC000 && !MSX_HLE(K->nn) && !MSX_SLICE_BOUNDARY(K->nn)) {
 #else
             if (!env->no_inline && K->op == 0xCD && !inlined && n + CALL_INLINE_MAX + 2 < max_n
-                && !(((K->nn ^ pc) & 0xC000) && K->nn >= 0x4000) && K->nn < 0xC000) {
+                && !(((K->nn ^ pc) & 0xC000) && K->nn >= 0x4000) && K->nn < 0xC000 && !ZX_TRAP(K->nn)) {
 #endif
                 // CALL nn to a short routine (no jumps out of it, ends with RET):
                 // its instructions follow inline (once per block)
