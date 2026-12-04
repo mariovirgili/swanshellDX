@@ -696,20 +696,26 @@ static void cold_emit_all(void) {
             /* Experimental Low-RAM fast path; no change to the IRAM hot path.
              * Address in BX or SI; DI scratch; slot key checked at execution. */
             if (!env->no_fast) {
+                /*
+                 * (Not E000h-FFFFh: the work RAM test before the jump here
+                 * took those, so no page 7 test. ES for HL, hl_es 1, with
+                 * the address in BX: its page's segment, 1000h for RAM,
+                 * the page the key tests: written through it as it is, as
+                 * L'Abbaye's and Thexder's LD B,(HL) / OR B / LD (HL),A.)
+                 */
+                uint8_t es_hl = c->a == X_BX && c->d == 1;
                 B(0x89); B(0xC7 | (c->a << 3)); // mov di, addr
                 B(0xC1); B(0xEF); B(13);       // shr di, 13
-                B(0x83); B(0xFF); B(7);        // never alias top IRAM through PSRAM
-                uint8_t *top = jcc8(0x74);
                 B(0x80); B(0xBD); W(SA(msx_keys)); B(0xFF); // cmp byte [di+keys], FFh
                 uint8_t *slow = jcc8(0x75);
-                B(0x06); B(0x68); W(0x1000); B(0x07); // push es; push 1000h; pop es
+                if (!es_hl) { B(0x06); B(0x68); W(0x1000); B(0x07); } // push es; push 1000h; pop es
                 B(0x26);
                 uint8_t rm = c->a == X_BX ? 7 : 4;
                 if (c->b == 0xFF) { B(0xC6); B(rm); B(c->imm); }
                 else { B(0x88); B(rm | (c->b << 3)); }
-                B(0x07); // restore ES
+                if (!es_hl) B(0x07); // restore ES
                 uint8_t *done = jcc8(0xEB);
-                land8(top); land8(slow);
+                land8(slow);
                 if (c->b == 0xFF) { B(0xC6); B(0x06); W(SA(val)); B(c->imm); }
                 else { B(0x88); B(0x06 | (c->b << 3)); W(SA(val)); }
                 B(0x89); B(0x06 | (c->a << 3)); W(SA(arg));
