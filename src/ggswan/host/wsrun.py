@@ -241,6 +241,30 @@ def cost(code):
     return c
 
 st = {'cyc': 0, 'frame': 0}
+# WSRUN_RT=1: the WS interrupts in real time (vertical blank at line 144,
+# the line match at port 03h's line), through the vector table, at the
+# cycle they come (as estimated): a HLT waits for the next one. Without
+# it a HLT counts as a vertical blank and the end of the screen at once.
+# WSRUN_RTLOG=1: each interrupt and each change of frame_waiting, by line
+RT = os.environ.get('WSRUN_RT'); RTLOG = os.environ.get('WSRUN_RTLOG')
+rt = {'line': 0, 'abs': 0, 'pend': 0}
+def rt_total():
+    return ports[0x16] + 1 if ports[0x16] else 159
+def rt_lines_to(abs_line):
+    # every line from the last one seen to abs_line: the events latched
+    t = rt_total()
+    while rt['abs'] < abs_line:
+        rt['abs'] += 1
+        l = rt['abs'] % t
+        if l == ports[0x03]: ports[0xB4] |= 0x10
+        if l == 144: ports[0xB4] |= 0x40; rt['stuck'] = 0
+# WSRUN_RTLOSE=1: a line match pending when the VBlank is served is not
+# served until the next VBlank (as the console seemed to do, patch 369)
+RTLOSE = os.environ.get('WSRUN_RTLOSE')
+def rt_due():
+    m = ports[0xB4] & ports[0xB2] & 0x50
+    if rt.get('stuck'): m &= ~0x10
+    return m
 CLIX = os.environ.get('WSRUN_CLI')
 cli_st = [0, '']; cli_n = collections.Counter(); cli_sum = collections.Counter(); cli_max = collections.Counter()
 OPSPREV = {}
@@ -276,6 +300,7 @@ def h_out(uc, port, size, value, ud):
     for i in range(size):
         p = (port + i) & 255; v = (value >> (8 * i)) & 255
         ports[p] = v
+        if p == 0xB6: ports[0xB4] &= ~v & 255
         if p in (0xC1, 0xC2, 0xC3, 0xD0, 0xD2, 0xD4):
             bank[BANKPORT[p]] = (bank[BANKPORT[p]] & 0xFF00) | v
         elif p in (0xD1, 0xD3, 0xD5):
@@ -614,6 +639,13 @@ def h_code(uc, addr, size, ud):
         fr = st['frame']
         if st_snap[1] and st_snap[0] and os.environ.get('WSRUN_STCMP'): st_compare()
         if fr in KEYS: pending_keys[0] = KEYS[fr]
+        # WSRUN_HZ=60|75|50: the VIDEO page's REFRESH, set at the first frame
+        if fr == 1 and os.environ.get('WSRUN_HZ'):
+            m = {'60': 0, '75': 1, '50': 2}[os.environ['WSRUN_HZ']]
+            v = (200, 158, 238)[m]
+            ports[0x16] = v; ports[0x17] = v - 3
+            uc.mem_write(syms['refresh_mode'], bytes([m])); uc.mem_write(syms['refresh_lines'], bytes([v + 1]))
+            uc.mem_write(syms['frame_earn'], ((7547, 5992, 9007)[m]).to_bytes(2, 'little'))
         if os.environ.get('WSRUN_ZXDBG'):
             z = bytes(uc.mem_read(syms['zx'], 16))
             print('frame', fr, 'zx', z.hex(), 'z80', bytes(uc.mem_read(syms['z80'], 40)).hex())
@@ -657,6 +689,11 @@ def h_code(uc, addr, size, ud):
         if jst[0] and addr != jst[1]: c += jst[0]     # the jump before this one was taken
         jst[0] = ex; jst[1] = addr + size; jst[2] = addr
     st['cyc'] += c
+    if RT:
+        a_l = st['cyc'] // 256
+        if a_l != rt['abs']: rt_lines_to(a_l)
+        if rt_due() and not rt['pend'] and uc.reg_read(UC_X86_REG_EFLAGS) & 0x200:
+            rt['pend'] = 1; uc.emu_stop()
     if STUBPROF and CODE_BASE <= addr < CODE_END and (addr & 0xFFFF) < 0x1110 and st['frame'] >= STUBPROF:
         stubprof[addr & 0xFFFF] += c; stubprof_n[addr & 0xFFFF] += 1
     # WSRUN_STUCK=cycles: a frame that takes more than that many (a loop
@@ -902,6 +939,29 @@ uc.mem_write(0x3EFC, b'\0\0\0\0')
 uc.reg_write(UC_X86_REG_SS, 0); uc.reg_write(UC_X86_REG_SP, 0x3EFC)
 uc.reg_write(UC_X86_REG_DS, 0); uc.reg_write(UC_X86_REG_ES, 0)
 uc.reg_write(UC_X86_REG_CS, cs)
+def rt_inject(cs, ip):
+    m = rt_due()
+    b = 6 if m & 0x40 else 4
+    if RTLOSE and b == 6 and ports[0xB4] & 0x10: rt['stuck'] = 1
+    v = (ports[0xB0] & 0xF8) + b
+    vec = bytes(uc.mem_read(v * 4, 4))
+    fl = uc.reg_read(UC_X86_REG_EFLAGS) & 0xFFFF
+    sp = uc.reg_read(UC_X86_REG_SP); ss = uc.reg_read(UC_X86_REG_SS)
+    for w in (fl, cs, ip):
+        sp = (sp - 2) & 0xFFFF
+        uc.mem_write((ss << 4) + sp, w.to_bytes(2, 'little'))
+    uc.reg_write(UC_X86_REG_SP, sp)
+    uc.reg_write(UC_X86_REG_EFLAGS, uc.reg_read(UC_X86_REG_EFLAGS) & ~0x300)
+    uc.reg_write(UC_X86_REG_CS, vec[2] | vec[3] << 8)
+    uc.reg_write(UC_X86_REG_IP, vec[0] | vec[1] << 8)
+    st['cyc'] += 32
+    if RTLOG:
+        print('RT frame %d line %d: %s (from %s)' % (st['frame'], (st['cyc'] // 256) % rt_total(), 'VBLANK' if b == 6 else 'LINE %d' % ports[3], fname((cs << 4) + ip)))
+if RTLOG:
+    def h_fw(uc, access, addr, size, value, ud):
+        print('RT frame %d line %d: frame_waiting = %d in %s' % (st['frame'], (st['cyc'] // 256) % rt_total(), value & 255,
+              fname((uc.reg_read(UC_X86_REG_CS) << 4) + uc.reg_read(UC_X86_REG_IP))))
+    uc.hook_add(UC_HOOK_MEM_WRITE, h_fw, begin=FW, end=FW)
 start = (cs << 4) + ip
 while st['frame'] < FRAMES:
     try:
@@ -914,6 +974,13 @@ while st['frame'] < FRAMES:
     a = (cs << 4) + ip
     if remap_pend[0]:
         remap_pend[0] = 0; remap(); start = a
+        continue
+    if RT and rt['pend']:
+        rt['pend'] = 0
+        start = a
+        if rt_due() and uc.reg_read(UC_X86_REG_EFLAGS) & 0x200:
+            rt_inject(cs, ip)
+            start = (uc.reg_read(UC_X86_REG_CS) << 4) + uc.reg_read(UC_X86_REG_IP)
         continue
     if uc.mem_read(a - 1, 1)[0] == 0xF4:   # HLT
         if DUMP:
@@ -943,6 +1010,17 @@ while st['frame'] < FRAMES:
             if gf and gf % EVERY == 0 and gf not in shot:
                 shot.add(gf)
                 open('%s_%05d.wsd' % (SHOT, gf), 'wb').write(bytes(uc.mem_read(0, 0x10000)) + bytes(ports))
+        if RT:
+            if not uc.reg_read(UC_X86_REG_EFLAGS) & 0x200:
+                raise SystemExit('HLT with interrupts off at %04X:%04X' % (cs, ip))
+            n = 0
+            while not rt_due():
+                st['cyc'] = (st['cyc'] // 256 + 1) * 256
+                rt_lines_to(st['cyc'] // 256); n += 1
+                if n > 1000: raise SystemExit('HLT: no interrupt enabled comes (B2 %02X, 03 %02X)' % (ports[0xB2], ports[3]))
+            rt_inject(cs, ip)
+            start = (uc.reg_read(UC_X86_REG_CS) << 4) + uc.reg_read(UC_X86_REG_IP)
+            continue
         uc.mem_write(FC, (7547 * 2).to_bytes(2, 'little'))
         uc.mem_write(FW, b'\0')
         if 'pal_wait' in syms and uc.mem_read(syms['pal_wait'], 1)[0]:
