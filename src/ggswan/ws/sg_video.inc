@@ -378,6 +378,8 @@ static inline void sg_unref(uint16_t s) {
     }
 }
 
+#define SG_MOVED 0x8000u   // (in sg_slot_key of an old slot: its new one)
+
 // a slot for a key that has none: the one that waited longest
 static uint16_t sg_alloc(uint16_t key) {
     while (sg_ring_n) {
@@ -388,8 +390,8 @@ static uint16_t sg_alloc(uint16_t key) {
         sg_slot_fl[s] &= ~1;
         if (sg_slot_ref[s])
             continue;   // (shown again since it came here)
-        if (sg_slot_key[s] != SG_NONE)
-            sg_slot_of[sg_slot_key[s]] = SG_NONE;
+        if (sg_slot_key[s] != SG_NONE && !(sg_slot_key[s] & SG_MOVED))
+            sg_slot_of[sg_slot_key[s]] = SG_NONE;   // (moved: sg_pool_remake)
         sg_slot_key[s] = key;
         sg_slot_of[key] = s;
         sg_convert(s, key);
@@ -407,66 +409,63 @@ static uint16_t sg_alloc(uint16_t key) {
  * (patch 367), the mountains changed over a few frames, piece by piece.
  * The keys stay the same here. Each slot shown gets a free slot of its
  * own, its tile made there from the new table while the screen still
- * shows the old ones; then the map is moved to them in one pass and the
- * old slots go back to the ring. Slots shown nowhere forget their keys.
- * When the free slots run out, the rest are made again in place.
+ * shows the old ones (patch 368); then sg_relayout moves each character
+ * to its new slot and its name of now together, and the old slots go
+ * back to the ring (sg_pool_remake_end). The map was first moved to the
+ * new slots with the old names (368-372): BC's ground goes back 6
+ * pixels when the table goes from 3 to 0, the names 8 forward with it,
+ * and that state showed for a WS screen until the relayout (seen on the
+ * console and in nileswan-emu, and in wsrun with real-time interrupts).
+ * Slots shown nowhere forget their keys. When the free slots run out,
+ * the rest are made again in place.
  */
-#define SG_MOVED 0x8000u   // (in sg_slot_key of an old slot: its new one)
+static uint8_t sg_remade;   // (sg_pool_remake_end after the relayout)
 static void sg_pool_remake(void) {
-    uint8_t moved = 0;
+    // (the tiles shown nowhere, of the old table: forgotten first, or the
+    // relayout would take them for their keys)
+    for (uint16_t s = 0; s < SG_NSLOT; s++) {
+        uint16_t key = sg_slot_key[s];
+        if (key != SG_NONE && !(key & SG_MOVED) && !sg_slot_ref[s]) {
+            sg_slot_of[key] = SG_NONE;
+            sg_slot_key[s] = SG_NONE;
+        }
+    }
     for (uint16_t s = 0; s < SG_NSLOT; s++) {
         uint16_t key = sg_slot_key[s];
         if (key == SG_NONE || (key & SG_MOVED) || !sg_slot_ref[s] || (sg_slot_fl[s] & 4))
             continue;   // (4: a new slot of this pass)
-        uint16_t s2 = sg_alloc(key);   // (slot_of[key] = s2 from here)
+        uint16_t s2 = sg_alloc(key);   // (made there; slot_of[key] = s2)
         if (s2 == SG_NONE) {
             sg_slot_of[key] = s;
             sg_convert(s, key);
             continue;
         }
-        sg_convert(s2, key);
-        sg_slot_ref[s2] = sg_slot_ref[s];
         sg_slot_fl[s2] |= 4;
         sg_slot_key[s] = SG_MOVED | s2;
-        moved = 1;
     }
-    if (moved) {
-        // the map to the new slots: the old tiles stay as they were until
-        // then, so the screen shows either the old picture or the new one
-        // (only the view's cells have entries; a run of the same tile, as
-        // the sky, looked up once: the pass must keep ahead of the WS's
-        // drawing, or a frame shows part of the picture moved and part
-        // not)
-        uint16_t last_e = SG_BLANK, last_n = SG_BLANK;
-        for (uint8_t row = sg_r0; row <= sg_r1 && row < 32; row++) {
-            uint16_t *m = &map1[row * 32 + sg_c0];
-            for (uint8_t col = sg_c0; col <= sg_c1 && col < 32; col++, m++) {
-                uint16_t e = *m;
-                if (e == SG_BLANK)
-                    continue;
-                if (e != last_e) {
-                    uint16_t k = sg_slot_key[sg_entry_slot(e)];
-                    last_e = e;
-                    last_n = (k != SG_NONE && (k & SG_MOVED)) ? sg_slot_entry(k & ~SG_MOVED) : e;
-                }
-                *m = last_n;
-            }
-        }
-    }
+    sg_remade = 1;
+}
+
+// after sg_relayout: the old slots (shown nowhere now) back to the ring,
+// the new ones no character took there too, keeping their tiles
+static void sg_pool_remake_end(void) {
+    sg_remade = 0;
     for (uint16_t s = 0; s < SG_NSLOT; s++) {
         uint16_t key = sg_slot_key[s];
+        uint8_t fresh = sg_slot_fl[s] & 4;
         sg_slot_fl[s] &= ~4;
-        if (key == SG_NONE)
+        if (key == SG_NONE || sg_slot_ref[s])
             continue;
         if (key & SG_MOVED) {
-            // (an old slot: free, back to the ring)
             sg_slot_key[s] = SG_NONE;
-            sg_slot_ref[s] = 1;
-            sg_unref(s);
-        } else if (!sg_slot_ref[s]) {
+        } else if (!fresh) {
+            // (a tile of the old table: forgotten)
             sg_slot_of[key] = SG_NONE;
             sg_slot_key[s] = SG_NONE;
+            continue;   // (in the ring already: unref'd)
         }
+        sg_slot_ref[s] = 1;
+        sg_unref(s);   // (to the ring, if not there yet)
     }
 }
 
@@ -1744,6 +1743,8 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     }
     if (redo) {
         sg_relayout();
+        if (sg_remade)
+            sg_pool_remake_end();
     } else if (sg_any) {
         if (sg_m != 4) {
             uint8_t names[16];

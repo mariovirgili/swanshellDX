@@ -662,6 +662,9 @@ def h_code(uc, addr, size, ud):
         if fr in WS_KEYS: ws_keys[0] = WS_KEYS[fr]
         if os.environ.get('WSRUN_STDBG') and 'st_held' in syms and fr % 10 == 0: print('ST', fr, ws_keys[0], [uc.mem_read(syms[n], 1)[0] for n in ('st_held', 'st_req', 'st_wait', 'st_t0', 'vblanks')])
         if SF_TYPE: sf_type(fr)
+        # (WSRUN_SHOTF=1: the shots at each frame's start, not at a HLT)
+        if SHOT and os.environ.get('WSRUN_SHOTF') and fr % EVERY == 0:
+            open('%s_%05d.wsd' % (SHOT, fr), 'wb').write(bytes(uc.mem_read(0, 0x10000)) + bytes(ports))
         if fr % EVERY == 0: report(fr)
         if fr >= FRAMES: uc.emu_stop()
     if DYNX:
@@ -943,6 +946,11 @@ def rt_inject(cs, ip):
     m = rt_due()
     b = 6 if m & 0x40 else 4
     if RTLOSE and b == 6 and ports[0xB4] & 0x10: rt['stuck'] = 1
+    # (WSRUN_SHOTV=1: a shot at every VBlank, numbered by the WS screen:
+    # what the screen held as it ended)
+    if b == 6 and SHOT and os.environ.get('WSRUN_SHOTV') and st['frame'] >= int(os.environ.get('WSRUN_SHOTV')):
+        rt['scr'] = rt.get('scr', 0) + 1
+        open('%s_%05d.wsd' % (SHOT, rt['scr']), 'wb').write(bytes(uc.mem_read(0, 0x10000)) + bytes(ports))
     v = (ports[0xB0] & 0xF8) + b
     vec = bytes(uc.mem_read(v * 4, 4))
     fl = uc.reg_read(UC_X86_REG_EFLAGS) & 0xFFFF
