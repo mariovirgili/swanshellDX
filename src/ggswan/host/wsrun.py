@@ -257,12 +257,16 @@ PCSYM = syms['z80'] + 22   # z80.pc
 # X1-X4, 100-800 Y1-Y4): what main.c's read_keys does with them (sfswan's
 # keyboard on the screen)
 WS_KEYS = dict((int(x.split(':')[0]), int(x.split(':')[1], 16)) for x in os.environ.get('WSRUN_WSKEYS', '').split(',') if x)
+fail_in = [0]
 ws_keys = [WS_KEYS.get(0, 0)]   # (frame 0: held while the plugin starts)
 def h_in(uc, port, size, ud):
     if port == 0x02: return int(st['cyc'] // 256) % (ports[0x16] + 1 if ports[0x16] else 159)   # (LCD_VTOTAL: refresh.h)
     if port == 0xB5:
         # the keypad, a group at a time (ws_keypad_scan): WSRUN_WSKEYS
         k, g = ws_keys[0], ports[0xB5]
+        if fail_in[0]:
+            # (WSRUN_FAILGO: no key for 30 reads, then A)
+            fail_in[0] += 1; k = 0x004 if fail_in[0] > 90 else 0
         return (g & 0xF0) | ((k >> 8) & 15 if g & 0x10 else 0) | ((k >> 4) & 15 if g & 0x20 else 0) | (k & 15 if g & 0x40 else 0)
     if port == 0xE4: return 0xFFFF
     if port == 0xA0: return 0x86   # (Color)   # (nileswan: segment mask)
@@ -400,6 +404,10 @@ def sd(name):
 pf_file = [None]
 SD = {syms[n]: n for n in ('f_mount', 'f_open', 'f_read', 'f_close', 'f_write', 'f_stat') if n in syms}
 FAIL, FRAME, TRANS = syms['fail'], syms['gg_run_frame'], syms['drc_translate']
+# WSRUN_FAILGO=1: fail() not stopped at: its wait for A runs (WSRUN_WSKEYS),
+# the run ends at nile_soft_reset (back to the menu)
+FAIL_GO = os.environ.get('WSRUN_FAILGO') == '1'
+SOFT_RESET = syms.get('nile_soft_reset', -1)
 # (a state kept and brought back: the frames; WSRUN_STCMP=1: what is not
 # as it was when kept, at the first frame run after it is brought back)
 st_snap = [None, 0]
@@ -545,7 +553,11 @@ def h_code(uc, addr, size, ud):
     if addr == FAIL:
         ax, dx, cx = (uc.reg_read(r) for r in (UC_X86_REG_AX, UC_X86_REG_DX, UC_X86_REG_CX))
         txt = bytes(uc.mem_read((dx << 4) + ax, 16)).split(b'\0')[0]
-        raise SystemExit('fail(%r, %04X)' % (txt, cx))
+        if not FAIL_GO:
+            raise SystemExit('fail(%r, %04X)' % (txt, cx))
+        print('fail(%r, %04X): waiting for A' % (txt, cx)); fail_in[0] = 1
+    if addr == SOFT_RESET:
+        raise SystemExit('back to the menu (nile_soft_reset) after %d keypad reads' % (fail_in[0] - 1))
     if addr in COUNT_AT: counts[COUNT_AT[addr]] += 1
     if addr in WATCH:
         # WSRUN_WATCH=function,...: every call, with the Game Gear frame and

@@ -313,11 +313,42 @@ static void text_kb(const char __far *label, uint32_t bytes) {
     text_print(t);
 }
 
-static void fail(const char __far *what, uint32_t code) {
-    if (text_y > 15) text_y = 15;   // (both lines on screen)
+// back to the menu (nileswan soft reset: the menu starts again and writes
+// the cartridge RAM, in SRAM, to the game's .sav)
+__attribute__((noinline, noreturn)) static void to_menu(void) {
+    ia16_disable_irq();
+    outportb(WS_SDMA_CTRL_PORT, 0);
+    outportb(WS_SOUND_CH_CTRL_PORT, 0);
+    outportb(WS_DISPLAY_CTRL_PORT, 0);
+    refresh_restore();   // (the menu's screen at the WonderSwan's own 75 Hz)
+    // the cartridge as the menu's own soft reset finds it: the RAM window
+    // back on SRAM, no SPI device selected, cartridge features as at power
+    // on (the plugin set them for the Game Gear)
+    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+    outportw(WS_CART_EXTBANK_RAM_PORT, 0);
+    outportw(WS_CART_EXTBANK_ROM0_PORT, 0xFFFF);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, 0xFFFF);
+    outportw(IO_NILE_SPI_CNT, NILE_SPI_CLOCK_CART | NILE_SPI_DEV_NONE);
+    outportb(IO_NILE_EMU_CNT, 0);
+    nile_soft_reset();
+    while (1) {}
+}
+
+// a frame's wait by the line counter (no interrupt needed)
+static void fail_wait(void) {
+    while (inportb(WS_DISPLAY_LINE_PORT) == 144) {}
+    while (inportb(WS_DISPLAY_LINE_PORT) != 144) {}
+}
+
+// the reason, then A: back to the menu
+__attribute__((noinline, noreturn)) static void fail(const char __far *what, uint32_t code) {
+    if (text_y > 13) text_y = 13;   // (the three lines on screen)
     text_print("ERROR");
     text_hex(what, code);
-    while (1) {}
+    text_print("A: BACK TO THE MENU");
+    while (ws_keypad_scan() & WS_KEY_A) fail_wait();
+    while (!(ws_keypad_scan() & WS_KEY_A)) fail_wait();
+    to_menu();
 }
 
 #endif
@@ -4530,21 +4561,7 @@ static void exit_check(uint16_t k) {
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
     dyn_save();
 #endif
-    ia16_disable_irq();
-    outportb(WS_SDMA_CTRL_PORT, 0);
-    outportb(WS_SOUND_CH_CTRL_PORT, 0);
-    outportb(WS_DISPLAY_CTRL_PORT, 0);
-    refresh_restore();   // (the menu's screen at the WonderSwan's own 75 Hz)
-    // the cartridge as the menu's own soft reset finds it: the RAM window
-    // back on SRAM, no SPI device selected, cartridge features as at power
-    // on (the plugin set them for the Game Gear)
-    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-    outportw(WS_CART_EXTBANK_RAM_PORT, 0);
-    outportw(WS_CART_EXTBANK_ROM0_PORT, 0xFFFF);
-    outportw(WS_CART_EXTBANK_ROM1_PORT, 0xFFFF);
-    outportw(IO_NILE_SPI_CNT, NILE_SPI_CLOCK_CART | NILE_SPI_DEV_NONE);
-    outportb(IO_NILE_EMU_CNT, 0);
-    nile_soft_reset();
+    to_menu();
 }
 
 #ifdef ST_STATES

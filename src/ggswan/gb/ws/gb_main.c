@@ -228,12 +228,12 @@ static void wait_vblank(void) {
     while (inportb(WS_DISPLAY_LINE_PORT) != 144) {}
 }
 
-// the reason, then any key: back to the menu
+// the reason, then A: back to the menu
 static void fail(const char __far *what, uint32_t v) {
     text_hex(what, v);
-    text_print("PRESS A KEY");
-    while (ws_keypad_scan()) wait_vblank();
-    while (!ws_keypad_scan()) wait_vblank();
+    text_print("A: BACK TO THE MENU");
+    while (ws_keypad_scan() & WS_KEY_A) wait_vblank();
+    while (!(ws_keypad_scan() & WS_KEY_A)) wait_vblank();
     leave();
 }
 
