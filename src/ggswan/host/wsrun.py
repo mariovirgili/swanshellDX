@@ -420,6 +420,10 @@ SOFT_RESET = syms.get('nile_soft_reset', -1)
 # WSRUN_STEPPC=1: the Z80 PCs of the instructions interpreted (z80_step),
 # printed at the end
 STEP_AT = syms.get('z80_step', -1) if os.environ.get('WSRUN_STEPPC') else -1
+# WSRUN_WRADDR=1: the addresses of the WRITE helper's calls (printed at the end)
+WRADDR_AT = syms.get('drc_helper_op', -1) if os.environ.get('WSRUN_WRADDR') else -1
+wr_addr = collections.Counter()
+atexit.register(lambda: WRADDR_AT != -1 and print('   writes by address: ' + ', '.join('%04X %d' % (k, v) for k, v in wr_addr.most_common(24))))
 step_pc = collections.Counter()
 Z80MEM_AT = None
 import atexit
@@ -577,6 +581,9 @@ def h_code(uc, addr, size, ud):
     if addr == SOFT_RESET:
         raise SystemExit('back to the menu (nile_soft_reset) after %d keypad reads' % (fail_in[0] - 1))
     if addr in COUNT_AT: counts[COUNT_AT[addr]] += 1
+    if addr == WRADDR_AT:
+        _d = bytes(uc.mem_read(syms['drc_st'] + 18, 4))
+        if _d[0] == 1: wr_addr[(_d[2] | _d[3] << 8)] += 1
     if addr == STEP_AT:
         _b = uc.mem_read(syms['z80'] + 22, 2); _p = _b[0] | _b[1] << 8
         step_pc[(_p, bytes(uc.mem_read(Z80MEM_AT(_p), 4)).hex() if Z80MEM_AT else '')] += 1

@@ -1239,7 +1239,10 @@ static int map_write_safe(uint16_t addr) {
 
 static void write_const(uint16_t addr, uint8_t src, uint8_t live) {
 #if defined(GGSWAN_MSX) && defined(MSX_LOW_RAM_NATIVE)
-    if (!env->no_fast && addr < 0xE000u) {
+    // (C000h-DFFFh only: below, the mappers' registers, which the native
+    // bank switches further on take - Parodius's SCC writes went to the
+    // helper with all of 0000h-DFFFh here)
+    if (!env->no_fast && addr >= 0xC000u && addr < 0xE000u) {
         clobber(live);
         B(0x80); B(0x3E); W(SA(msx_keys) + (addr >> 13)); B(0xFF);
         uint8_t *slow = jcc8(0x75);

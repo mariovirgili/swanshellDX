@@ -51,7 +51,7 @@ DEFINES		+= -DGGSWAN_SG1000 -DGGSWAN_COLECO
 ROM		:= dist/NILESWAN/PLUG_CV.BIN
 else ifeq ($(MSX),1)
 NAME		:= msxswan
-DEFINES		+= -DGGSWAN_SG1000 -DGGSWAN_MSX $(MSX_OPT_FLAGS)
+DEFINES		+= -DGGSWAN_SG1000 -DGGSWAN_MSX -DMSX_LOW_RAM_NATIVE $(MSX_OPT_FLAGS)
 ROM		:= dist/NILESWAN/PLUG_MSX.BIN
 else ifeq ($(GB),1)
 # GB=1: gbswan, the Game Boy plugin: its own sources (src/ggswan/gb), none
