@@ -5374,6 +5374,7 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
         menu_text(6, 2, pb);
         menu_text(8, 2, "CREATED BY CLAUDE");
         menu_text(10, 2, "WITH GIO-74");
+        menu_text(14, 2, "A: QUIT TO THE MENU");
         menu_text(16, 2, "B: BACK");
         return;
     }
@@ -5739,6 +5740,15 @@ static void menu_run(void) {
         } else if ((p & WS_KEY_X3) && sel + 1 < n) {
             sel++;
         } else if (p & (WS_KEY_A | WS_KEY_X2 | WS_KEY_X4)) {
+            if (page == MP_ABOUT && (p & WS_KEY_A)) {
+                // back to the menu from here too: a game too slow for
+                // START + Y1 (Y up) held a second (exit_check's way)
+#ifdef ST_STATES
+                outportb(WS_SOUND_CH_CTRL_PORT, 0);
+                dyn_save();
+#endif
+                to_menu();
+            }
             if (page == MP_ABOUT || !n)
                 continue;
             uint8_t item = it[sel];

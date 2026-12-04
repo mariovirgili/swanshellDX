@@ -5337,6 +5337,31 @@ static int emit1(int i) {
                 // an interpreted step before)
                 uint8_t *jd = jcc8(0xEB);                // jmp done
                 land8(j1);
+                // the picture (code map 2: DI its index, mem_check): the
+                // shift in place, the cell marked (as flat_write; AH, the
+                // flags, kept). Commando scrolls with RL (HL) there, 860
+                // a frame, each an interpreted step before
+                B(0x80); B(0xBD); W(FENV(cmap)); B(2);   // cmp byte [di + cmap], 2
+                uint8_t *notscr = jcc8(0x75);            // jne notscr
+                mem_rot(op >> 3, 7, (uint16_t) env->ram_delta);
+                B(0x50);                                 // push ax
+                B(0x89); B(0xD8);                        // mov ax, bx
+                B(0x3D); W(0x5800);                      // cmp ax, 5800h
+                uint8_t *attr = jcc8(0x73);              // jae attr
+                B(0x25); W(0x18FF);                      // and ax, 18FFh
+                B(0xC0); B(0xEC); B(3);                  // shr ah, 3
+                uint8_t *cell = jcc8(0xEB);              // jmp cell
+                land8(attr);
+                B(0x2D); W(0x5800);                      // sub ax, 5800h
+                land8(cell);
+                B(0x97);                                 // xchg ax, di
+                B(0x58);                                 // pop ax
+                B(0xC6); B(0x85); W(ZX_DIRTY_ADDR); B(1);   // mov byte [di + dirty], 1
+                B(0xC6); B(0x06); W(ZX_ANY_ADDR); B(1);  // mov byte [any], 1
+                B(0x83); B(0x2E); W(SA(cycles)); B(15);
+                land8(jd);                               // (RAM's, here: a short jump reaches)
+                uint8_t *jd2 = jcc8(0xEB);               // jmp done
+                land8(notscr);
                 B(0x80); B(0xFF); B(0x40);               // cmp bh, 40h
                 j1 = jcc8(0x73);                         // jae slow
                 B(0x26); B(0xFF); B(0xB7); W((uint16_t) env->ram_delta);   // push word es:[bx + d]
@@ -5351,7 +5376,7 @@ static int emit1(int i) {
                     helper(DRC_H_STEP);
                     land8(j3);
                 }
-                land8(jd);
+                land8(jd2);
                 hl_es = 0;
                 fkind = K_AH;
                 return 1;

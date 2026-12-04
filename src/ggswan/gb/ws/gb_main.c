@@ -999,6 +999,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         menu_put(6, 2, pb);
         menu_put(8, 2, "CREATED BY CLAUDE");
         menu_put(10, 2, "WITH GIO-74");
+        menu_put(14, 2, "A: QUIT TO THE MENU");
         menu_put(16, 2, "B: BACK");
         return;
     }
@@ -1103,6 +1104,7 @@ static void menu_run(void) {
         } else if ((p & WS_KEY_X3) && sel + 1 < n) {
             sel++;
         } else if (p & (WS_KEY_A | WS_KEY_X2 | WS_KEY_X4)) {
+            if (page == MP_ABOUT && (p & WS_KEY_A)) leave();   // (as START + Y1: a game too slow for it)
             if (page == MP_ABOUT || !n) continue;
             uint8_t item = it[sel];
             if (item >= MI_PAGE_VIDEO && item <= MI_PAGE_ABOUT) {

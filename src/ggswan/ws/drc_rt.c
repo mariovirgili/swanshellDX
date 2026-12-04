@@ -2194,44 +2194,79 @@ static void cv_drc_inputs(void) {
 
 #ifdef GGSWAN_ZX
 /*
- * zxswan: LDIR / LDDR at pc, its turns here as z80.c does them (z80_write's
+ * zxswan: LDIR / LDDR at pc (or LDI / LDD: one turn), its turns here as
+ * z80.c does them (z80_write's
  * work for each byte, inline: the ROM left alone, the picture's cells marked, written
  * code seen) without a step's fetch and decode each turn: as many as the
  * cycles left allow, or up to a write over translated code (a flush).
  * Back to the Skool scrolls its picture with LDIRs of 31 bytes, some 2400
- * turns a frame, each an interpreted step. 0: not one of them.
+ * turns a frame, each an interpreted step; Batman its picture with runs
+ * of 128 LDIs, an interpreted step of each. 0: not one of them.
  */
-static uint8_t zx_block_copy(uint16_t pc) {
+static uint8_t zx_block_copy(uint16_t pc, uint8_t count) {
     if (zx_mem[pc] != 0xED)
         return 0;
     uint8_t op = zx_mem[(uint16_t) (pc + 1)];
-    if (op != 0xB0 && op != 0xB8)
-        return 0;
-    int16_t step = op == 0xB8 ? -1 : 1;
+    if ((op & 0xE7) != 0xA0)
+        return 0;   // (LDI A0h, LDD A8h, LDIR B0h, LDDR B8h)
+    int16_t step = op & 8 ? -1 : 1;
     uint16_t hl = (uint16_t) (z80.h << 8 | z80.l), de = (uint16_t) (z80.d << 8 | z80.e);
-    uint16_t bc = (uint16_t) (z80.b << 8 | z80.c), n = 0;
-    uint8_t v = 0;
-    do {
+    uint16_t bc = (uint16_t) (z80.b << 8 | z80.c);
+    // the turns, worked out first: LDI/LDD count of them; LDIR/LDDR BC's
+    // (0: 65536), or as many as begin while cycles are left (at least one)
+    uint32_t turns;
+    uint8_t done = 1;
+    if (!(op & 0x10)) {
+        turns = count;
+    } else {
+        turns = bc ? bc : 0x10000ul;
+        int32_t c = z80.cycles;
+        uint32_t fit = c > 0 ? (uint32_t) ((c + 20) / 21) : 1;
+        if (fit < turns) {
+            turns = fit;
+            done = 0;
+        }
+    }
+    uint32_t n = 0;
+    uint8_t v = 0, scr = 0;
+    const uint8_t *cmap = sf_cmap_ptr;
+    uint8_t *dirty = (uint8_t*) ZX_DIRTY_ADDR;
+    uint8_t __far *mem = zx_mem;
+    while (n < turns) {
         // (z80_write, inline: the ROM's bytes not written, the picture's
-        // cells marked as zx_video.inc does, code there seen)
-        v = zx_mem[hl];
+        // cells marked as zx_video.inc does, code there seen: then the
+        // copy stops after that byte, for the flush)
+        v = mem[hl];
+        n++;
         if (de >= 0x4000) {
-            zx_mem[de] = v;
+            mem[de] = v;
             if (de < 0x5B00) {
-                ((uint8_t*) ZX_DIRTY_ADDR)[de >= 0x5800 ? de - 0x5800 : (((de & 0x1800) >> 3) | (de & 0xFF))] = 1;
-                *(volatile uint8_t*) ZX_ANY_ADDR = 1;
+                dirty[de >= 0x5800 ? de - 0x5800 : (((de & 0x1800) >> 3) | (de & 0xFF))] = 1;
+                scr = 1;
             }
-            if (sf_cmap_ptr[de >> SF_CMAP_SHIFT] == 1)
+            if (cmap[de >> SF_CMAP_SHIFT] == 1) {
                 gg_platform_code_write(de);
+                if (drc_flush_request && (op & 0x10) && n < turns) {
+                    hl += step; de += step;
+                    done = 0;
+                    break;
+                }
+            }
         }
-        hl += step; de += step; bc--; n++;
-        if (!bc) {
-            z80.cycles -= 16;
-            z80.pc = (uint16_t) (pc + 2);
-            break;
-        }
-        z80.cycles -= 21;
-    } while (z80.cycles > 0 && !drc_flush_request);
+        hl += step; de += step;
+    }
+    if (scr)
+        *(volatile uint8_t*) ZX_ANY_ADDR = 1;
+    bc = (uint16_t) (bc - n);
+    if (!(op & 0x10)) {
+        z80.cycles -= (int32_t) (16 * n);
+        z80.pc = (uint16_t) (pc + 2 * n);
+    } else if (done) {
+        z80.cycles -= (int32_t) (21 * (n - 1) + 16);
+        z80.pc = (uint16_t) (pc + 2);
+    } else {
+        z80.cycles -= (int32_t) (21 * n);
+    }
     z80.h = (uint8_t) (hl >> 8); z80.l = (uint8_t) hl;
     z80.d = (uint8_t) (de >> 8); z80.e = (uint8_t) de;
     z80.b = (uint8_t) (bc >> 8); z80.c = (uint8_t) bc;
@@ -2731,11 +2766,24 @@ static void drc_helper_op(void) {
             // turns until the next fetch counted at once: zx.c)
             z80.cycles -= zx_float_skip(z80.pc, z80.cycles);
         }
-#endif
+        // (LDIR, LDDR: their turns at once, as the dispatcher's,
+        // zx_block_copy - Back to the Skool's in its blocks; a run of LDI
+        // or LDD, drc.c, all of it - Batman's 64 at a time)
+        if (n > 1 && !(zx_mem[(uint16_t) (z80.pc + 1)] & 0x10) && zx_block_copy(z80.pc, n))
+            n = 0;
+        while (n--) {
+            uint16_t p = z80.pc;
+            do {
+                if (!zx_block_copy(p, 1))
+                    z80_step();
+            } while (z80.pc == p);
+        }
+#else
         while (n--) {
             uint16_t p = z80.pc;
             do { z80_step(); } while (z80.pc == p);   // (repeating ones)
         }
+#endif
 #endif
         z80.irq = irq;
         drc_st.cycles -= (int16_t) (before - z80.cycles);
@@ -3895,7 +3943,7 @@ int32_t drc_z80_run(int32_t cycles) {
             pending_link = 0;
             drc_last_interp_pc = pc;
 #ifdef GGSWAN_ZX
-            if (zx_block_copy(pc))
+            if (zx_block_copy(pc, 1))
                 continue;
 #endif
             do interp_one();
