@@ -44,8 +44,14 @@ static inline void refresh_apply(uint8_t mode) {
     refresh_mode = mode;
     uint8_t v = refresh_vtotal[mode];
     refresh_lines = v + 1;
+    // (the back porch line written before and after the last line: Gio's
+    // SwanCrystal, patch 346, showed the picture moved down by the lines
+    // added at 60 and 50 Hz - as if the back porch had stayed at 155, a
+    // value over the last line of the moment perhaps not taken; written
+    // again once the last line is the new one, either way round)
     outportb(WS_LCD_STN_VSYNC_PORT, v - 3);
     outportb(WS_LCD_VTOTAL_PORT, v);
+    outportb(WS_LCD_STN_VSYNC_PORT, v - 3);
 }
 
 // back to the WonderSwan's own (before leaving for the menu)
