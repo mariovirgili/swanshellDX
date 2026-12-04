@@ -5756,10 +5756,10 @@ static void menu_run(void) {
                 break;
             page = MP_MAIN;
             sel = main_sel;
-        } else if ((p & WS_KEY_X1) && sel) {
-            sel--;
-        } else if ((p & WS_KEY_X3) && sel + 1 < n) {
-            sel++;
+        } else if ((p & WS_KEY_X1) && n) {
+            sel = sel ? sel - 1 : n - 1;   // (round: up from the first, the last)
+        } else if ((p & WS_KEY_X3) && n) {
+            sel = sel + 1 < n ? sel + 1 : 0;
         } else if (p & (WS_KEY_A | WS_KEY_X2 | WS_KEY_X4)) {
             if (page == MP_ABOUT && (p & WS_KEY_A)) {
                 // back to the menu from here too: a game too slow for

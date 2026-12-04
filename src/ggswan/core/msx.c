@@ -183,6 +183,16 @@ static void detect_mapper(void) {
             case 0x77FF:
                 sc_ascii16++;
                 break;
+            default:
+                // (any address of the register's range: Penguin Adventure
+                // writes 68FFh, 70FFh and 78FFh - ASCII8's; the exact ones
+                // above only had it Konami's, its blue screen)
+                if ((nn >= 0x6800 && nn < 0x7000) || (nn >= 0x7800 && nn < 0x8000))
+                    sc_ascii8++;
+                else if (nn > 0x7000 && nn < 0x7800 && nn != 0x77FF) {
+                    sc_scc++; sc_ascii8++; sc_ascii16++;
+                }
+                break;
             }
         }
     }
