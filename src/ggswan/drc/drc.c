@@ -4488,6 +4488,11 @@ static int idle_body(const ins_t *I) {
     if (I->pre) return 0;
     return op == 0x00                                            // NOP
         || op == 0xFB                                            // EI (Spinball: EI / LD A,(nn) / CP B / JR NZ)
+        // LD BC/DE/HL,nn, LD B/C/D/E/H/L,n: the same value every turn
+        // (Battle Out Run's wait for its frame: LD HL,nn / LD A,(HL) /
+        // OR A / JP Z, an eighth of its time)
+        || op == 0x01 || op == 0x11 || op == 0x21
+        || op == 0x06 || op == 0x0E || op == 0x16 || op == 0x1E || op == 0x26 || op == 0x2E
         || op == 0x3A || op == 0x7E || op == 0x0A || op == 0x1A  // LD A,(nn) (HL) (BC) (DE)
         || op == 0x46 || op == 0x4E || op == 0x56 || op == 0x5E  // LD B/C/D/E,(HL)
         || (op >= 0xA0 && op <= 0xA7) || op == 0xE6              // AND (x & m twice = once)
