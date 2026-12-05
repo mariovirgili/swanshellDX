@@ -332,8 +332,9 @@ seven share the Z80 recompiler.
 ### Speed on the console
 
 Frames a second on a SwanCrystal with a nileswan, plugins of patch 364 (Alex
-Kidd and Bank Panic: patch 372), the screen at 75 Hz, no frame skip (Game Boy:
-AUTO); the average of two to four profiles taken in play with PROFILER SAVE. The systems run at 60 frames a
+Kidd and Bank Panic: patch 372; the ColecoVision games: patch 375), the screen
+at 75 Hz, no frame skip (Game Boy: AUTO); the average of one to four profiles
+taken in play with PROFILER SAVE. The systems run at 60 frames a
 second (the Spectrum at 50).
 
 | Plugin | Game | Frames a second |
@@ -345,9 +346,10 @@ second (the Spectrum at 50).
 | Master System | Alex Kidd in Miracle World | 60 |
 | SG-1000 | Bank Panic | 60 |
 | SG-1000 | Congo Bongo | 42 |
-| ColecoVision | Burgertime | 41 |
-| ColecoVision | BC's Quest for Tires | 38 |
-| ColecoVision | Gyruss | 32 |
+| ColecoVision | Burgertime | 43 |
+| ColecoVision | BC's Quest for Tires | 58 |
+| ColecoVision | Gyruss | 48 |
+| ColecoVision | Donkey Kong | 37 |
 | Game Boy | Super Mario Land | 56 |
 | Game Boy | Super Mario Land 2 | 54 |
 | MSX | Arkanoid | 56 |

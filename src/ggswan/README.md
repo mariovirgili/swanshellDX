@@ -982,3 +982,4 @@ say more). Some have no patch number in their subject.
 - README: each plugin's manual linked from the main README, this list brought up to date, Alex Kidd and Bank Panic at 60 frames a second (patch 374)
 - Recompiler: wait loops with constant loads end the run (Battle Out Run, patch 375)
 - Release notes: the eight plugins, the Spectrum ROM and C-BIOS (release v1.3-p375)
+- README: the ColecoVision games' speeds measured with patch 375 (release v1.3-p375)
