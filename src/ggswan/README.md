@@ -983,3 +983,4 @@ say more). Some have no patch number in their subject.
 - Recompiler: wait loops with constant loads end the run (Battle Out Run, patch 375)
 - Release notes: the eight plugins, the Spectrum ROM and C-BIOS (release v1.3-p375)
 - README: the ColecoVision games' speeds measured with patch 375 (release v1.3-p375)
+- TMS video: a sprite pass 1 missed looks only among the kinds made in this pass (patch 376)

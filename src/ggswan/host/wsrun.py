@@ -270,6 +270,8 @@ cli_st = [0, '']; cli_n = collections.Counter(); cli_sum = collections.Counter()
 OPSPREV = {}
 PH = 'AL CD DI PO ST IN TR VI ID'.split()
 ph_c = collections.Counter(); fn_c = collections.Counter(); tr_pcs = collections.Counter()
+# WSRUN_VI=1: the VI phase (video_present) by function, in each report
+VIX = os.environ.get('WSRUN_VI'); vi_c = collections.Counter()
 PROF = syms['prof_phase']
 # the code cache's first linear segment (msxswan: 6000h; its cartridge is at 4000h)
 CODE_BASE = 0x60000 if 'msx_lin_bank' in syms else 0x40000
@@ -735,6 +737,7 @@ def h_code(uc, addr, size, ud):
     ph = uc.mem_read(PROF, 1)[0]
     ph_c[ph] += c
     if ph == 2: di_c[fname(addr)] += c
+    if ph == 7 and VIX: vi_c[fname(addr)] += c
     if CODE_BASE <= addr < CODE_END:
         i = bisect.bisect_right(blk_starts, addr) - 1
         if i >= 0 and addr < blk_info[i][0]:
@@ -780,7 +783,7 @@ if os.environ.get('WSRUN_WATCH'):
 pending_keys = [0]
 import os
 FOCUS = os.environ.get('WSRUN_FOCUS'); focus_c = collections.Counter()
-COUNT_AT = {syms[n]: n for n in ('drc_enter', 'event_step', 'drc_fast_reentry', 'drc_helper', 'gg_line_event', 'z80_step') if n in syms}
+COUNT_AT = {syms[n]: n for n in ('drc_enter', 'event_step', 'drc_fast_reentry', 'drc_helper', 'gg_line_event', 'z80_step') + tuple(x for x in os.environ.get('WSRUN_COUNT', '').split(',') if x) if n in syms}
 counts = collections.Counter(); di_c = collections.Counter()
 blk_c = collections.Counter(); blk_starts = []; blk_info = []; last_tr = [None]
 PSW = syms['psram_write']
@@ -860,6 +863,9 @@ def report(fr):
     print('frames %d-%d: %s  (busy %.0f k cycles a frame)' % (fr - EVERY + 1, fr, ' '.join('%s%02d' % (PH[k], 100 * v // tot) for k, v in sorted(ph_c.items()) if k != 8), tot / EVERY / 1000))
     print('   translated %d: %s' % (sum(tr_pcs.values()), ' '.join('%04X%s' % (p, '' if n == 1 else 'x%d' % n) for p, n in tr_pcs.most_common(12))))
     print('   ' + ', '.join('%s %d%%' % (n, 100 * c // tot) for n, c in fn_c.most_common(10)))
+    if VIX:
+        print('   VI: ' + ', '.join('%s %.1f%%' % (n, 100.0 * c / tot) for n, c in vi_c.most_common(16)))
+        vi_c.clear()
     if FOCUS:
         g = collections.Counter()
         for a, c in focus_c.items(): g[a & ~15] += c

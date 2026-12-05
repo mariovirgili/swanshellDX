@@ -1305,6 +1305,11 @@ static void build_sprites(void) {
         ctx.idx = 0;
         ctx.kind_max = sg_kind_max;
         sg_spr_pass1_asm(&ctx);
+        // (the kinds made in this pass: a sprite pass 1 found none for can
+        // only find one of these, without the mask's retry; R-Type's
+        // sprites, their patterns rewritten every frame, looked through
+        // all forty for each)
+        uint8_t new_k[8], n_new = 0;
         while (ctx.idx < ctx.n_sat && ctx.s < ctx.end) {
             sg_spr_pass2_asm(&ctx);
             if (ctx.idx >= ctx.n_sat || ctx.s >= ctx.end)
@@ -1329,18 +1334,27 @@ static void build_sprites(void) {
             if (k == 0xFF) {
                 uint8_t color = e[3] & 0x0F;
                 uint16_t key = ((sg_spg >> 3) + (sg_big ? e[2] & 0xFC : e[2])) | ((uint16_t) color << 12);
-                uint8_t spare;
+                uint8_t spare, all = lim || n_new >= sizeof new_k;
             find:
-                k = 0;
-                for (; k < sg_kind_max; k++) {
-                    if (sg_kind_key[k] == key && (!lim || sg_kind_mask[k] == mask))
-                        break;
+                k = sg_kind_max;
+                if (all) {
+                    for (k = 0; k < sg_kind_max; k++) {
+                        if (sg_kind_key[k] == key && (!lim || sg_kind_mask[k] == mask))
+                            break;
+                    }
+                } else {
+                    for (uint8_t q = 0; q < n_new; q++)
+                        if (sg_kind_key[new_k[q]] == key) {
+                            k = new_k[q];
+                            break;
+                        }
                 }
                 if (k == sg_kind_max) {
                     spare = sg_kind_slot();
                     if (spare == 0xFF) {
                         if (mask) {
                             mask = 0;
+                            all = 1;
                             goto find;
                         }
                         ctx.idx++;
@@ -1351,6 +1365,8 @@ static void build_sprites(void) {
                     sg_kind_mask[k] = mask;
                     sg_kind_convert(k, key, mask);
                     sg_kind_live[k] = 1;
+                    if (n_new < sizeof new_k)
+                        new_k[n_new++] = k;
                 }
                 vis_k[i] = k;
             }
