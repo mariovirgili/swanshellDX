@@ -100,6 +100,7 @@ extern const uint16_t __far drc_stub_offs[];
 #define ST_DYN_FIRST 105    /* an exit to an address found as the program runs, the first time: the dispatcher writes where it went into the exit */
 #define ST_DYN_FIRST_L 108  /* ... from a block in the first ROM area (the exit has the bank's test too) */
 #define ST_DYN_FIRST_C 111  /* ... constant ROM0 -> ROMX target (bank check only, no cmp si) */
-#define ST_COUNT     38
+#define ST_WAIT_STAT2 114  /* two STAT waits one after the other, at once: CF clear and AL = the second's STAT, or CF set and nothing done */
+#define ST_COUNT     39
 
 #endif

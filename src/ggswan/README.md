@@ -988,3 +988,4 @@ say more). Some have no patch number in their subject.
 - TMS video: the dirty marks of the names and the pages looked through with REPE SCASB (patch 378)
 - gbswan: LD HL, SP + e and ADD SP, e translated, not interpreted (GBDK's games, patch 379)
 - gbswan: ADD HL, SP translated; mkgbsptest.py, the test ROM of 379 and 380 (patch 380)
+- gbswan: two STAT waits in a row done by one call (Castlevania II's wait for the horizontal blank), a STAT wait in the vertical blank answered at once, a loop to its block's own start a short jump, the way on after a conditional exit at an even address (patch 381)

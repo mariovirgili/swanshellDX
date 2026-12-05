@@ -418,6 +418,13 @@ static uint8_t cur_cls;     // ... or the part of the memory (i_cls), or 0
 static uint8_t cur_wait;    // translating a waiting loop's read of STAT: the modes it goes round in
 static uint8_t idle_first;  // translating that loop's first instruction (its read of STAT)
 static uint8_t stat_at[3], stat_mask[3], n_stat;   // such loops inside the block: their STAT reads, the modes
+static uint8_t stat_jr[3], stat_fw[3];      // ... their jumps back, the flags their tests write (Z 8, N 4, H 2, C 1)
+// two such loops one after the other (the second's read straight after
+// the first's jump back), done by one call: the first's read, the second's
+// (FFh: none); while translated, where the call's byte for the cycles
+// between them is and where its jnc is (gb_drc_asm.s, s_wait_stat2)
+static uint8_t fuse_r1, fuse_r2;
+static uint16_t fuse_cyc_at, fuse_j;
 static uint8_t idle_modes;  // (on STAT) the modes it goes round in, when that is all it depends on (else 0)
 
 static const uint8_t __far R8[8] = { 5, 1, 6, 2, 7, 3, 0xFF, 0 };  // B C D E H L - A: CH CL DH DL BH BL AL
@@ -553,7 +560,7 @@ static void cyc_load(void) { E(0x8B); E(0x3E); EW(ADDR(gbf_cyc)); }     // mov d
     || (st) == ST_BANKX)
 #define STUB_KEEP(st) ((st) == ST_RD || (st) == ST_RDT || (st) == ST_WRT || (st) == ST_WRV || (st) == ST_POP \
     || (st) == ST_INC_HL || (st) == ST_DEC_HL || (st) == ST_DAA || (st) == ST_P1 || (st) == ST_BANK0 \
-    || (st) == ST_STAT || (st) == ST_LY || (st) == ST_WAIT_STAT || (st) == ST_EXIT_DYN || (st) == ST_EXIT_DYN_F)
+    || (st) == ST_STAT || (st) == ST_LY || (st) == ST_WAIT_STAT || (st) == ST_WAIT_STAT2 || (st) == ST_EXIT_DYN || (st) == ST_EXIT_DYN_F)
 static void call_stub(uint8_t st) {
     es_ram = 0;
     if (!STUB_KEEP(st)) cyc_store();
@@ -686,6 +693,17 @@ static void exit_to(uint16_t target, uint8_t extra) {
     }
     if (cyc + extra) { E(0x83); E(0xEF); E(cyc + extra); }      // sub di, n
     else { E(0x85); E(0xFF); }                                  // (or test di, di)
+    if (loop_body && target == blk_pc && !in_cold && (int16_t) (loop_body - (code_top + 2)) >= -128) {
+        // (a loop to the block's own start, near enough: jg short there,
+        // and the way out after it. Was jle +5 and a jmp near, the jump
+        // a turn three bytes longer: Race Drivin' draws through such loops)
+        uint8_t back = loop_body - (code_top + 2);
+        E(0x7F); E(back);                                       // jg short
+        E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(target);
+        E(0xC7); E(0x06); EW(ADDR(drc_link)); EW(0);
+        jmp_stub(ST_EXIT);
+        return;
+    }
     E(0x7E); E(0x05);                           // jle +5
     uint16_t site = code_top;
     if (loop_body && target == blk_pc) {
@@ -1122,11 +1140,31 @@ static void io_read(uint8_t n) {
         return;
     }
     clob();
+    uint8_t c_read = cyc;
     sub_cyc();
     if (n == GB_STAT && cur_wait) {
+        if (cur_i == fuse_r1) {
+            // (the first of two loops: both waits at once, and on after
+            // the second's read; if the routine cannot, the loops as they are)
+            call_stub(ST_WAIT_STAT2);
+            uint8_t m2 = 0;
+            for (uint8_t k = 0; k < n_stat; k++) if (stat_at[k] == fuse_r2) m2 = stat_mask[k];
+            E(cur_wait); E(m2);
+            fuse_cyc_at = code_top;
+            E(0xFF);
+            E(0x73); E(0);                      // jnc
+            fuse_j = code_top;
+        }
         // (the read of a loop that waits for a mode: the wait is done there)
         call_stub(ST_WAIT_STAT);
         E(cur_wait);
+        if (cur_i == fuse_r2 && fuse_j) {
+            if (code_top - fuse_j <= 127) {
+                code[fuse_cyc_at] = c_read;
+                code[fuse_j - 1] = code_top - fuse_j;
+            }
+            fuse_j = 0;
+        }
         return;
     }
     if (n == GB_STAT || n == GB_LY) {
@@ -1308,6 +1346,13 @@ static void pop16(uint8_t r) {
 
 // a conditional jump over what is done when the Game Boy's condition (NZ
 // Z NC C) holds; returns where its distance goes
+// after the way out of a conditional jump, which ends in a jump of its
+// own: the place the test jumps to when the Game Boy's jump is not taken
+// at an even address (a jump to an odd one takes a cycle more), the NOP
+// in between never run
+static void even_skip(void) {
+    if (code_top & 1) E(0x90);
+}
 static uint16_t unless(uint8_t c) {
     static const uint8_t __far inv[4] = { 0x74, 0x75, 0x72, 0x73 };     // jz, jnz, jc, jnc
     // SAHF does not modify AH: if fl == 0, AH already holds valid flags so keep fl = 0
@@ -1331,6 +1376,7 @@ __attribute__((noinline)) static void translate_block(void) {
     uint8_t ended = 0;
     uint16_t block_start = code_top;
     es_ram = 0;
+    fuse_j = 0;
     fl = 0;
     hfix = 0;
     nst = nmem = -1;
@@ -1342,7 +1388,7 @@ __attribute__((noinline)) static void translate_block(void) {
     // joined to another form, the one in RAM when the jump was first
     // taken, and went to it ever after without the bytes being compared:
     // R-Type II's routine in RAM that sets LYC for its status bar)
-    loop_body = in_ram ? block_start : 0;
+    loop_body = block_start;
     if (!in_ram) {
         static const uint8_t __far copy_loops[5][9] = {
             { 6, 0x2A, 0x12, 0x13, 0x05, 0x20, 0xFA },
@@ -1616,6 +1662,7 @@ __attribute__((noinline)) static void translate_block(void) {
                     if (idle && i == idle_i && (uint16_t) (next + (int8_t) b1) == blk_pc) wait_skip();
                     exit_to(next + (int8_t) b1, 1);
                     fl = s_fl; hfix = s_hfix; nmem = s_nmem;
+                    even_skip();
                     code[j - 1] = code_top - j;
                 }
                 break;
@@ -1774,6 +1821,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 pop16(6);
                 exit_dyn(3);
                 fl = s_fl; hfix = s_hfix; nmem = s_nmem;
+                even_skip();
                 code[j - 1] = code_top - j;
             } else if (y == 4) {
                 ended = io_write(b1, next);
@@ -1868,6 +1916,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 if (idle && i == idle_i && nn == blk_pc) wait_skip();
                 exit_to(nn, 1);
                 fl = s_fl; hfix = s_hfix; nmem = s_nmem;
+                even_skip();
                 code[j - 1] = code_top - j;
             } else if (y == 4 || y == 6) {                      // (FF00 + C)
                 clob();
@@ -2100,6 +2149,7 @@ __attribute__((noinline)) static void translate_block(void) {
             push16(0xFF, next);
             exit_to(nn, 3);
             fl = s_fl; hfix = s_hfix; nmem = s_nmem;
+            even_skip();
             code[j - 1] = code_top - j;
             break;
         }
@@ -2397,7 +2447,14 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                     uint16_t t = (op & 0xC0) ? b1 | (uint16_t) rb(i_pc[i] + 2) << 8 : i_pc[i] + 2 + (int8_t) b1;
                     uint8_t m = t == i_pc[s] ? wait_modes(s, i + 1) : 0;
                     if (m) {
+                        uint8_t fw = 0;
+                        for (uint8_t k = s + 1; k < i; k++) {
+                            uint8_t o = rb(i_pc[k]);
+                            fw |= o == 0xCB ? 0x0E : o == 0x2F ? 0x06 : o == 0x00 ? 0 : 0x0F;
+                        }
                         stat_at[n_stat] = s;
+                        stat_jr[n_stat] = i;
+                        stat_fw[n_stat] = fw;
                         stat_mask[n_stat++] = m;
                     }
                     break;
@@ -2408,6 +2465,15 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
             }
         }
     }
+    // (a pair: the second loop's tests write every flag the first's do, so
+    // the first's tests can be passed over - A is read again in between)
+    fuse_r1 = fuse_r2 = 0xFF;
+    for (uint8_t k = 0; k + 1 < n_stat; k++)
+        if (stat_at[k + 1] == stat_jr[k] + 1 && !(stat_fw[k] & ~stat_fw[k + 1])) {
+            fuse_r1 = stat_at[k];
+            fuse_r2 = stat_at[k + 1];
+            break;
+        }
     gbd_scan_live();
 }
 

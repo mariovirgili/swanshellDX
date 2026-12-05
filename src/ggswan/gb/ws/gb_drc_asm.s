@@ -128,6 +128,8 @@ drc_stubs:
     .word s_dyn_first_l - . - 2
     .byte 0xE9
     .word s_dyn_first_c - . - 2
+    .byte 0xE9
+    .word s_wait_stat2 - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -725,7 +727,7 @@ s_wait_stat:
     // In a line of the picture but the last: where the wait ends is in
     // a table, by the modes and the part of the line this is
     cmp al, 143
-    jae .Lwst_slow
+    jae .Lwst_vbl
     mov cl, bl
     xor bh, bh
     shl bx, 2
@@ -793,6 +795,40 @@ s_wait_stat:
     pop cx
     pop bx
     jmp s_stat
+// In the vertical blank (lines 144-152, not line 144's first cycle,
+// which is mode 0) a loop that does not go round in mode 1 has nothing
+// to wait for: STAT as it is, here, not through the slow way's steps
+// (Castlevania II writes to the video memory there through a wait for
+// modes 2 and 3: 150 times a frame where the picture moves line by line)
+.Lwst_vbl:
+    cmp al, 144
+    jb .Lwst_slow
+    cmp al, 153
+    jae .Lwst_slow
+    test bl, 2
+    jnz .Lwst_slow
+    test di, di
+    jle .Lwst_slow
+    mov dl, al                  // what LYC is compared with
+    test ah, ah
+    jnz 1f
+    cmp al, 144
+    je .Lwst_slow
+    mov dl, 0xFF
+1:
+    mov al, [0x9F41]
+    and al, 0x78
+    or al, 0x81
+    cmp dl, [0x9F45]
+    jne 2f
+    or al, 4
+2:
+    pop dx                      // DH = old AH
+    mov ah, dh
+    pop dx
+    pop cx
+    pop bx
+    ret
 .Lwst_slow:
     mov [gbf_cyc], di
     pop di                      // DI = old AX (rest of slow path uses gbf_cyc)
@@ -916,6 +952,141 @@ wst_skip:
     pop dx
     pop cx
     pop bx
+    ret
+
+// Two loops that wait on STAT, the second straight after the first
+// (Castlevania II's wait for the start of a horizontal blank: round while
+// the mode is 0 or 1, then while it is 2 or 3, before every byte it writes
+// to the video memory - 200 times a frame where the picture moves line by
+// line, and s_wait_stat was a quarter of the time there). After the call:
+// the first loop's modes, the second's, the cycles from the first read to
+// the second (the block's count between them: gb_drc.c, io_read). Both
+// waits at once when both ends are in the picture's lines and before the
+// next event: CF clear, AL = STAT as the second read finds it, the time
+// taken off DI. Otherwise CF set and nothing done: the block then does the
+// two loops as it would (s_wait_stat each). Called in STUB_KEEP.
+// (s_wait_stat2) AH = the cycle in the line (a line of the picture but
+// the last), BL = the modes waited in: BL = the cycle the wait ends at
+// (114 up: in the next line); to \fail when no mode of a line ends it
+.macro WS2_END fail
+    xor bh, bh
+    shl bx, 2
+    cmp ah, 1
+    jb 71f
+    inc bx
+    cmp ah, 21
+    jb 71f
+    inc bx
+    cmp ah, 64
+    jb 71f
+    inc bx
+71:
+    mov bl, cs:[bx + wait_ends - drc_stubs]
+    cmp bl, 0xFE
+    jb 72f
+    jne \fail
+    mov bl, ah
+72:
+.endm
+s_wait_stat2:
+    pop si
+    add si, 3
+    push si
+    cmp byte ptr [gb + GB_LCD_ON], 0
+    je 9f
+    test di, di
+    jle 9f
+    cmp byte ptr cs:[si - 1], 114
+    jae 9f
+    push bx
+    push cx
+    push dx
+    push ax
+    mov cx, cs:[si - 3]         // CL = the first loop's modes, CH = the second's
+    mov dh, cs:[si - 1]         // the cycles between the reads
+    mov ax, [gbf_ev_pos]
+    sub ax, di
+    POS_TO_LINE ws2             // AL = line, AH = cycle in line
+    cmp al, 141                 // (both ends in lines 0-142: the table's)
+    jae 8f
+    // the first wait: to BL
+    mov bl, cl
+    WS2_END 8f
+    mov cl, al                  // (the line it started in)
+    xor bh, bh
+    mov si, bx
+    mov bl, ah
+    sub si, bx                  // SI = the first wait
+    mov bl, dh
+    add si, bx                  // + the cycles to the second read
+    mov bl, ah
+    add bx, si                  // BX = the second read's cycle from this line's start
+1:
+    cmp bx, 114
+    jb 2f
+    sub bx, 114
+    inc al
+    jmp 1b
+2:
+    mov ah, bl
+    // the second wait
+    mov bl, ch
+    WS2_END 8f
+    mov dl, bl                  // DL = the cycle it ends at (114 up: the next line)
+    xor bh, bh
+    mov bl, dl
+    sub bl, ah
+    add si, bx                  // SI = all the time passed over
+    cmp si, di
+    jge 8f                      // (not before the next event: the loops as they are)
+    sub di, si
+    cmp dl, 114
+    jb 3f
+    sub dl, 114
+    inc al
+3:
+    // the line counter (POS_TO_LINE's) on to this line
+    mov [gbf_lc_line], al
+4:
+    cmp cl, al
+    jae 5f
+    add word ptr [gbf_lc_pos], 114
+    inc cl
+    jmp 4b
+5:
+    // STAT there (as s_wait_stat)
+    mov cl, al
+    test dl, dl
+    jnz 6f
+    test al, al
+    jz 6f
+    mov cl, 0xFF
+6:
+    mov bl, dl
+    xor bh, bh
+    mov dh, cs:[bx + stat_modes - drc_stubs]
+    mov al, [0x9F41]
+    and al, 0x78
+    or al, 0x80
+    or al, dh
+    cmp cl, [0x9F45]
+    jne 7f
+    or al, 4
+7:
+    pop dx                      // DH = old AH
+    mov ah, dh
+    pop dx
+    pop cx
+    pop bx
+    clc
+    ret
+8:
+    pop ax
+    pop dx
+    pop cx
+    pop bx
+9:
+    stc
     ret
 
 // A loop that reads STAT and goes round while the mode is one of those in
@@ -2382,3 +2553,4 @@ drc_stub_offs:
     .word s_dyn_first - drc_stubs
     .word s_dyn_first_l - drc_stubs
     .word s_dyn_first_c - drc_stubs
+    .word s_wait_stat2 - drc_stubs
