@@ -126,6 +126,20 @@ def h_out(uc, port, size, value, _):
             k = BANKPORT[p - 1]; bank[k] = (bank[k] & 0xFF) | v << 8
     if 0xC0 <= (port & 0xFF) <= 0xD5: remap()
 uc.hook_add(UC_HOOK_INSN, h_in, None, 1, 0, UC_X86_INS_IN)
+# GBRUN_DUMPW=file: the Game Boy's work RAM (C000h-DFFFh) at the end
+if os.environ.get('GBRUN_DUMPW'):
+    import atexit
+    atexit.register(lambda: open(os.environ['GBRUN_DUMPW'], 'wb').write(bytes(uc.mem_read(0x6000, 0x2000))))
+# GBRUN_STEPPC=1: the Game Boy PCs the interpreter (gb_step) ran, at the end
+STEPPC = {}
+if os.environ.get('GBRUN_STEPPC'):
+    def h_step(uc, a, sz, ud):
+        g = syms['gb'] & 0xFFFF
+        pc = int.from_bytes(uc.mem_read(g + 10, 2), 'little')
+        STEPPC[pc] = STEPPC.get(pc, 0) + 1
+    uc.hook_add(UC_HOOK_CODE, h_step, None, syms['gb_step'], syms['gb_step'])
+    import atexit
+    atexit.register(lambda: print('gb_step PCs:', ' '.join('%04X:%d' % kv for kv in sorted(STEPPC.items(), key=lambda kv: -kv[1])[:40])))
 uc.hook_add(UC_HOOK_INSN, h_out, None, 1, 0, UC_X86_INS_OUT)
 
 def retf(pop=0):

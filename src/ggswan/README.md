@@ -986,3 +986,4 @@ say more). Some have no patch number in their subject.
 - TMS video: a sprite pass 1 missed looks only among the kinds made in this pass (patch 376)
 - TMS video: the sprite kinds kept when only the attribute table moves (R-Type, patch 377)
 - TMS video: the dirty marks of the names and the pages looked through with REPE SCASB (patch 378)
+- gbswan: LD HL, SP + e and ADD SP, e translated, not interpreted (GBDK's games, patch 379)
