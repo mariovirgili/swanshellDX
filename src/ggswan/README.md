@@ -984,3 +984,4 @@ say more). Some have no patch number in their subject.
 - Release notes: the eight plugins, the Spectrum ROM and C-BIOS (release v1.3-p375)
 - README: the ColecoVision games' speeds measured with patch 375 (release v1.3-p375)
 - TMS video: a sprite pass 1 missed looks only among the kinds made in this pass (patch 376)
+- TMS video: the sprite kinds kept when only the attribute table moves (R-Type, patch 377)

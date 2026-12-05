@@ -1005,9 +1005,16 @@ static uint8_t sg_tables(void) {
     }
     uint16_t spg = (reg[6] & 7) << 11, sat = gg_sat_base();
     uint8_t big = (reg[1] & 0x02) != 0, mag = (reg[1] & 0x01) != 0;
-    if (spg != sg_spg || sat != sg_sat || big != sg_big || mag != sg_mag) {
+    if (spg != sg_spg || big != sg_big || mag != sg_mag) {
         sg_spg = spg; sg_sat = sat; sg_big = big; sg_mag = mag;
         sg_spr_dirty = 2;   // (the kinds too)
+    } else if (sat != sg_sat) {
+        // (the attribute table moved, the patterns not: the kinds stay.
+        // R-Type (MSX) moves it every frame: every kind was dropped and
+        // made again each time)
+        sg_sat = sat;
+        if (!sg_spr_dirty)
+            sg_spr_dirty = 1;
     }
     if (m == sg_m && nt == sg_nt && pg == sg_pg && ct == sg_ct && pm == sg_pmask && cm == sg_cmask)
         return 0;
