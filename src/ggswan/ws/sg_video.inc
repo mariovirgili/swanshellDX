@@ -1512,6 +1512,36 @@ static void sprites_publish(void) {
     outportb(0x06, spr_count);
 }
 
+
+// the first byte not 0 of n from p (its index; n if none): REPE SCASB,
+// for the dirty marks looked through every frame (48 name rows, 32 pages)
+static inline uint8_t sg_first_nz(const uint8_t *p, uint8_t n) {
+#ifndef GGSWAN_HOST
+    uint16_t cx = n;
+    const uint8_t *di = p;
+    if (!n)
+        return 0;
+    __asm__ volatile (
+        "pushw %%es\n\t"
+        "pushw %%ds\n\t"
+        "popw %%es\n\t"
+        "cld\n\t"
+        "xorb %%al, %%al\n\t"
+        "repe scasb\n\t"
+        "je 1f\n\t"
+        "incw %%cx\n"
+        "1:\n\t"
+        "popw %%es"
+        : "+c" (cx), "+D" (di) : : "ax", "cc", "memory");
+    return (uint8_t) (n - cx);
+#else
+    uint8_t i = 0;
+    while (i < n && !p[i])
+        i++;
+    return i;
+#endif
+}
+
 /* === The frame === */
 
 #ifndef GGSWAN_HOST
@@ -1773,8 +1803,9 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
             uint8_t names[16];
             const uint8_t *d = sg_dirty + (sg_nt >> 4);
             for (uint8_t i = 0; i < 48; i++) {
-                if (!d[i])
-                    continue;
+                i += sg_first_nz(d + i, (uint8_t) (48 - i));
+                if (i >= 48)
+                    break;
                 uint16_t cell = (uint16_t) i << 4;
                 uint8_t row = cell >> 5, col = cell & 31;
                 if (row < sg_r0 || row > sg_r1 || col + 15 < sg_c0 || col > sg_c1)
@@ -1814,8 +1845,9 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
             }
         }
         for (uint8_t pg = 0; pg < 32; pg++) {
-            if (!sg_page[pg])
-                continue;
+            pg += sg_first_nz(sg_page + pg, (uint8_t) (32 - pg));
+            if (pg >= 32)
+                break;
             memset(sg_dirty + ((uint16_t) pg << 5), 0, 32);
             sg_page[pg] = 0;
         }

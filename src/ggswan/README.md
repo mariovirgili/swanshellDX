@@ -985,3 +985,4 @@ say more). Some have no patch number in their subject.
 - README: the ColecoVision games' speeds measured with patch 375 (release v1.3-p375)
 - TMS video: a sprite pass 1 missed looks only among the kinds made in this pass (patch 376)
 - TMS video: the sprite kinds kept when only the attribute table moves (R-Type, patch 377)
+- TMS video: the dirty marks of the names and the pages looked through with REPE SCASB (patch 378)
