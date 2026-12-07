@@ -565,6 +565,8 @@ gbv_tq_copy_asm:
  * the time of a program with an interrupt at every line); 0 and nothing
  * done while a serial transfer is on (C does that).
  * SI the frame's cycle now, DI the next event's, BX "from".
+ * (DS is SS in all that calls this and gbf_event_asm - C, and the
+ * recompiler's routines: no SS prefixes, a cycle each.)
  */
 #define LINE_MC 114
 #define FRAME_MC 17556
@@ -572,34 +574,34 @@ gbv_tq_copy_asm:
     .global gbf_sched_asm
 gbf_sched_asm:
     xor al, al
-    cmp byte ptr ss:[gbf_ser_on], 0
+    cmp byte ptr [gbf_ser_on], 0
     je 1f
     IA16_RET
 1:
     // the commonest case by itself: the LCD on, LYC's interrupt the only
     // one of STAT's asked for, the timer off
-    mov al, ss:[0x9F41]
+    mov al, [0x9F41]
     and al, 0x78
     cmp al, 0x40
     jne sched_any
-    test byte ptr ss:[0x9F07], 4
+    test byte ptr [0x9F07], 4
     jnz sched_any
-    cmp byte ptr ss:[gb + 12], 0
+    cmp byte ptr [gb + 12], 0
     je sched_any
     push si
-    mov si, ss:[gbf_ev_pos]
-    sub si, ss:[gbf_cyc]
+    mov si, [gbf_ev_pos]
+    sub si, [gbf_cyc]
     mov dx, FRAME_MC
-    cmp byte ptr ss:[gbf_vbl_done], 0
+    cmp byte ptr [gbf_vbl_done], 0
     jne 1f
     mov dx, VBL_MC
 1:
-    mov bx, ss:[gbf_stat_done]
+    mov bx, [gbf_stat_done]
     cmp bx, si
     jb 1f
     mov bx, si
 1:
-    mov al, ss:[0x9F45]
+    mov al, [0x9F45]
     cmp al, 154
     jae 2f
     mov cx, 153 * LINE_MC + 3
@@ -621,32 +623,32 @@ gbf_sched_asm:
     mov dx, bx
     inc dx
 1:
-    mov ss:[gbf_ev_pos], dx
+    mov [gbf_ev_pos], dx
     sub dx, si                          // (zero or less: the event is now)
-    mov ss:[gbf_cyc], dx
+    mov [gbf_cyc], dx
     pop si
     mov al, 1
     IA16_RET
 sched_any:
     push si
     push di
-    mov si, ss:[gbf_ev_pos]
-    sub si, ss:[gbf_cyc]
+    mov si, [gbf_ev_pos]
+    sub si, [gbf_cyc]
     mov di, FRAME_MC
-    cmp byte ptr ss:[gb + 12], 0        // gb.lcd_on (gb_drc.h: GB_LCD_ON)
+    cmp byte ptr [gb + 12], 0        // gb.lcd_on (gb_drc.h: GB_LCD_ON)
     jne 1f
     jmp sched_timer
 1:
-    cmp byte ptr ss:[gbf_vbl_done], 0
+    cmp byte ptr [gbf_vbl_done], 0
     jne 1f
     mov di, VBL_MC
 1:
-    mov al, ss:[0x9F41]                 // STAT
+    mov al, [0x9F41]                 // STAT
     test al, 0x78
     jnz 1f
     jmp sched_timer
 1:
-    mov bx, ss:[gbf_stat_done]
+    mov bx, [gbf_stat_done]
     cmp bx, si
     jb 1f
     mov bx, si
@@ -680,11 +682,25 @@ sched_any:
     mov ax, dx
     add ax, LINE_MC + 63
 2:
+    mov [gbf_m0_pos], ax
     cmp ax, di
     jae 1f
     mov di, ax
 1:
     pop ax
+    // (gbf_m0_ev: should the event turn out to be the one at gbf_m0_pos,
+    // it is mode 0's interrupt and nothing else, and the recompiler's
+    // routines do it themselves - gb_drc_asm.s, s_exit_event. Only here
+    // is it set; gbf_hw.c clears it where the way here is not taken
+    // again: STAT written, the LCD off, a serial transfer.)
+    mov byte ptr [gbf_m0_ev], 0
+    test al, 0x60
+    jnz sched_m2
+    test byte ptr [0x9F07], 4
+    jnz sched_m2
+    cmp byte ptr [gbf_vbl_done], 0
+    jne sched_m2
+    inc byte ptr [gbf_m0_ev]
 sched_m2:
     test al, 0x20
     jz sched_m1
@@ -718,7 +734,7 @@ sched_m1:
 1:
     test al, 0x40
     jz 2f
-    mov al, ss:[0x9F45]                 // LYC
+    mov al, [0x9F45]                 // LYC
     cmp al, 154
     jae 2f
     mov dx, 153 * LINE_MC + 3
@@ -743,13 +759,13 @@ sched_timer:
     cmp di, si
     ja 1f
     // (already passed: now)
-    mov ss:[gbf_ev_pos], di
+    mov [gbf_ev_pos], di
     sub di, si
-    mov ss:[gbf_cyc], di
+    mov [gbf_cyc], di
     jmp 9f
 1:
     sub di, si                          // the cycles left
-    mov al, ss:[0x9F07]                 // TAC
+    mov al, [0x9F07]                 // TAC
     test al, 4
     jz 2f
     mov cl, al
@@ -760,13 +776,13 @@ sched_timer:
 3:
     mov ax, 1
     shl ax, cl                          // the period
-    mov dx, ss:[gbf_div_off]
+    mov dx, [gbf_div_off]
     add dx, si
     dec ax
     and dx, ax
     inc ax
     sub ax, dx                          // to the first edge
-    mov dl, ss:[0x9F05]                 // TIMA
+    mov dl, [0x9F05]                 // TIMA
     not dl
     xor dh, dh
     shl dx, cl                          // the edges after it, to the overflow
@@ -783,8 +799,8 @@ sched_timer:
 1:
     mov ax, si
     add ax, di
-    mov ss:[gbf_ev_pos], ax
-    mov ss:[gbf_cyc], di
+    mov [gbf_ev_pos], ax
+    mov [gbf_cyc], di
 9:
     pop di
     pop si
@@ -793,78 +809,83 @@ sched_timer:
 
 /*
  * uint8_t gbf_event_asm(void): gbf_hw.c's event() when there is nothing
- * in it but the timer and LYC's interrupt, which is what an event is in
- * the middle of a frame for most programs; then schedule(), above.
+ * in it but the timer, LYC's interrupt and mode 0's (the STAT interrupt
+ * at every line's end, with or without mode 1's), which is what an event
+ * is in the middle of a frame for most programs; then schedule(), above.
  * 0 and nothing done otherwise.
  */
+// timer_sync (DX: the frame's cycle now; left as DIV / 4 now)
+.macro EV_TIMER
+    add dx, [gbf_div_off]            // DIV / 4 now
+    mov al, [0x9F07]                 // TAC
+    test al, 4
+    jz .Levt4\@
+    mov cl, al
+    and cl, 3
+    shl cl, 1
+    jnz .Levt1\@
+    mov cl, 8
+.Levt1\@:
+    mov ax, dx
+    shr ax, cl
+    mov bx, [gbf_tim_last]
+    shr bx, cl
+    sub ax, bx
+    mov bx, 0xFFFF
+    shr bx, cl
+    and ax, bx                          // the timer's steps since
+    jz .Levt4\@
+    xor bh, bh
+    mov bl, [0x9F05]                 // TIMA
+    add ax, bx
+.Levt2\@:
+    cmp ax, 0xFF
+    jbe .Levt3\@
+    sub ax, 0x100
+    mov bl, [0x9F06]                 // TMA
+    add ax, bx
+    or byte ptr [0x9F0F], 4
+    jmp .Levt2\@
+.Levt3\@:
+    mov [0x9F05], al
+.Levt4\@:
+    mov [gbf_tim_last], dx
+.endm
     .global gbf_event_asm
 gbf_event_asm:
     xor al, al
-    cmp byte ptr ss:[gbf_ser_on], 0
+    cmp byte ptr [gbf_ser_on], 0
     jne 9f
-    mov dx, ss:[gbf_ev_pos]
-    sub dx, ss:[gbf_cyc]                // the frame's cycle now
+    mov dx, [gbf_ev_pos]
+    sub dx, [gbf_cyc]                // the frame's cycle now
     cmp dx, FRAME_MC
     jae 9f
-    cmp byte ptr ss:[gb + 12], 0        // gb.lcd_on
+    cmp byte ptr [gb + 12], 0        // gb.lcd_on
     je 1f
-    test byte ptr ss:[0x9F41], 0x38
-    jnz 9f
-    cmp byte ptr ss:[gbf_vbl_done], 0
+    test byte ptr [0x9F41], 0x38
+    jnz ev_m0
+    cmp byte ptr [gbf_vbl_done], 0
     jne 1f
     cmp dx, VBL_MC
     jb 1f
 9:
     IA16_RET
 1:
-    // timer_sync
-    add dx, ss:[gbf_div_off]            // DIV / 4 now
-    mov al, ss:[0x9F07]                 // TAC
-    test al, 4
-    jz 4f
-    mov cl, al
-    and cl, 3
-    shl cl, 1
-    jnz 2f
-    mov cl, 8
-2:
-    mov ax, dx
-    shr ax, cl
-    mov bx, ss:[gbf_tim_last]
-    shr bx, cl
-    sub ax, bx
-    mov bx, 0xFFFF
-    shr bx, cl
-    and ax, bx                          // the timer's steps since
-    jz 4f
-    xor bh, bh
-    mov bl, ss:[0x9F05]                 // TIMA
-    add ax, bx
-2:
-    cmp ax, 0xFF
-    jbe 3f
-    sub ax, 0x100
-    mov bl, ss:[0x9F06]                 // TMA
-    add ax, bx
-    or byte ptr ss:[0x9F0F], 4
-    jmp 2b
-3:
-    mov ss:[0x9F05], al
-4:
-    mov ss:[gbf_tim_last], dx
+    EV_TIMER
     // LYC's interrupt: at the one cycle its signal rises
-    mov bx, ss:[gbf_ev_pos]
-    cmp byte ptr ss:[gb + 12], 0
+    mov bx, [gbf_ev_pos]
+    cmp byte ptr [gb + 12], 0
     je 5f
-    test byte ptr ss:[0x9F41], 0x40
+    test byte ptr [0x9F41], 0x40
     jz 5f
     test bx, bx
     jz 5f
     cmp bx, FRAME_MC
     jae 5f
-    mov al, ss:[0x9F45]
+    mov al, [0x9F45]
     cmp al, 154
     jae 5f
+7:
     mov cx, 153 * LINE_MC + 3
     test al, al
     jz 2f
@@ -875,7 +896,58 @@ gbf_event_asm:
 2:
     cmp bx, cx
     jne 5f
-    or byte ptr ss:[0x9F0F], 2
+8:
+    or byte ptr [0x9F0F], 2
 5:
-    mov ss:[gbf_stat_done], bx
+    mov [gbf_stat_done], bx
     jmp gbf_sched_asm
+ev_m0:
+    // Mode 0's interrupt asked for (a program that sets the scroll at
+    // every line), with or without mode 1's and LYC's; mode 2's, or mode
+    // 1's without mode 0's, is C's. The signal (gbf_hw.c, stat_sig) rises
+    // at a line's 63rd cycle, unless LYC's holds it up through the line.
+    // In the vertical blank LYC's alone can rise, a cycle into its line
+    // (not line 144's: mode 0 has the signal up the cycle before), and
+    // not at all with mode 1's asked for: the signal stays up from line
+    // 143's end. (AL is 0 here.)
+    mov ch, [0x9F41]
+    test ch, 0x20
+    jnz 9b
+    test ch, 0x08
+    jz 9b
+    cmp byte ptr [gbf_vbl_done], 0
+    jne 1f
+    cmp dx, VBL_MC
+    jae 9b
+1:
+    push cx
+    EV_TIMER
+    pop cx
+    mov bx, [gbf_ev_pos]
+    test bx, bx
+    jz 5b
+    cmp bx, FRAME_MC
+    jae 5b
+    cmp bx, 144 * LINE_MC
+    jae 6f
+    mov ax, bx
+    mov cl, LINE_MC
+    div cl                              // AL the line, AH the cycle in it
+    cmp ah, 63
+    jne 5b
+    test ch, 0x40
+    jz 8b
+    cmp al, [0x9F45]
+    jne 8b
+    jmp 5b
+6:
+    test ch, 0x50
+    jz 5b
+    test ch, 0x10
+    jnz 5b
+    mov al, [0x9F45]
+    cmp al, 154
+    jae 5b
+    cmp al, 144
+    jne 7b
+    jmp 5b

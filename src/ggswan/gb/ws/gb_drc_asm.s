@@ -353,7 +353,37 @@ s_exit_top:
     cmp word ptr [gbf_cyc], 0
     jle s_exit_event
     cmp word ptr [drc_link], 0
-    jne s_exit_slow
+    je .Ls_exit_halt
+.Ls_exit_slow_j:
+    jmp s_exit_slow
+// An event that is mode 0's interrupt at a line's end and nothing else
+// (gbf_m0_ev and gbf_m0_pos: gb_asm.s, sched_any), not the picture's last
+// line's: done here - the interrupt asked for, the next event a line
+// later (what gbf_hw.c's event() and schedule() come to: nothing else is
+// on; gbf_tim_last is not brought up, the timer being off - it is set
+// again before the timer is ever turned on). A program with an interrupt
+// at every line (G-ZERO's road) spent half its time between here and C.
+// (Here, for the jumps to and from it to be short ones.)
+.Ls_exit_m0:
+    mov si, [gbf_ev_pos]
+    cmp si, [gbf_m0_pos]
+    jne .Ls_exit_evc
+    cmp si, 143 * 114
+    jae .Ls_exit_evc
+    mov di, si
+    sub di, [gbf_cyc]           // the frame's cycle now
+    cmp di, 144 * 114 + 1
+    jae .Ls_exit_evc            // (the vertical blank has come meanwhile)
+    or byte ptr [0x9F0F], 2
+    mov [gbf_stat_done], si
+    add si, 114
+    mov [gbf_ev_pos], si
+    mov [gbf_m0_pos], si
+    sub si, di
+    mov [gbf_cyc], si
+    mov word ptr [drc_link], 0
+    jle s_exit_top
+.Ls_exit_halt:
     cmp byte ptr [gb + GB_HALTED], 0
     je s_exit_irq
     // halted: nothing until an interrupt is asked for (the time to the
@@ -366,6 +396,9 @@ s_exit_top:
     jnz 1f
     mov word ptr [gbf_cyc], 0
 s_exit_event:
+    cmp byte ptr [gbf_m0_ev], 0
+    jne .Ls_exit_m0
+.Ls_exit_evc:
     push ax
     push bx
     push cx
@@ -380,11 +413,16 @@ s_exit_evdone:
     pop bx
     pop ax
     cmp byte ptr [gb + GB_FRAME_DONE], 0
-    jne s_exit_slow
+    jne 2f
     // (a jump that would have been joined, had the time not run out: the
     // next time)
     mov word ptr [drc_link], 0
-    jmp s_exit_top
+    // (and on as from s_exit_top, with that known)
+    cmp word ptr [gbf_cyc], 0
+    jg .Ls_exit_halt
+    jmp s_exit_event
+2:
+    jmp s_exit_slow
 1:
     mov byte ptr [gb + GB_HALTED], 0
     dec word ptr [gbf_cyc]

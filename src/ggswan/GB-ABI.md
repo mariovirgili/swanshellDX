@@ -357,9 +357,13 @@ block that leaves (its time has run out, or the block to go to is not
 in the small tables) goes to `s_exit`, in its own code segment, which
 does what `gbd_run_frame` does, in its order: `drc_ei` or an
 instruction for the interpreter: the dispatcher; the count at zero or
-below: the event (`gbf_event_asm` in `gb_asm.s` when it is the
-timer's and LYC's alone, as in the middle of a frame it mostly is;
-else `gbf_host_event`, C; AX, BX, CX, DX saved around it), and the
+below: the event (since patch 385 `s_exit_event` itself when it is
+mode 0's STAT interrupt at a line's end and nothing else, `gbf_m0_ev`
+and `gbf_m0_pos` set by `gbf_sched_asm`: the interrupt asked for and
+the next line's event set, no call; `gbf_event_asm` in `gb_asm.s` when
+it is the timer's, LYC's or mode 0's, as in the middle of a frame it
+mostly is; else `gbf_host_event`, C; AX, BX, CX, DX saved around the
+two), and the
 dispatcher if that ended the frame; a jump to be joined: the
 dispatcher; halted: the event at once if no interrupt is asked for,
 otherwise on, a cycle later; an interrupt asked for, enabled, and IME

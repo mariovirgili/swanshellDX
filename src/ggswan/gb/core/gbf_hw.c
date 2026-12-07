@@ -40,6 +40,16 @@ uint8_t gbf_ser_on;
 #define ser_on gbf_ser_on
 uint8_t gbf_vbl_done;           // this frame's vertical blank was begun
 #define vbl_done gbf_vbl_done
+#ifdef GB_WS
+// (gb_asm.s, sched_any: the event at gbf_m0_pos, if that is the one set,
+// is mode 0's interrupt at a line's end and nothing else; cleared here
+// wherever what it rests on changes and sched_any is not come to)
+uint8_t gbf_m0_ev;
+uint16_t gbf_m0_pos;
+#define M0_EV_OFF() (gbf_m0_ev = 0)
+#else
+#define M0_EV_OFF()
+#endif
 
 #define POS() ((uint16_t) (ev_pos - gbf_cyc))
 #define DIV_MC() ((uint16_t) (div_off + POS()))
@@ -143,6 +153,7 @@ static void schedule(void) {
 #ifdef GB_WS
     if (gbf_sched_asm()) return;
 #endif
+    M0_EV_OFF();
     uint16_t pos = POS();
     uint16_t next = FRAME_MC;
     if (gb.lcd_on) {
@@ -220,9 +231,10 @@ static void sync(void) {
 }
 
 #ifdef GB_WS
-// (gb_asm.s: event() below when it is the timer's or LYC's alone; 0, and
-// nothing done, when it is anything more: the vertical blank, the frame's
-// end, an interrupt asked for at a mode, a serial transfer)
+// (gb_asm.s: event() below when it is the timer's, LYC's or mode 0's
+// interrupt; 0, and nothing done, when it is anything more: the vertical
+// blank, the frame's end, mode 2's interrupt asked for, or mode 1's
+// without mode 0's, a serial transfer)
 uint8_t gbf_event_asm(void);
 #endif
 
@@ -415,6 +427,7 @@ void gbf_io_write(uint8_t r, uint8_t v) {
             gb.lyc_match = lyc_match(pos / LINE_MC, pos % LINE_MC);
             gb.lcd_on = 0;
             gb_io[r] = v;
+            M0_EV_OFF();
             schedule();
         } else {
             gb_io[r] = v;
@@ -429,6 +442,7 @@ void gbf_io_write(uint8_t r, uint8_t v) {
         gb_io[r] = v & 0x78;
         stat_rise(was);
         stat_done = POS();
+        M0_EV_OFF();
         schedule();
         break;
     }
@@ -633,5 +647,6 @@ void gbf_reset(void) {
     ser_on = 0;
     gbv_reset();
     stat_done = POS();
+    M0_EV_OFF();
     schedule();
 }
