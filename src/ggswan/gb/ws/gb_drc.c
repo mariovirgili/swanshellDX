@@ -1192,6 +1192,13 @@ static int16_t known_a(void) {
 }
 // LDH (n), A and LD (FFnn), A; true: the block ends here
 static uint8_t io_write(uint8_t n, uint16_t next) {
+    if (n >= 0x4C && n < 0x80 && n != 0x4D) {
+        // (the Color's registers - its palettes, VRAM bank, DMA - and the
+        // unused ones: a DMG has nothing there, the write does nothing.
+        // Color-compatible games write their palettes on a DMG too:
+        // marcbla, 512 bytes to BCPD a frame. KEY1 is kept: gb_cpu.c, STOP)
+        return 0;
+    }
     if ((n >= 0x80 && n != 0xFF) || (n >= 0x10 && n < 0x40)) {
         E(0xA2); EW(0x9F00 + n);                // mov [..], al
         if (n == 0x14 || n == 0x19 || n == 0x1E || n == 0x23) {

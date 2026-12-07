@@ -485,6 +485,8 @@ void gbf_io_write(uint8_t r, uint8_t v) {
         if (r >= 0x40 && r <= 0x4B) {
             if (gb_io[r] != v) gbv_reg(r, v);
             gb_io[r] = v;
+        } else if (r == 0x4D) {
+            gb_key1 = v;
         } else if (r >= 0x10 && r < 0x40) {
             gb_io[r] = v;
             // (a channel started: kept for the sound, which looks once a

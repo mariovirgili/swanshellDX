@@ -213,6 +213,8 @@ void gb_cpu_interrupt(void) {
     idle();
 }
 
+uint8_t gb_key1;
+
 void gb_step(void) {
     if (gb.locked) {
         idle();
@@ -268,6 +270,15 @@ void gb_step(void) {
                 return;
             case 2:                                         // STOP
                 gb.pc++;
+                // (after KEY1 written with bit 0: a Color program asking
+                // for the double speed - Infinity, marcbla. A DMG has no
+                // KEY1, and the program goes on when it reads FFh there;
+                // stopped, it would wait for a key the program may never
+                // let it see: P1 with no line chosen)
+                if (gb_key1 & 1) {
+                    gb_key1 = 0;
+                    return;
+                }
                 gb.stopped = 1;
                 gb.div = 0;
                 return;

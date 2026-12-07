@@ -201,6 +201,7 @@ static void io_write(uint8_t r, uint8_t v) {
         break;
     default:
         if (r >= 0x40 && r <= 0x4B) gb_ppu_write(r, v);
+        else if (r == 0x4D) gb_key1 = v;                // (gb_cpu.c, STOP)
         else if (r >= 0x10 && r < 0x40) gb_io[r] = v;   // (the sound: registers only, for now)
         break;
     }
