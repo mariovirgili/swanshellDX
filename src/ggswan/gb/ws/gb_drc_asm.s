@@ -300,6 +300,28 @@ s_lookup_ram:
     mov bx, di
     sub si, 0x6000
     cld
+    // by words first: a turn of REPE CMPS is 9 cycles for a word as for a
+    // byte, and most times the bytes are all the same (a demo's interrupt
+    // handler in RAM, entered at every line; a copy unrolled in RAM). From
+    // a word that differs on, by bytes as before.
+    shr cx, 1
+    jnc 4f
+    cmpsb
+    jne 5f
+4:
+    repe cmpsw
+    je 3f
+    sub si, 2
+    sub di, 2
+    inc cx
+    shl cx, 1
+    jmp 2f
+    nop                         // (never run: the routines after this one stay at even or odd addresses as they were, an odd one being a cycle more at every jump to it)
+5:
+    dec si
+    dec di
+    shl cx, 1
+    inc cx
 2:
     repe cmpsb
     je 3f
