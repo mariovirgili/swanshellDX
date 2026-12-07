@@ -225,8 +225,10 @@ static void text_dec(const char __far *label, uint16_t v) {
     }
 }
 
+static void dyn_save(void);
 // back to the menu, as the other plugins
 static void leave(void) {
+    dyn_save();         // (the blocks translated since, for the next start: patch 382)
     ia16_disable_irq();
     outportb(WS_INT_ENABLE_PORT, 0);
     outportb(WS_SDMA_CTRL_PORT, 0);
@@ -567,7 +569,12 @@ static void st_mark(uint32_t v) {
     gbd_lin_put(ST_SEG2, 0x8000, &v, 4);
 }
 #define ST_MAGIC 0x54534247ul           // "GBST"
-#define ST_KEEP ((const uint8_t __far*) MK_FP(ST_SEG2, 0x9000))
+// FatFs's volume while a state is brought back: in the PSRAM bank 13h,
+// over the .dyn file's blocks (gb_drc.h DYN_LSEG). It was at E000:9000h
+// until patch 382, where the plugin's own code had come down to (9912h:
+// it ends that bank; Makefile.ggswan checks its size now)
+#define ST_KEEP_OFF 0xF000u
+_Static_assert(DYN_LOG_OFF + DYN_LOG_MAX * 4ul <= ST_KEEP_OFF, "the state's FatFs copy is over the .dyn blocks");
 static uint8_t st_req;                  // asked for: 1 keep, 2 bring back
 static uint8_t st_wait;                 // nothing to the game until the keys are let go
 static uint8_t st_held;
@@ -675,6 +682,7 @@ static void state_save(void) {
     uint8_t snd = inportb(WS_SOUND_CH_CTRL_PORT);
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
     if (state_file_write()) gbv_note("FILE");       // (kept in memory, not on the card)
+    dyn_save();
     cfg_io_end();       // (the card's driver moved the cartridge's windows: patch 342)
     outportb(WS_SOUND_CH_CTRL_PORT, snd);
     gbv_resync();
@@ -687,11 +695,15 @@ static void state_load(void) {
     }
     ia16_disable_irq();
     // (FatFs's volume is the card's as it is now, not as it was)
-    gbd_lin_put(ST_SEG2, 0x9000, &fs, sizeof(fs));
+    gbd_lin_put(DYN_LSEG, ST_KEEP_OFF, &fs, sizeof(fs));
+    uint16_t dyn_n = gbd_dyn_n;     // (the .dyn's list goes on: it is not the state's)
     // (the stack, D000h-D7FFh, is this function's)
     _fmemcpy(MK_FP(0x0000, 0x0040), MK_FP(ST_SEG, 0x0040), 0xD000 - 0x0040);
     _fmemcpy(MK_FP(0x0000, 0xD800), MK_FP(ST_SEG, 0xD800), 0x2800);
-    _fmemcpy(&fs, ST_KEEP, sizeof(fs));
+    gbd_lin_open(DYN_LSEG);
+    _fmemcpy(&fs, MK_FP(0x1000, ST_KEEP_OFF), sizeof(fs));
+    gbd_lin_close();
+    gbd_dyn_n = dyn_n;
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, 0);
     _fmemcpy(MK_FP(0x1000, 0), MK_FP(ST_SEG2, 0), 0x8000);
@@ -956,6 +968,79 @@ static uint8_t cfg_write_file(const char *path, const struct cfg *c) {
     uint8_t ok = f_write(&fp, c, sizeof(*c), &bw) == FR_OK && bw == sizeof(*c);
     if (f_close(&fp) != FR_OK) ok = 0;
     return ok;
+}
+// .dyn (patch 382; gb_drc.c): rom_path is the state's (.st0): its
+// extension made "dyn" and back again. 4 bytes "GDY1", then 4 a block: its
+// address and key (the bank + 1), in the order they were first translated
+static void dyn_ext(uint8_t on) {
+    cfg_ext(0);         // (cfg_dot found)
+    if (!cfg_dot) return;
+    rom_path[cfg_dot + 1] = on ? 'd' : 's';
+    rom_path[cfg_dot + 2] = on ? 'y' : 't';
+    rom_path[cfg_dot + 3] = on ? 'n' : '0';
+}
+static const uint8_t dyn_magic[4] = { 'G', 'D', 'Y', '1' };
+// at the start: the file's blocks marked seen and translated again
+static void dyn_load(void) {
+    unsigned int br;
+    uint8_t b[128];
+    gbd_dyn_clear();
+    // (the ROM's banks as they are at the start, now: their first mapping
+    // would have everything translated forgotten at the first frame)
+    gbf_plat_map();
+    drc_key0_break = 0;
+    dyn_ext(1);
+    if (!cfg_dot || f_open(&fp, rom_path, FA_READ | FA_OPEN_EXISTING) != FR_OK) {
+        dyn_ext(0);
+        cfg_io_end();
+        return;
+    }
+    uint8_t go = 1;
+    if (f_read(&fp, b, 4, &br) == FR_OK && br == 4 && !memcmp(b, dyn_magic, 4)) {
+        while (f_read(&fp, b, sizeof(b), &br) == FR_OK && br >= 4) {
+            // (the card's driver moves the windows: the translator reads
+            // the game's code through them)
+            cfg_io_end();
+            for (uint16_t i = 0; i + 4 <= br; i += 4) {
+                uint16_t pc = b[i] | (b[i + 1] << 8), key = b[i + 2] | (b[i + 3] << 8);
+                gbd_dyn_seed(pc, key);
+                if (go) go = gbd_dyn_pre(pc, key);
+            }
+        }
+    }
+    f_close(&fp);
+    dyn_ext(0);
+    cfg_io_end();
+}
+// the blocks translated since, added at the file's end (a file that is not
+// one of these: written anew)
+static void dyn_save(void) {
+    unsigned int bw;
+    uint8_t b[256];
+    if (!gbd_dyn_n) return;
+    dyn_ext(1);
+    if (!cfg_dot || f_open(&fp, rom_path, FA_READ | FA_WRITE | FA_OPEN_ALWAYS) != FR_OK) {
+        dyn_ext(0);
+        cfg_io_end();
+        return;
+    }
+    uint8_t bad = 0;
+    if (f_read(&fp, b, 4, &bw) != FR_OK || bw != 4 || memcmp(b, dyn_magic, 4)) {
+        if (f_lseek(&fp, 0) != FR_OK || f_truncate(&fp) != FR_OK
+            || f_write(&fp, dyn_magic, 4, &bw) != FR_OK || bw != 4) bad = 1;
+    } else if (f_lseek(&fp, f_size(&fp)) != FR_OK) bad = 1;
+    for (uint16_t i = 0; i < gbd_dyn_n && !bad; ) {
+        uint16_t k = gbd_dyn_n - i > sizeof(b) / 4 ? sizeof(b) / 4 : gbd_dyn_n - i;
+        gbd_lin_open(DYN_LSEG);
+        _fmemcpy(b, MK_FP(0x1000, DYN_LOG_OFF + i * 4), k * 4);
+        gbd_lin_close();
+        if (f_write(&fp, b, k * 4, &bw) != FR_OK || bw != k * 4) bad = 1;
+        i += k;
+    }
+    if (f_close(&fp) != FR_OK) bad = 1;
+    if (!bad) gbd_dyn_n = 0;
+    dyn_ext(0);
+    cfg_io_end();
 }
 // at the start (gb_emulate, the picture set up): the game's, the plugin's
 static void cfg_load(void) {
@@ -1229,6 +1314,7 @@ void gb_emulate(void) {
     gb_sound_init();
     gb_phase = GB_PHASE_DISP;
     cfg_load();     // (the menu's settings: the game's, the plugin's)
+    dyn_load();     // (the blocks of the last times, translated now: patch 382)
     for (;;) {
         gbd_run_frame();
         if (menu_req) {

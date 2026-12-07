@@ -158,6 +158,14 @@ def h_sd(uc, addr, size, name):
         if len(path) > 4 and path.lower()[-4:-1] == b'.pf':
             # (PROFILER SAVE: printed when closed)
             cur_file[0] = bytearray(); cur_file[1] = '-'
+        elif path.lower().endswith(b'.dyn'):
+            # (GBRUN_DYNFILE=file: the card's .dyn, read if it is there, written when closed)
+            dyf = os.environ.get('GBRUN_DYNFILE')
+            if not dyf or (not os.path.exists(dyf) and not (mode & 0x10)):
+                uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
+            cur_file[0] = bytearray(open(dyf, 'rb').read()) if os.path.exists(dyf) else bytearray()
+            cur_file[1] = dyf if mode & 0x02 else None
+            print('SD: %s opened, mode %02X, %d bytes' % (path.decode('latin1'), mode, len(cur_file[0])))
         elif path.lower().endswith(b'.st0'):
             stf = os.environ.get('GBRUN_STFILE')
             if mode & 0x02:
@@ -183,9 +191,14 @@ def h_sd(uc, addr, size, name):
         sp = uc.reg_read(UC_X86_REG_SP)
         n = int.from_bytes(uc.mem_read(sp + 4, 2), 'little')
         bwp = int.from_bytes(uc.mem_read(sp + 6, 2), 'little')
-        cur_file[0] += bytes(uc.mem_read(buf, n))
+        p0 = rom_pos[0]
+        cur_file[0][p0:p0 + n] = bytes(uc.mem_read(buf, n)); rom_pos[0] = p0 + n
         uc.mem_write(bwp, n.to_bytes(2, 'little'))
         uc.reg_write(UC_X86_REG_AX, 0); retf(4); return
+    elif name == 'f_lseek':
+        rom_pos[0] = uc.reg_read(UC_X86_REG_DX) | (uc.reg_read(UC_X86_REG_CX) << 16)
+    elif name == 'f_truncate':
+        del cur_file[0][rom_pos[0]:]
     elif name == 'f_stat':
         uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
     elif name == 'f_close':
@@ -227,7 +240,7 @@ def h_sd(uc, addr, size, name):
             if g >= FRAMES: st['stop'] = True; uc.emu_stop()
         return
     uc.reg_write(UC_X86_REG_AX, 0); retf()
-for n in ('f_mount', 'f_open', 'f_read', 'f_write', 'f_close', 'f_stat', 'fail', 'gbv_frame'):
+for n in ('f_mount', 'f_open', 'f_read', 'f_write', 'f_close', 'f_stat', 'f_lseek', 'f_truncate', 'fail', 'gbv_frame'):
     if n in syms: uc.hook_add(UC_HOOK_CODE, h_sd, n, syms[n], syms[n])
 def h_arm(uc, addr, size, _): st['gbv_armed'] = True
 if 'gbv_frame' in syms:
@@ -313,7 +326,9 @@ if CYCLES:
         # (Unicorn drops what a hook raises: say it)
         try: h_cyc2(uc, addr, size)
         except Exception:
-            import traceback; traceback.print_exc(); os._exit(1)
+            import traceback; traceback.print_exc()
+            print('at %05X size %d cs %04X ip %04X' % (addr, size, uc.reg_read(UC_X86_REG_CS), uc.reg_read(UC_X86_REG_IP)))
+            os._exit(1)
     def h_cyc2(uc, addr, size):
         code = bytes(uc.mem_read(addr, size))
         k = ccache.get(code)

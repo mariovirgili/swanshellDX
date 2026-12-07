@@ -2519,6 +2519,80 @@ static uint8_t ram_same(blk_t __far *b, uint16_t pc) {
     return 1;
 }
 
+/*
+ * .dyn (patch 382): the blocks of the ROM translated, by their address and
+ * key (the bank + 1), in a file next to the ROM (gb_main.c, dyn_load and
+ * dyn_save), translated again when the game starts, in the order they
+ * were first translated (a block stops where one already translated
+ * starts: scan_block): the first time the game gets to a place, it does
+ * not stop to translate it. As the Z80 plugins' (patch 311). In the PSRAM
+ * bank 13h (DYN_LSEG: below the linear area's banks, reached only through
+ * the RAM window): a bit for each block seen (the file's and those
+ * translated since; a 16-bit hash: two blocks with one bit, the second is
+ * left out), and the list of the new ones, added to the file's end when a
+ * state is kept or START + Y1 goes back to the menu.
+ */
+#define DYN_SEEN_OFF 0x0000u
+uint16_t gbd_dyn_n;
+static uint16_t dyn_hash(uint16_t pc, uint16_t key) {
+    return pc ^ (uint16_t) (key * 0x2F1Bu);
+}
+// the block's bit: 1 if it was set already (set now)
+static uint8_t dyn_seen(uint16_t pc, uint16_t key) {
+    uint16_t h = dyn_hash(pc, key);
+    uint8_t __far *p = MK_FP(0x1000, DYN_SEEN_OFF + (h >> 3));
+    gbd_lin_open(DYN_LSEG);
+    uint8_t was = *p & bit_of[h & 7];
+    *p |= bit_of[h & 7];
+    gbd_lin_close();
+    return was != 0;
+}
+void gbd_dyn_clear(void) {
+    gbd_lin_open(DYN_LSEG);
+    _fmemset(MK_FP(0x1000, DYN_SEEN_OFF), 0, 0x2000);
+    gbd_lin_close();
+    gbd_dyn_n = 0;
+}
+void gbd_dyn_seed(uint16_t pc, uint16_t key) {
+    dyn_seen(pc, key);
+}
+static void dyn_note(uint16_t pc, uint16_t key) {
+    if (dyn_seen(pc, key) || gbd_dyn_n >= DYN_LOG_MAX) return;
+    uint16_t r[2] = { pc, key };
+    gbd_lin_put(DYN_LSEG, DYN_LOG_OFF + gbd_dyn_n * 4, r, 4);
+    gbd_dyn_n++;
+}
+static blk_t __far *translate(uint16_t pc, uint16_t key);
+// the block at pc of key translated now, at the start (gb_main.c,
+// dyn_load): a block of the second ROM area with its bank mapped for the
+// time; not one of the first area under another bank (MBC1's mode), nor
+// one whose places in the table are all taken (no flush here). 0: the
+// code's room is nearly used up (two segments left to the game), stop.
+uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
+    if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
+    if (pc >= 0x8000 || !key || key >= 0x8000) return 1;
+    uint16_t old = gb.romx_bank;
+    uint8_t moved = 0;
+    if (key != (pc < 0x4000 ? drc_key0 : drc_keyx)) {
+        if (pc < 0x4000 || key - 1 >= gb.rom_banks) return 1;
+        gb.romx_bank = key - 1;
+        gbf_plat_map();
+        moved = 1;
+    }
+    if (!find(pc, key)) {
+        uint16_t h = hash(pc, key);
+        uint8_t i;
+        for (i = 0; i < PROBES; i++)
+            if (!TABLE[PLACE(h, i)].key) break;
+        if (i < PROBES) translate(pc, key);
+    }
+    if (moved) {
+        gb.romx_bank = old;
+        gbf_plat_map();
+    }
+    return 1;
+}
+
 static uint8_t tmpl_forms;      // (the count of forms a block of code in RAM starts with)
 __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t key) {
     for (;;) {
@@ -2595,6 +2669,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         }
         gbd_lin_put(code_seg, first, (const uint8_t*) DRC_EBUF, code_top - first);
         drc_blocks++;
+        if (!in_ram) dyn_note(pc, key);
         return b;
     }
 }

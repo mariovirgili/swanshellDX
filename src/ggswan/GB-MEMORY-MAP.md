@@ -104,8 +104,11 @@ RAM's differ by 6000h in 8000h-9FFFh and from C000h up (the echo apart).
 The PSRAM banks behind segments D000h and E000h of the linear area
 (1Dh, 1Eh). D000h: the internal RAM from 0040h, at the same offsets.
 E000h: the cartridge's RAM at 0000h-7FFFh, `GBST` at 8000h when a
-state has been kept, FatFs's volume at 9000h while a state is brought
-back. `gb_main.c`. Internal RAM 9000h-97FFh: the buffer the state's
+state has been kept, the plugin's own code from 8010h at the lowest up
+(it ends the linear area; `Makefile.ggswan` checks its size). FatFs's
+volume while a state is brought back: bank 13h, F000h (E000:9000h until
+patch 382, where the plugin's code had come down to).
+`gb_main.c`. Internal RAM 9000h-97FFh: the buffer the state's
 file is written through (patch 182), only while it is written.
 
 ## The recompiler's memory
@@ -122,3 +125,9 @@ the cartridge's RAM is not at 1000h. Internal RAM 9000h-97FFh is also
 where a slow way kept for later is put together while a block is
 translated (`COLD_SCR`), and 9100h on where the hardware test builds its
 code.
+
+The PSRAM bank 13h (segment 3000h through `gbd_lin_open`, not in the
+linear area) holds the blocks of the `.dyn` file (patch 382): a bit for
+each block seen at 0000h-1FFFh, the list of those translated since the
+file was read at 2000h (4 bytes each, 8192 at most). `gb_drc.c`. And
+FatFs's volume kept while a state is brought back, at F000h.

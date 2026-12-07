@@ -144,6 +144,11 @@ ifeq ($(GB),1)
 	$(_V)end=$$($(NM) $(ELF) | awk '$$3 == "__wf_heap_start" && $$1 != "00000000" { print $$1 }' | head -1); \
 	if [ -z "$$end" ] || [ $$((0x$$end)) -gt $$((0x0FC0)) ]; then \
 		echo "gbswan: C data end at $$end, over 0FC0h"; rm -f $(ROM); exit 1; fi
+# ... and the plugin ends the linear area: it must start at E000:8010h or
+# above (131056 bytes at most), over the cartridge's RAM kept with a state
+# (0000h-7FFFh) and its mark (8000h, gb_main.c ST_MARK)
+	$(_V)size=$$(stat -c %s $(ROM)); if [ $$size -gt 131056 ]; then \
+		echo "$(ROM): $$size bytes, over 131056 (it would reach E000:8010h)"; rm -f $(ROM); exit 1; fi
 endif
 
 $(ELF_STAGE1): $(OBJS)
