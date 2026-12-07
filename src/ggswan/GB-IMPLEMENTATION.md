@@ -1720,5 +1720,5 @@ frame's time (IDL); blocks translated (BLK, hex), times the code was
 forgotten (FLS).
 
 Not done: the 10 sprites to a line, the sprites' palettes changed
-inside a frame, the clock kept between runs, ROMs over 1 MiB,
-cartridge RAM over 32 KiB.
+inside a frame, the clock kept between runs, ROMs over 4 MiB (1 MiB
+until patch 383), cartridge RAM over 32 KiB.

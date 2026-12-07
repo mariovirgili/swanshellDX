@@ -2526,7 +2526,8 @@ static uint8_t ram_same(blk_t __far *b, uint16_t pc) {
  * were first translated (a block stops where one already translated
  * starts: scan_block): the first time the game gets to a place, it does
  * not stop to translate it. As the Z80 plugins' (patch 311). In the PSRAM
- * bank 13h (DYN_LSEG: below the linear area's banks, reached only through
+ * bank 3 of the linear area's 16 (DYN_LSEG: 73h, 13h until patch 383; not
+ * in the linear area itself, reached only through
  * the RAM window): a bit for each block seen (the file's and those
  * translated since; a 16-bit hash: two blocks with one bit, the second is
  * left out), and the list of the new ones, added to the file's end when a

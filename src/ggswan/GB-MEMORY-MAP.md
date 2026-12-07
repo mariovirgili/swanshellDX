@@ -73,8 +73,8 @@ while the picture is drawn (patch 179; `gb_video.c`, `OAM_KEPT`).
 
 ## The cartridge
 
-The ROM is in the nileswan's PSRAM, 64 KiB banks from 0 (1 MiB at most
-for now: banks 0-15): four of the Game Boy's 16 KiB banks in each. The
+The ROM is in the nileswan's PSRAM, 64 KiB banks from 0 (4 MiB at most:
+banks 0-63; 1 MiB until patch 383): four of the Game Boy's 16 KiB banks in each. The
 Game Boy's 0000h-3FFFh is read through the ROM0 window (segment 2000h)
 and its 4000h-7FFFh through the ROM1 window (segment 3000h), each set to
 the PSRAM bank the Game Boy's bank is in, at the offset it has there. The
@@ -102,11 +102,11 @@ RAM's differ by 6000h in 8000h-9FFFh and from C000h up (the echo apart).
 ## A state kept (patch 181)
 
 The PSRAM banks behind segments D000h and E000h of the linear area
-(1Dh, 1Eh). D000h: the internal RAM from 0040h, at the same offsets.
+(7Dh, 7Eh; 1Dh, 1Eh until patch 383). D000h: the internal RAM from 0040h, at the same offsets.
 E000h: the cartridge's RAM at 0000h-7FFFh, `GBST` at 8000h when a
 state has been kept, the plugin's own code from 8010h at the lowest up
 (it ends the linear area; `Makefile.ggswan` checks its size). FatFs's
-volume while a state is brought back: bank 13h, F000h (E000:9000h until
+volume while a state is brought back: bank 73h, F000h (E000:9000h until
 patch 382, where the plugin's code had come down to).
 `gb_main.c`. Internal RAM 9000h-97FFh: the buffer the state's
 file is written through (patch 182), only while it is written.
@@ -114,7 +114,10 @@ file is written through (patch 182), only while it is written.
 ## The recompiler's memory
 
 PSRAM read and run through the linear area (segment n000h is the PSRAM
-bank 10h + n here, above the ROM's banks 0-15): the blocks' table in
+bank 70h + n here, above the ROM's banks 0-63. Patch 383: the ROM banks'
+mask (port E4h) made 7Fh at the start, where the menu leaves 1Fh and the
+linear area was the banks 10h-1Fh; the plugin's code copied there first,
+`lin_move` in `gb_main.c`): the blocks' table in
 segment 4000h (8192 places of 8 bytes), translated code in segments
 5000h-C000h, each starting with a copy of the routines the code calls.
 `GB-ABI.md`. Written through the RAM window (segment 1000h) with the
@@ -126,7 +129,7 @@ where a slow way kept for later is put together while a block is
 translated (`COLD_SCR`), and 9100h on where the hardware test builds its
 code.
 
-The PSRAM bank 13h (segment 3000h through `gbd_lin_open`, not in the
+The PSRAM bank 73h (segment 3000h through `gbd_lin_open`, not in the
 linear area) holds the blocks of the `.dyn` file (patch 382): a bit for
 each block seen at 0000h-1FFFh, the list of those translated since the
 file was read at 2000h (4 bytes each, 8192 at most). `gb_drc.c`. And

@@ -990,3 +990,4 @@ say more). Some have no patch number in their subject.
 - gbswan: ADD HL, SP translated; mkgbsptest.py, the test ROM of 379 and 380 (patch 380)
 - gbswan: two STAT waits in a row done by one call (Castlevania II's wait for the horizontal blank), a STAT wait in the vertical blank answered at once, a loop to its block's own start a short jump, the way on after a conditional exit at an even address (patch 381)
 - gbswan: the .dyn file, as the Z80 plugins' (patch 311): the blocks translated, kept next to the ROM when a state is kept or START + Y1 goes back to the menu, translated again at the start; FatFs's volume kept while a state is brought back moved out of the plugin's own bank (patch 382)
+- gbswan: ROMs up to 4 MiB (1 MiB until now): the linear area moved to the PSRAM banks 70h-7Fh at the start (the ROM banks' mask made 7Fh), the ROM in banks 0-63 (patch 383)

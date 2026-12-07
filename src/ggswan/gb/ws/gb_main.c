@@ -28,7 +28,7 @@
 #include "../../ws/version.h"
 #include "../../ws/refresh.h"
 
-#define ROM_MAX_BANKS 64        // of 16 KiB: 1 MiB (PSRAM banks 0-15)
+#define ROM_MAX_BANKS 256       // of 16 KiB: 4 MiB (PSRAM banks 0-63; below the linear area's, lin_move)
 #define PATH_SIZE 260
 
 uint16_t gbf_rom0_off, gbf_romx_off, gbf_ram_off;
@@ -502,6 +502,40 @@ static FATFS fs;
 static FIL fp;
 static char rom_path[PATH_SIZE];
 
+/*
+ * The linear area (the plugin's own code, the recompiler's memory, a state
+ * kept, the .dyn's blocks: GB-MEMORY-MAP.md) is in the PSRAM banks
+ * ((port C0h << 4) | n) & the ROM banks' mask (port E4h): 10h-1Fh with
+ * the mask the menu leaves (1Fh), where a ROM over 1 MiB would go. Patch
+ * 383: the mask made 7Fh, the linear area is the banks 70h-7Fh, and the
+ * ROM can have banks 0-6Fh (4 MiB: the Game Boy's ROMs are a power of
+ * two). The plugin's code (segments E000h-F000h, the end of the area) is
+ * copied there first: the mask is changed while the code runs from those
+ * segments, the same code then read from the new banks.
+ */
+#define LIN_MASK 0x7Fu
+static uint16_t rom_max_banks = 64;
+static uint16_t lin_move(uint16_t mask_now) {
+    uint16_t c0 = (uint16_t) inportb(0xC0 /* the linear area's bank */) << 4;
+    uint16_t from = c0 & mask_now, to = c0 & LIN_MASK;
+    if (to > from) {
+        for (uint16_t seg = 0xE; seg <= 0xF; seg++) {
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+            outportw(WS_CART_EXTBANK_RAM_PORT, to | seg);
+            _fmemcpy(MK_FP(0x1000, 0), MK_FP(seg << 12, 0), 0x8000);
+            _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(seg << 12, 0x8000), 0x8000);
+        }
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+        outportw(WS_CART_EXTBANK_RAM_PORT, 0);
+        outportw(IO_NILE_SEG_MASK, LIN_MASK | (0xF << NILE_SEG_MASK_RAM_SHIFT));
+        mask_now = LIN_MASK;
+        from = to;
+    }
+    // (the ROM's banks: below the linear area's first, of 16 KiB)
+    rom_max_banks = from >= 0x40 ? ROM_MAX_BANKS : from * 4;
+    return mask_now;
+}
+
 static void load_rom(void) {
     int16_t result = f_open(&fp, rom_path, FA_READ | FA_OPEN_EXISTING);
     if (result != FR_OK) fail("OPEN", result);
@@ -526,7 +560,7 @@ static void load_rom(void) {
             if (err == 1) fail("ROM SIZE", size);
             if (err == 2) fail("CARTRIDGE TYPE", buf[0x147]);
             if (err == 3) fail("GAME BOY COLOR ONLY", buf[0x143]);
-            if (gb.rom_banks > ROM_MAX_BANKS) fail("ROM OVER 1 MB", size);
+            if (gb.rom_banks > rom_max_banks) fail("ROM TOO BIG", size);
             if (gb.ram_banks > 4) fail("RAM OVER 32 KB", gb.ram_banks);
             total = (uint32_t) gb.rom_banks << 14;
             text_hex("CARTRIDGE", buf[0x147]);
@@ -569,7 +603,7 @@ static void st_mark(uint32_t v) {
     gbd_lin_put(ST_SEG2, 0x8000, &v, 4);
 }
 #define ST_MAGIC 0x54534247ul           // "GBST"
-// FatFs's volume while a state is brought back: in the PSRAM bank 13h,
+// FatFs's volume while a state is brought back: in the PSRAM bank 73h,
 // over the .dyn file's blocks (gb_drc.h DYN_LSEG). It was at E000:9000h
 // until patch 382, where the plugin's own code had come down to (9912h:
 // it ends that bank; Makefile.ggswan checks its size now)
@@ -1359,8 +1393,8 @@ int main(void) {
     nile_spi_set_control(NILE_SPI_CLOCK_FAST | NILE_SPI_DEV_NONE);
     outportw(IO_NILE_SEG_MASK, (old_mask & NILE_SEG_MASK_ROM_MASK) | (0xF << NILE_SEG_MASK_RAM_SHIFT));
 
+    drc_lin_mask = lin_move(old_mask & NILE_SEG_MASK_ROM_MASK);
     drc_lin_hi = (uint16_t) inportb(0xC0 /* the linear area's bank */) << 4;
-    drc_lin_mask = old_mask & NILE_SEG_MASK_ROM_MASK;
 #ifdef GB_HWTEST
     hw_test(old_mask);
 #endif

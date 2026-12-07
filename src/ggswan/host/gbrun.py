@@ -52,15 +52,26 @@ prof_gb0 = [0]
 
 f = ELFFile(open(ELF, 'rb'))
 uc = Uc(UC_ARCH_X86, UC_MODE_16)
-psram = [ctypes.create_string_buffer(0x10000) for _ in range(32)]
+psram = [ctypes.create_string_buffer(0x10000) for _ in range(128)]   # (the first PSRAM, 8 MiB)
 sram = [ctypes.create_string_buffer(0x10000) for _ in range(8)]
 iram = ctypes.create_string_buffer(0x10000)
 uc.mem_map_ptr(0, 0x10000, 7, ctypes.addressof(iram))
 uc.mem_map_ptr(0x100000, 0x10000, 7, ctypes.addressof(iram))
-for seg in range(4, 16):
-    # read and run only: on the cartridge a write to the linear area does nothing
-    # (hw_test on a WonderSwan, 2026-11-16); here it stops the run, to be found
-    uc.mem_map_ptr(seg << 16, 0x10000, 7 if os.environ.get('GBRUN_LINW') else 5, ctypes.addressof(psram[(0x10 | seg) & 31]))
+# the linear area: the PSRAM banks ((port C0h << 4) | n) & the ROM banks' mask
+# (port E4h: 1Fh as the menu leaves it, so 10h-1Fh; 7Fh from patch 383)
+SEG_MASK = [0x7E1F]
+lin_now = {}
+def LB(n): return ((0x3F0 | n) & SEG_MASK[0] & 0x1FF) & 127   # the PSRAM bank of the linear area's segment n000h
+def lin_map():
+    for seg in range(4, 16):
+        b = psram[LB(seg)]
+        if lin_now.get(seg) is b: continue
+        if seg in lin_now: uc.mem_unmap(seg << 16, 0x10000)
+        # read and run only: on the cartridge a write to the linear area does nothing
+        # (hw_test on a WonderSwan, 2026-11-16); here it stops the run, to be found
+        uc.mem_map_ptr(seg << 16, 0x10000, 7 if os.environ.get('GBRUN_LINW') else 5, ctypes.addressof(b))
+        lin_now[seg] = b
+lin_map()
 for s in f.iter_sections():
     if s['sh_flags'] & 2 and s['sh_size'] and s['sh_type'] == 'SHT_PROGBITS':
         uc.mem_write(s['sh_addr'] & 0xFFFFF, s.data())
@@ -93,9 +104,9 @@ def set_win(base, buf):
     if base in win: uc.mem_unmap(base, 0x10000)
     uc.mem_map_ptr(base, 0x10000, 7, ctypes.addressof(buf)); win[base] = buf
 def remap():
-    set_win(0x10000, psram[bank['ram'] & 31] if ports[0xCE] & 1 else sram[bank['ram'] & 7])
-    set_win(0x20000, psram[bank['rom0'] & 31])
-    set_win(0x30000, psram[bank['rom1'] & 31])
+    set_win(0x10000, psram[bank['ram'] & 127] if ports[0xCE] & 1 else sram[bank['ram'] & 7])
+    set_win(0x20000, psram[bank['rom0'] & 127])
+    set_win(0x30000, psram[bank['rom1'] & 127])
 remap()
 
 st = {'line': 0, 'frame': 0, 'keys': 0, 'gbframes': 0, 'work': 0, 'pend': 0, 'fail': None, 'halted': False}
@@ -110,7 +121,7 @@ def h_in(uc, port, size, _):
         k = st['keys']; g = ports[0xB5]
         return (g & 0xF0) | (k & 15 if g & 0x10 else 0) | ((k >> 4) & 15 if g & 0x20 else 0) | ((k >> 8) & 15 if g & 0x40 else 0)
     if port == 0xB4: return st['pend']
-    if port == 0xE4: return 0x7E1F          # (as read on the cartridge)
+    if port == 0xE4: return SEG_MASK[0] if size == 2 else SEG_MASK[0] & 0xFF   # (7E1Fh at the start, as read on the cartridge)
     if port == 0xC0 and size == 1: return 0x3F
     v = ports[port]
     return v | ports[(port + 1) & 0xFF] << 8 if size == 2 else v
@@ -125,6 +136,8 @@ def h_out(uc, port, size, value, _):
         elif p in (0xD1, 0xD3, 0xD5):
             k = BANKPORT[p - 1]; bank[k] = (bank[k] & 0xFF) | v << 8
     if 0xC0 <= (port & 0xFF) <= 0xD5: remap()
+    if (port & 0xFF) in (0xE4, 0xE5):
+        SEG_MASK[0] = ports[0xE4] | ports[0xE5] << 8; lin_map()
 uc.hook_add(UC_HOOK_INSN, h_in, None, 1, 0, UC_X86_INS_IN)
 # GBRUN_DUMPW=file: the Game Boy's work RAM (C000h-DFFFh) at the end
 if os.environ.get('GBRUN_DUMPW'):
@@ -814,8 +827,8 @@ if GBTIME:
     mem = bytes(iram.raw)
     print('Game Boy memory: video %08X work %08X sprites %08X high %08X' % (zlib.crc32(mem[0x2000:0x4000]), zlib.crc32(mem[0x6000:0x8000]), zlib.crc32(mem[0x9E00:0x9EA0]), zlib.crc32(mem[0x9F80:0x9FFF])))
     # (the translator's work: the same blocks, byte for byte, from two builds?)
-    if os.environ.get('GBRUN_CODEDUMP'): open(os.environ['GBRUN_CODEDUMP'], 'wb').write(b''.join(bytes(psram[i].raw) for i in range(0x14, 0x1D)))
-    print('translated: table %08X code %08X' % (zlib.crc32(bytes(psram[0x14].raw)), zlib.crc32(b''.join(bytes(psram[i].raw) for i in range(0x15, 0x1D)))))
+    if os.environ.get('GBRUN_CODEDUMP'): open(os.environ['GBRUN_CODEDUMP'], 'wb').write(b''.join(bytes(psram[LB(i)].raw) for i in range(4, 0xD)))
+    print('translated: table %08X code %08X' % (zlib.crc32(bytes(psram[LB(4)].raw)), zlib.crc32(b''.join(bytes(psram[LB(i)].raw) for i in range(5, 0xD)))))
 if vlines is not None:
     print('tiles written a Game Boy frame: most %d; frames by count: %s' % (max(len(v) for v in vtf.values()), sorted(_c2.Counter(len(v) for v in vtf.values()).items())))
     print('by frame:', ' '.join('%d:%d' % (f, len(v)) for f, v in sorted(vtf.items())))
@@ -870,7 +883,7 @@ if CYCLES and HOT and hot:
         cart_ = sum(n_ for a_, n_ in hot.items() if bytes(uc.mem_read(a_, 2)) == b'\x8E\x06' and int.from_bytes(uc.mem_read(a_ + 2, 2), 'little') == rs_)
         rng_ = sum(n_ for a_, n_ in hot.items() if bytes(uc.mem_read(a_, 3)) == b'\x80\xFF\xC0' or bytes(uc.mem_read(a_, 4)) == b'\x81\xFE\x00\xC0')
         print('  through a pointer, cycles a frame: the range test\'s first cmp %.0f (x 1/1.5 = accesses), "test bh, 80h" (not the RAM: ROM?) %.0f, mov es for the ROM %.0f, for the cartridge\'s RAM %.0f' % (rng_ / fr_, romt_ / fr_, rom_ / fr_, cart_ / fr_))
-    tab = bytes(psram[0x14].raw)
+    tab = bytes(psram[LB(4)].raw)
     blocks = sorted((int.from_bytes(tab[i + 6:i + 8], 'little') >> 12, int.from_bytes(tab[i + 4:i + 6], 'little'),
         int.from_bytes(tab[i:i + 2], 'little'), int.from_bytes(tab[i + 2:i + 4], 'little')) for i in range(0, 8192 * 8, 8) if tab[i + 2] | tab[i + 3])
     keys = [(b[0], b[1]) for b in blocks]
@@ -908,7 +921,7 @@ if wrt_hist:
 if wrt_hist is not None and rd_hist:
     print('s_rd: ' + ' '.join('%04X:%d' % kv for kv in sorted(rd_hist.items())))
 if stubcalls:
-    tab = bytes(psram[0x14].raw)
+    tab = bytes(psram[LB(4)].raw)
     blocks = sorted((int.from_bytes(tab[i + 6:i + 8], 'little') >> 12, int.from_bytes(tab[i + 4:i + 6], 'little'),
         int.from_bytes(tab[i:i + 2], 'little'), int.from_bytes(tab[i + 2:i + 4], 'little')) for i in range(0, 8192 * 8, 8) if tab[i + 2] | tab[i + 3])
     by = collections.Counter()
