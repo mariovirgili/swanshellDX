@@ -1076,6 +1076,81 @@ s_wait_stat2:
     je 9f
     test di, di
     jle 9f
+    // (patch 394) The usual pair, a horizontal blank's start waited for:
+    // the first loop in mode 0 (and 1), the second in modes 2-3 (and 1),
+    // fewer than 50 cycles between the reads, in a line of the picture up
+    // to 141. Both waits end at mode 0, cycle 64 or later, in this line or
+    // the next: worked out with no table, no loop and no stack, AH kept in
+    // ES. Any other case: the general way below.
+    mov es, ax
+    mov al, cs:[si - 1]         // the cycles between the reads
+    mov si, cs:[si - 3]         // the two loops' modes
+    and si, 0xFDFD              // (mode 1 dropped: not in a picture's line)
+    cmp si, 0x0C01
+    jne 17f
+    cmp al, 50
+    jae 17f
+    xor ah, ah
+    mov si, [gbf_ev_pos]
+    sub si, di
+    sub si, [gbf_lc_pos]
+    cmp si, 114
+    jb 11f
+    cmp si, 228
+    jae 17f                     // (more than a line on from the line counted: the general way)
+    sub si, 114                 // (the next line: the counter on to it, as POS_TO_LINE)
+    inc byte ptr [gbf_lc_line]
+    add word ptr [gbf_lc_pos], 114
+11:
+    cmp byte ptr [gbf_lc_line], 141
+    jae 17f
+    cmp si, 64
+    jb 12f
+    // in mode 0: to the next line's mode 2, then to its mode 0 (cycle 64)
+    neg si
+    add si, 178
+    cmp si, di
+    jge 17f
+    sub di, si
+    inc byte ptr [gbf_lc_line]
+    add word ptr [gbf_lc_pos], 114
+    jmp 14f
+12:
+    // in modes 2-3 (or cycle 0): to cycle 64, or the second read already
+    // in mode 0 (cycle 64 or later: only the cycles between the reads)
+    test si, si
+    jnz 16f
+    mov si, 64
+    jmp 13f
+16:
+    neg si
+    add si, 64
+    cmp si, ax
+    ja 13f
+    mov si, ax
+13:
+    cmp si, di
+    jge 17f
+    sub di, si
+14:
+    mov al, [gbf_lc_line]
+    mov ah, [0x9F41]
+    and ah, 0x78
+    or ah, 0x80                 // (mode 0)
+    cmp al, [0x9F45]
+    jne 15f
+    or ah, 4
+15:
+    mov al, ah
+    mov si, es
+    and si, 0xFF00
+    xor ah, ah
+    or ax, si                   // (AH as it was; CF clear)
+    ret
+17:
+    mov ax, es
+    pop si                      // (the address after the call's data again)
+    push si
     cmp byte ptr cs:[si - 1], 114
     jae 9f
     push bx
