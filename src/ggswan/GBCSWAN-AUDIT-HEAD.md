@@ -142,3 +142,51 @@ it):
 
 Gate 0 stops here. Nothing of gbcswan is to be written before Gio has
 read this and the next gate is chosen.
+
+## 5. Refreshed at gbswan patch 391 (2026-12-08)
+
+The same search on commit `f1d94da` (gbswan patch 391), `build/gbswan.elf`:
+text 99,038, data 553, bss 2,381; `__wf_heap_start` = 0E1Bh (C data and
+bss 0040h-0E1Ah, 3,547 bytes; room to 0FBFh: 421 bytes).
+
+### What changed since 189
+
+- **Internal RAM**: the same fixed areas, at the same addresses (section 2
+  stands), with two additions in the "transient" 9000h-97FFh:
+  `MENU_KEEP` (9000h-947Fh, screen 1 kept while the plugin's menu is
+  open) and `GBV_BEZEL_MAP` (9480h-959Fh, patch 391); and the bezel's
+  tiles in WS tiles 976-1022 and in screen 1's rows 18-31 (4480h-47FFh).
+  The menu's font is 48 tiles (928-975), not 44. None of these exists in
+  a Color plugin (Gio, 2026-12-08: no bezel for the Color).
+- **PSRAM: no longer short.** Patch 383 sets the ROM banks' mask to 7Fh:
+  the plugin sees the first 8 MiB of the cartridge's 16 (128 banks of
+  64 KiB), where section 2 found 2 MiB "all spoken for":
+
+  | PSRAM banks | what |
+  |---|---|
+  | 00h-3Fh | the ROM, 4 MiB at most (`ROM_MAX_BANKS 256` of 16 KiB) |
+  | 40h-6Fh | **free: 48 banks, 3 MiB** |
+  | 70h-7Fh | the linear area (segment n000h = bank 70h + n): 73h the `.dyn` blocks and FatFs's volume kept (`DYN_LSEG`, through `gbd_lin_open`); 74h the blocks' table; 75h-7Ch translated code; 7Dh-7Eh a state; 7Eh-7Fh the plugin's code (copied up by `lin_move`) |
+
+  Reading PSRAM outside the linear area goes through `gbd_lin_open`
+  (a ROM window set to the bank); writing, through the RAM window
+  (patch 184), as before.
+- **ROMs**: up to 4 MiB (patch 383). Every Color ROM at hand fits: of 137
+  (Gio's three sets), 64 are 1 MiB, 40 are 2 MiB, 21 are 4 MiB, none larger.
+
+### What it means for the Color plan (replaces section 4's points 2-3)
+
+- The structures that section 3 had nowhere to put can now go to PSRAM
+  banks 40h-6Fh: the six work RAM banks not in view (24 KiB, copied at a
+  change of SVBK), the frame's event lists (`raw`, `list_a`, `list_b`:
+  10.5 KiB, written once a frame between frames, read by the line
+  interrupt through `gbd_lin_open`), a state's extra 24 KiB of work RAM
+  and 8 KiB of second video bank.
+- The internal RAM still has to hold what is written in line by the
+  recompiled code or read by the hardware: tiles 4000h-BFFFh (4 bits a
+  pixel), two screens and the sprite table below 8000h, work RAM banks
+  0 and the one in view (C000h-DFFFh), `DRC_EBUF`, the stack,
+  `DRC_HAS`, the OAM/I/O/HRAM, the recompiler's caches, the C side. That
+  map is drawn in `GBCSWAN-MEMORY-PLAN.md`, to be checked (by Fable)
+  before Gate D.
+- Double speed: see `GBCSWAN-MEMORY-PLAN.md`, "the games".
