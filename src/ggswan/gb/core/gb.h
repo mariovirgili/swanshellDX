@@ -165,6 +165,7 @@ void gb_rtc_frame(void);            // a frame's time for MBC3's clock
 uint8_t gb_rtc_read(void);
 void gb_rtc_write(uint8_t v);
 extern uint8_t gbf_trig;
+extern uint8_t gb_ram_fixed;        // a mapper with no RAM in the header: 8 KiB given, always on (gb_cart.c)
 extern uint8_t gb_key1;             // the last byte written to KEY1 (FF4Dh), which a DMG does not have: gb_cpu.c, STOP
 void gb_cart_write(uint16_t a, uint8_t v);  // a write to 0000h-7FFFh
 void gb_cart_map(void);                     // rom0_bank, romx_bank, ram_bank from the registers

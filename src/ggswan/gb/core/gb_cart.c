@@ -36,6 +36,8 @@ void gb_cart_map(void) {
 // The cartridge's description from its header (rom: its first 150h bytes
 // at least): 0, or 1 a size the header does not say or more than the file
 // has, 2 a cartridge type not done, 3 for the Game Boy Color only
+uint8_t gb_ram_fixed;
+
 uint8_t gb_cart_header(const uint8_t GB_FAR *rom, uint32_t size) {
     if (size < 0x8000) return 1;
     if (rom[0x143] == 0xC0) return 3;
@@ -65,6 +67,13 @@ uint8_t gb_cart_header(const uint8_t GB_FAR *rom, uint32_t size) {
     gb.rom_banks = banks;
     gb.ram_banks = mbc == 2 ? 0 : ram_sizes[rom[0x149]];
     if (!gb.ram_banks && mbc != 2) gb.has_battery = 0;
+    // a mapper but no RAM in the header: 8 KiB of RAM, always on whatever
+    // "RAM on" says (Yar's Revenge keeps its variables at B000h and never
+    // turns RAM on). gb.ram_on still follows the writes, so that the
+    // recompiled code's quick way past a write that changes nothing stays
+    // (gb_main.c, drc_ramg)
+    gb_ram_fixed = !gb.ram_banks && mbc && mbc != 2;
+    if (gb_ram_fixed) gb.ram_banks = 1;
     return 0;
 }
 

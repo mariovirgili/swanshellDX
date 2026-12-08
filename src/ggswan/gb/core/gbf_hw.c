@@ -481,7 +481,7 @@ void gbf_io_write(uint8_t r, uint8_t v) {
         if (src >= 0xE000) src -= 0x2000;
         if (src >= 0xC000) {
             memcpy(gb_oam, gb_wram + (src & 0x1FFF), 0xA0);     // (the usual: from the work RAM)
-        } else if (src >= 0xA000 && gb.ram_banks && (gb.ram_on || !gb.mbc) && gb.mbc != 2 && !(gb.mbc == 3 && gb.rtc_sel)) {
+        } else if (src >= 0xA000 && gb.ram_banks && (gb.ram_on || !gb.mbc || gb_ram_fixed) && gb.mbc != 2 && !(gb.mbc == 3 && gb.rtc_sel)) {
             // (from the cartridge's RAM, in one copy: Super Mario Land 2
             // does this every frame)
 #ifdef GB_WS
@@ -518,7 +518,7 @@ void gbf_io_write(uint8_t r, uint8_t v) {
 }
 
 static uint8_t ram_read(uint16_t a) {
-    if (!gb.ram_on && gb.mbc) return 0xFF;
+    if (!gb.ram_on && gb.mbc && !gb_ram_fixed) return 0xFF;
     if (gb.mbc == 2) return GBF_RAM(a & 0x1FF) | 0xF0;
     if (gb.mbc == 3 && gb.rtc_sel) return gb_rtc_read();
     if (!gb.ram_banks) return 0xFF;
@@ -526,7 +526,7 @@ static uint8_t ram_read(uint16_t a) {
 }
 
 static void ram_write(uint16_t a, uint8_t v) {
-    if (!gb.ram_on && gb.mbc) return;
+    if (!gb.ram_on && gb.mbc && !gb_ram_fixed) return;
     if (gb.mbc == 2) {
         GBF_RAM(a & 0x1FF) = v & 15;
     } else if (gb.mbc == 3 && gb.rtc_sel) {

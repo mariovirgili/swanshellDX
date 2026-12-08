@@ -39,7 +39,7 @@ void gbf_plat_ram(void) {
     // the cartridge's RAM for the recompiled code: 1 plain RAM that can
     // be reached, 2 none or disabled (reads FFh, writes lost), 0 ask C
     // (MBC2's half bytes, MBC3's clock)
-    drc_ram_ok = gb.mbc == 2 || (gb.mbc == 3 && gb.rtc_sel) ? 0 : gb.ram_banks && (gb.ram_on || !gb.mbc) ? 1 : 2;
+    drc_ram_ok = gb.mbc == 2 || (gb.mbc == 3 && gb.rtc_sel) ? 0 : gb.ram_banks && (gb.ram_on || !gb.mbc || gb_ram_fixed) ? 1 : 2;
     drc_ram_seg = 0x1000 + (gbf_ram_off >> 4) - 0xA00;
     // (blocks translated taking it for plain RAM that is enabled: gb_drc.c, cart_sure)
     if (drc_cart_assumed && drc_ram_ok != 1) drc_cart_break = 1;

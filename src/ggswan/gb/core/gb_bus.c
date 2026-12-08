@@ -26,7 +26,7 @@ uint8_t gb_load(const uint8_t *rom, uint32_t size, uint8_t *ram) {
 }
 
 static uint8_t ram_read(uint16_t a) {
-    if (!gb.ram_on && gb.mbc) return 0xFF;
+    if (!gb.ram_on && gb.mbc && !gb_ram_fixed) return 0xFF;
     if (gb.mbc == 2) return gb_cart_ram[a & 0x1FF] | 0xF0;
     if (gb.mbc == 3 && gb.rtc_sel) return gb_rtc_read();
     if (!gb.ram_banks) return 0xFF;
@@ -34,7 +34,7 @@ static uint8_t ram_read(uint16_t a) {
 }
 
 static void ram_write(uint16_t a, uint8_t v) {
-    if (!gb.ram_on && gb.mbc) return;
+    if (!gb.ram_on && gb.mbc && !gb_ram_fixed) return;
     if (gb.mbc == 2) {
         gb_cart_ram[a & 0x1FF] = v & 15;
     } else if (gb.mbc == 3 && gb.rtc_sel) {
