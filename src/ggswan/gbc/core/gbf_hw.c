@@ -378,17 +378,65 @@ uint8_t gbf_trig;       // bit n: channel n + 1 was started (NRx4 written with b
 
 #ifdef GGSWAN_GBC
 // The Color's registers
-// (the work RAM's banks 1-7 not in view: PSRAM bank GB_WRAMX_BANK, 4 KiB
-// each at (n - 1) x 1000h; the one in view is at the rule's place. A
-// change of bank copies 4 KiB out and 4 KiB in: GBCSWAN-PLAN-REVIEW.md, G.
-// The first way, correct and slow; mapped banks are for later)
+// The work RAM's banks 1-7 (SVBK), two ways (GBCSWAN-PLAN-REVIEW.md, G):
+// - copied (gbc_wmap 0): the one in view at the rule's place (E000h-EFFFh),
+//   the others in PSRAM bank GB_WRAMX_BANK, 4 KiB each at (n - 1) x
+//   1000h; a change copies 4 KiB out and 4 KiB in. Nothing to pay for a
+//   program that does not change them;
+// - mapped (gbc_wmap 1): all seven in the cartridge's SRAM, bank 0 (the
+//   RAM window's, the cartridge's own RAM below 8000h), 8000h-EFFFh;
+//   D000h-DFFFh reached as gbc_wseg:address, never at the rule's place:
+//   the blocks leave it to the routines (gb_drc.c, gb_drc_asm.s WMAPPED),
+//   a change of bank is a new segment. Taken when a frame has changed it
+//   GBC_WMAP_AFTER times or more (gbc_wmap_check, at a frame's end):
+//   Link's Awakening DX's intro changes it some 48 times a frame.
+uint8_t gbc_wmap, gbc_svbk_n;
+uint16_t gbc_wtop = 0xE000, gbc_wtop2 = 0xDFFE, gbc_wseg;
+// (the VRAM's bank as the patterns' offset, 0 or 4000h: gb_drc.c, pat_write)
+uint16_t gbc_vofs;
+#define GBC_WMAP_AFTER 4
+#define WMAP_SEG(n) (0x0B00 + ((n) - 1) * 0x100)    // (D000h + offset = SRAM 8000h + (n - 1) x 1000h)
 static void svbk_set(uint8_t n) {
     if (!n) n = 1;
     if (n == gbc_svbk) return;
+    gbc_svbk_n++;
+    if (gbc_wmap) {
+        gbc_svbk = n;
+        gbc_wseg = WMAP_SEG(n);
+        return;
+    }
     gbd_ps_put(GB_WRAMX_BANK, (uint16_t) (gbc_svbk - 1) << 12, gb_wram + 0x1000, 0x1000);
     gbd_ps_get(GB_WRAMX_BANK, (uint16_t) (n - 1) << 12, gb_wram + 0x1000, 0x1000);
     gbf_plat_ram();         // (the RAM window back to the cartridge's RAM)
     gbc_svbk = n;
+}
+// at a frame's end (gb_drc.c, between blocks): the banks mapped from now
+// on, if the frame changed them often. Returns 1 if so: what was
+// translated must be translated again (the blocks reach D000h-DFFFh at the
+// rule's place)
+uint8_t gbc_wmap_check(void) {
+    uint8_t n = gbc_svbk_n;
+    gbc_svbk_n = 0;
+    if (gbc_wmap || n < GBC_WMAP_AFTER) return 0;
+    // the bank in view out, then all seven from PSRAM to the SRAM, 2 KiB
+    // at a time through DRC_EBUF (both are behind the RAM window)
+    gbd_ps_put(GB_WRAMX_BANK, (uint16_t) (gbc_svbk - 1) << 12, gb_wram + 0x1000, 0x1000);
+    for (uint16_t off = 0; off < 0x7000; off += 0x800) {
+        gbd_ps_get(GB_WRAMX_BANK, off, (void*) GB_DRC_EBUF, 0x800);
+        gbf_plat_ram();
+        _fmemcpy(MK_FP(0x1000, 0x8000 + off), (void*) GB_DRC_EBUF, 0x800);
+    }
+    gbf_plat_ram();
+    gbc_wmap = 1;
+    gbc_wtop = 0xD000;
+    gbc_wtop2 = 0xCFFE;
+    gbc_wseg = WMAP_SEG(gbc_svbk);
+    return 1;
+}
+// a work RAM byte's place (C000h-DFFFh, the echo folded)
+static inline uint8_t __far *wram_at(uint16_t a) {
+    if (gbc_wmap && a >= 0xD000) return MK_FP(gbc_wseg, a);
+    return gb_wram + (a & 0x1FFF);
 }
 // the general DMA and the horizontal blank's (both done at once, here)
 static void gbc_dma(uint8_t v) {
@@ -407,7 +455,7 @@ static void gbc_dma(uint8_t v) {
 }
 void gbc_io_write(uint8_t r, uint8_t v) {
     switch (r) {
-    case GB_VBK: gbc_vbk = v & 1; break;
+    case GB_VBK: gbc_vbk = v & 1; gbc_vofs = gbc_vbk ? 0x4000 : 0; break;
     case GB_HDMA5: gbc_dma(v); break;
     case GB_BCPD: {
         uint8_t i = gb_io[GB_BCPS] & 63;
@@ -548,7 +596,11 @@ void gbf_io_write(uint8_t r, uint8_t v) {
         uint16_t src = (uint16_t) v << 8;
         if (src >= 0xE000) src -= 0x2000;
         if (src >= 0xC000) {
+#ifdef GGSWAN_GBC
+            _fmemcpy(gb_oam, wram_at(src), 0xA0);               // (the usual: from the work RAM)
+#else
             memcpy(gb_oam, gb_wram + (src & 0x1FFF), 0xA0);     // (the usual: from the work RAM)
+#endif
         } else if (src >= 0xA000 && gb.ram_banks && (gb.ram_on || !gb.mbc || gb_ram_fixed) && gb.mbc != 2 && !(gb.mbc == 3 && gb.rtc_sel)) {
             // (from the cartridge's RAM, in one copy: Super Mario Land 2
             // does this every frame)
@@ -617,7 +669,11 @@ uint8_t gbf_read(uint16_t a) {
     if (a < 0x8000) return GBF_ROMX(a);
     if (a < 0xA000) return gbv_vram_get(a - 0x8000);
     if (a < 0xC000) return ram_read(a);
+#ifdef GGSWAN_GBC
+    if (a < 0xFE00) return *wram_at(a >= 0xE000 ? a - 0x2000 : a);
+#else
     if (a < 0xFE00) return gb_wram[a & 0x1FFF];
+#endif
     if (a >= 0xFF80) return a == 0xFFFF ? gb_ie : gb_hram[a - 0xFF80];
     if (a >= 0xFF00) return gbf_io_read(a & 0xFF);
     if (a < 0xFEA0) return gb_oam[a - 0xFE00];
@@ -627,7 +683,11 @@ uint8_t gbf_read(uint16_t a) {
 void gbf_write(uint16_t a, uint8_t v) {
     if (a >= 0xC000) {
         if (a < 0xFE00) {
+#ifdef GGSWAN_GBC
+            *wram_at(a >= 0xE000 ? a - 0x2000 : a) = v;
+#else
             gb_wram[a & 0x1FFF] = v;
+#endif
         } else if (a >= 0xFF80) {
             if (a == 0xFFFF) gb_ie = v;
             else gb_hram[a - 0xFF80] = v;
@@ -695,7 +755,8 @@ void gbf_reset(void) {
     gb.a = 0x01; gb.f = 0xB0; gb.b = 0x00; gb.c = 0x13;
     gb.d = 0x00; gb.e = 0xD8; gb.h = 0x01; gb.l = 0x4D;
 #ifdef GGSWAN_GBC
-    gb_dbl = 0; gbc_vbk = 0; gbc_svbk = 1; gbc_pal_dirty = 3;
+    gb_dbl = 0; gbc_vbk = 0; gbc_vofs = 0; gbc_svbk = 1; gbc_pal_dirty = 3;
+    gbc_wmap = 0; gbc_svbk_n = 0; gbc_wtop = 0xE000; gbc_wtop2 = 0xDFFE;
     if (gb_cgb) {
         // (what the Color's boot ROM leaves: A = 11h tells a program it is on a Color)
         gb.a = 0x11; gb.f = 0x80; gb.b = 0x00; gb.c = 0x00;

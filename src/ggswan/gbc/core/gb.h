@@ -184,6 +184,9 @@ extern uint8_t gb_key1;             // the last byte written to KEY1 (FF4Dh), wh
 extern uint8_t gb_cgb, gb_dbl, gbc_vbk, gbc_svbk;
 extern uint8_t drc_key0_break;      // (gb_drc.c: everything translated forgotten at the next chance)
 extern uint8_t gbc_bcp[64], gbc_ocp[64];
+extern uint8_t gbc_wmap;            // the work RAM's banks mapped, not copied (gbf_hw.c, svbk_set)
+extern uint16_t gbc_wtop, gbc_wtop2, gbc_wseg, gbc_vofs;
+uint8_t gbc_wmap_check(void);
 extern uint8_t gbc_pal_dirty;       // bit 0: the background's palettes written since the frame's end, bit 1: the sprites'
 void gb_cart_write(uint16_t a, uint8_t v);  // a write to 0000h-7FFFh
 void gb_cart_map(void);                     // rom0_bank, romx_bank, ram_bank from the registers

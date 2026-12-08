@@ -251,7 +251,7 @@ static inline uint8_t rb(uint16_t a) {
 }
 static void tfill(uint16_t pc) {
     tbase = pc;
-    uint16_t top = pc < 0x4000 ? 0x4000 : pc < 0x8000 ? 0x8000 : pc >= 0xC000 && pc < 0xE000 ? 0xE000 : pc >= 0xFF80 ? 0xFFFF : pc;
+    uint16_t top = pc < 0x4000 ? 0x4000 : pc < 0x8000 ? 0x8000 : pc >= 0xC000 && pc < gbc_wtop ? gbc_wtop : pc >= 0xFF80 ? 0xFFFF : pc;
     uint16_t n = top - pc;
     if (n > sizeof(tbuf)) n = sizeof(tbuf);
     tlen = n;
@@ -365,6 +365,10 @@ uint16_t i_dir[3][MAXI];
 // any other is the internal RAM's place, by the rule: gb_map.h. gbswan's
 // "below A000h" no longer tells them apart: the work RAM is at D000h-EFFFh)
 #define DIR_CART(d) ((d) >= 0xA000 && (d) < 0xC000)
+// (the Color's work RAM banks mapped, gbf_hw.c gbc_wmap: D000h-DFFFh is
+// not at the rule's place, the routines reach it; gbc_wtop is E000h, or
+// D000h then. Everything is translated again when that changes)
+#define WRAM_DIRECT(a) ((a) >= 0xC000 && (a) < gbc_wtop)
 // ... and what part of the memory their high byte says they point into,
 // when the block's own code says what that byte is or lies between (LD H,
 // n; LD rr, nn; then INC and DEC of it or of the pair): 1 the tiles'
@@ -788,10 +792,85 @@ static uint16_t range_check(uint8_t hl) {
     // (to DFFFh: the echo above it, E000h-FDFFh, is the routines'. Until
     // patch 176 the block took it for its own, at [address - 6000h]: not
     // the work RAM but 8000h-9DFFh, where the translator now keeps things)
-    if (hl) { E(0x80); E(0xFF); E(0xE0); } else { E(0x81); E(0xFE); EW(0xE000); }
+    if (hl) { E(0x80); E(0xFF); E(gbc_wtop >> 8); } else { E(0x81); E(0xFE); EW(gbc_wtop); }
     E(0x73); E(0);
     return j;
 }
+// the work RAM's banks mapped (gbc_wmap): D000h-DFFFh at gbc_wseg:address,
+// in the block, not through the routines ("is it D000h-DFFFh; ES = the
+// bank's segment", then the caller's instruction on es:[bx or si], then
+// wmap_else). Returns where the two jumps to what follows are counted from
+static uint16_t wmap_open(uint8_t hl) {
+    if (hl) { E(0x80); E(0xFF); E(0xD0); } else { E(0x81); E(0xFE); EW(0xD000); }
+    E(0x72); E(0);                                  // jb not
+    uint16_t j = code_top;
+    if (hl) { E(0x80); E(0xFF); E(0xE0); } else { E(0x81); E(0xFE); EW(0xE000); }
+    E(0x73); E(0);                                  // jae not
+    es_ram = 0; E(0x8E); E(0x06); EW(ADDR(gbc_wseg));   // mov es, [gbc_wseg]
+    E(0x26);                                        // es:
+    return j;
+}
+static uint16_t wmap_else(uint16_t j, uint8_t hl) {
+    E(0xEB); E(0);
+    uint16_t done = code_top;
+    code[j - 1] = code_top - j;
+    uint16_t j2 = j + (hl ? 5 : 6);
+    code[j2 - 1] = code_top - j2;
+    return done;
+}
+// the same, where the address is D000h or above for sure (the cold
+// pieces): "below E000h; ES = the bank's segment"
+static uint16_t wmap_open_hi(uint8_t hl) {
+    if (hl) { E(0x80); E(0xFF); E(0xE0); } else { E(0x81); E(0xFE); EW(0xE000); }
+    E(0x73); E(0);                                  // jae not
+    uint16_t j = code_top;
+    es_ram = 0; E(0x8E); E(0x06); EW(ADDR(gbc_wseg));   // mov es, [gbc_wseg]
+    E(0x26);                                        // es:
+    return j;
+}
+
+// a pattern's byte (8000h-97FFh) written in the block, not through the
+// routines (gbcswan keeps the patterns as the WS's 4bpp tiles: byte N at
+// GB_TILES + 2N - (N & 1), the VRAM's bank 1 4000h on; gb_map.h): "is it
+// a pattern (lo: from 8000h too)", then the byte. SI is lost. Returns
+// where the jumps to what follows are counted from (wmap_else's way: pat_else)
+static uint16_t pat_j1, pat_j2;
+// (drc_slim: neither these nor the mapped banks' ways in the slow ways of
+// read_to and write_from - a block whose slow way is then too far from its
+// test even without the pieces put apart is translated again so)
+static uint8_t drc_slim;
+static void pat_write(uint8_t r, uint8_t imm, uint8_t hl, uint8_t lo) {
+    pat_j1 = 0;
+    if (lo) {
+        if (hl) { E(0x80); E(0xFF); E(0x80); } else { E(0x81); E(0xFE); EW(0x8000); }
+        E(0x72); E(0);                              // jb not
+        pat_j1 = code_top;
+    }
+    if (hl) { E(0x80); E(0xFF); E(0x98); } else { E(0x81); E(0xFE); EW(0x9800); }
+    E(0x73); E(0);                                  // jae not
+    pat_j2 = code_top;
+    if (hl) {
+        E(0x89); E(0xDE);                           // mov si, bx
+        E(0x83); E(0xE6); E(0xFE);                  // and si, -2
+        E(0x01); E(0xDE);                           // add si, bx (2N - (N & 1))
+    } else {
+        E(0xD1); E(0xE6);                           // shl si, 1
+        E(0xF7); E(0xC6); EW(2);                    // test si, 2
+        E(0x74); E(1);                              // jz +1
+        E(0x4E);                                    // dec si
+    }
+    if (gb_cgb) { E(0x03); E(0x36); EW(ADDR(gbc_vofs)); }   // add si, [gbc_vofs] (the VRAM's bank)
+    if (r != 0xFF) { E(0x88); E(0x84 | r << 3); EW(GB_TILES); }     // mov [si + GB_TILES], r
+    else { E(0xC6); E(0x84); EW(GB_TILES); E(imm); }
+}
+static uint16_t pat_else(void) {
+    E(0xEB); E(0);
+    uint16_t done = code_top;
+    if (pat_j1) code[pat_j1 - 1] = code_top - pat_j1;
+    code[pat_j2 - 1] = code_top - pat_j2;
+    return done;
+}
+
 // the fast case is done: jump over the slow one, which starts here
 // (wr: a write, which IE, FFFFh, is not for here: an interrupt may be due)
 static uint16_t slow_starts(uint16_t j, uint8_t hl, uint8_t wr) {
@@ -1004,6 +1083,12 @@ static void read_to(uint8_t r, uint8_t hl) {
         uint16_t done = code_top;
         cold_begin();
         cold_label(j2);                                 // from E000h up: the high RAM?
+        if (gbc_wmap) {                                 // (from D000h up: the bank's?)
+            uint16_t w = wmap_open_hi(hl);
+            E(0x8A); E(r << 3 | (hl ? 7 : 4));          // mov r, es:[bx or si]
+            cold_back(done);
+            code[w - 1] = code_top - w;
+        }
         E(0x81); E(hl ? 0xFB : 0xFE); EW(0xFF80);       // cmp bx/si, FF80h
         E(0x72); E(0);
         uint16_t p = code_top;
@@ -1033,6 +1118,12 @@ static void read_to(uint8_t r, uint8_t hl) {
     uint16_t rj = rom_open(hl);
     E(0x26); E(0x8A); E(r << 3 | (hl ? 7 : 4));     // mov r, es:[bx or si]
     uint16_t rdone = rom_else(rj);
+    uint16_t wdone = 0;
+    if (gbc_wmap && !drc_slim) {
+        uint16_t w = wmap_open(hl);
+        E(0x8A); E(r << 3 | (hl ? 7 : 4));          // mov r, es:[bx or si]
+        wdone = wmap_else(w, hl);
+    }
     uint16_t kdone = 0;
     if (drc_cartp && !cdone) {
         uint16_t k = cartp_open(hl);
@@ -1048,6 +1139,7 @@ static void read_to(uint8_t r, uint8_t hl) {
     }
     SLOW_ENDS(done);
     SLOW_ENDS(rdone);
+    if (wdone) SLOW_ENDS(wdone);
     if (cdone) SLOW_ENDS(cdone);
     if (kdone) SLOW_ENDS(kdone);
     if (pdone) SLOW_ENDS(pdone);
@@ -1069,11 +1161,16 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
     if (cur_cls == 2 && !cur_cart) {
         // the video memory for sure: its routine, which comes back here
         // (nothing it does can need the dispatcher)
+        // (a pattern's byte here, not through the routine: 47 cycles a
+        // byte in all with the call, ten here)
         clob();
+        pat_write(r, imm, hl, 0);
+        uint16_t pdone = pat_else();
         if (r != 0xFF) { E(0x88); E(0x06 | r << 3); EW(ADDR(drc_tmp)); }
         else { E(0xC6); E(0x06); EW(ADDR(drc_tmp)); E(imm); }
         if (hl) { E(0x89); E(0xDE); }
         call_stub(ST_WRV);
+        SLOW_ENDS(pdone);
         return;
     }
     mat();
@@ -1101,6 +1198,13 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
         uint16_t done = code_top;
         cold_begin();
         cold_label(j2);                                 // from E000h up: the high RAM but IE?
+        if (gbc_wmap) {                                 // (from D000h up: the bank's?)
+            uint16_t w = wmap_open_hi(hl);
+            if (r != 0xFF) { E(0x88); E(r << 3 | (hl ? 7 : 4)); }   // mov es:[bx or si], r
+            else { E(0xC6); E(hl ? 7 : 4); E(imm); }
+            cold_back(done);
+            code[w - 1] = code_top - w;
+        }
         E(0x81); E(hl ? 0xFB : 0xFE); EW(0xFF80);       // cmp bx/si, FF80h
         E(0x72); E(0);
         uint16_t p1 = code_top;
@@ -1113,6 +1217,10 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
         code[p1 - 1] = code_top - p1;
         code[p2 - 1] = code_top - p2;
         cold_label(j);                                  // below C000h
+        pat_write(r, imm, hl, 1);                       // (a pattern's byte?)
+        cold_back(done);
+        if (pat_j1) code[pat_j1 - 1] = code_top - pat_j1;
+        code[pat_j2 - 1] = code_top - pat_j2;
         if (r != 0xFF) { E(0x88); E(0x06 | r << 3); EW(ADDR(drc_tmp)); }
         else { E(0xC6); E(0x06); EW(ADDR(drc_tmp)); E(imm); }
         if (hl) { E(0x89); E(0xDE); }
@@ -1130,6 +1238,18 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
         E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(GB_DW); E(imm);
     }
     uint16_t done = slow_starts(j, hl, 1);
+    uint16_t wdone = 0;
+    if (gbc_wmap && !drc_slim) {
+        uint16_t w = wmap_open(hl);
+        if (r != 0xFF) { E(0x88); E(r << 3 | (hl ? 7 : 4)); }   // mov es:[bx or si], r
+        else { E(0xC6); E(hl ? 7 : 4); E(imm); }
+        wdone = wmap_else(w, hl);
+    }
+    uint16_t vdone = 0;
+    if (!drc_slim) {
+        pat_write(r, imm, hl, 1);               // (a pattern's byte?)
+        vdone = pat_else();
+    }
     uint16_t kdone = 0;
     if (drc_cartp && !cdone) {
         uint16_t k = cartp_open(hl);
@@ -1148,6 +1268,8 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
     call_stub(ST_WRT);
     EW(next);
     SLOW_ENDS(done);
+    if (wdone) SLOW_ENDS(wdone);
+    if (vdone) SLOW_ENDS(vdone);
     if (cdone) SLOW_ENDS(cdone);
     if (kdone) SLOW_ENDS(kdone);
     if (pdone) SLOW_ENDS(pdone);
@@ -1230,6 +1352,21 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
         // marcbla, 512 bytes to BCPD a frame. KEY1 is kept: gb_cpu.c, STOP)
         return 0;
     }
+    if (gb_cgb && n == GB_SVBK && gbc_wmap) {
+        // (the work RAM's banks mapped: a change is the bank's number and
+        // its segment, (0Ah + n) x 100h (gbf_hw.c, WMAP_SEG), here and
+        // not through gbd_write: Link's Awakening DX, some 130 a frame)
+        clob();
+        E(0x89); E(0xC6);                       // mov si, ax
+        E(0x24); E(7);                          // and al, 7
+        E(0x75); E(2);                          // jnz +2
+        E(0xB0); E(1);                          // mov al, 1
+        E(0xA2); EW(ADDR(gbc_svbk));            // mov [gbc_svbk], al
+        E(0x04); E(0x0A);                       // add al, 0Ah
+        E(0xA2); EW(ADDR(gbc_wseg) + 1);        // mov [gbc_wseg + 1], al
+        E(0x89); E(0xF0);                       // mov ax, si
+        return 0;
+    }
     if ((n >= 0x80 && n != 0xFF) || (n >= 0x10 && n < 0x40)) {
         E(0xA2); EW(GB_IO(n));                // mov [..], al
         if (n == 0x14 || n == 0x19 || n == 0x1E || n == 0x23) {
@@ -1282,6 +1419,9 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
 // hi), is it plain RAM and enabled; ES = its segment", the fast case
 // follows; returns where the three jumps to the slow case are counted from
 static uint8_t sp_cart, sp_sure;
+// (the stack in a mapped bank of the work RAM, D000h-DFFFh, as the block
+// is translated: Link's Awakening DX keeps it there)
+static uint8_t sp_wmap;
 static uint16_t cart_sp_check(uint16_t lo, uint16_t hi) {
     E(0x81); E(0xFD); EW(lo);                   // cmp bp, lo
     E(0x72); E(0);                              // jb slow
@@ -1321,13 +1461,38 @@ static void push16(uint8_t r, uint16_t v) {
         SLOW_ENDS(done);
         return;
     }
+    if (sp_wmap) {
+        E(0x81); E(0xFD); EW(0xD002);           // cmp bp, D002h
+        E(0x72); E(0);                          // jb slow
+        uint16_t j = code_top;
+        E(0x81); E(0xFD); EW(0xE000);           // cmp bp, E000h
+        E(0x77); E(0);                          // ja slow
+        es_ram = 0; E(0x8E); E(0x06); EW(ADDR(gbc_wseg));   // mov es, [gbc_wseg]
+        if (r != 0xFF) { E(0x26); E(0x89); E(0x46 | r << 3); E(0xFE); }     // mov es:[bp - 2], r
+        else { E(0x26); E(0xC7); E(0x46); E(0xFE); EW(v); }
+        E(0x8D); E(0x6E); E(0xFE);              // lea bp, [bp - 2]
+        E(0xEB); E(0);
+        uint16_t done = code_top;
+        code[j - 1] = code_top - j;
+        code[j + 5] = code_top - (j + 6);
+        if (r != 0xFF) { E(0x89); E(0xC6 | r << 3); }
+        else { E(0xBE); EW(v); }
+        call_stub(ST_PUSH);
+        SLOW_ENDS(done);
+        return;
+    }
     E(0x81); E(0xFD); EW(0xC002);               // cmp bp, C002h
     E(0x72); E(0);
-    uint16_t j = code_top;
+    uint16_t j = code_top, j2 = 0;
+    if (gbc_wmap) {
+        E(0x81); E(0xFD); EW(0xD000);           // cmp bp, D000h (the banks mapped: above, the routine)
+        E(0x77); E(0);                          // ja slow
+        j2 = code_top;
+    }
     if (r != 0xFF) { E(0x89); E(0x86 | r << 3); EW((GB_DW - 2) & 0xFFFF); }      // mov [bp - 6002h], r
     else { E(0xC7); E(0x86); EW((GB_DW - 2) & 0xFFFF); EW(v); }
     E(0x8D); E(0x6E); E(0xFE);                  // lea bp, [bp - 2]
-    if ((COLD_MASK & 4) && !cold_off) {
+    if ((COLD_MASK & 4) && !cold_off && !j2) {
         uint16_t done = code_top;
         cold_begin();
         cold_label(j);
@@ -1341,6 +1506,7 @@ static void push16(uint8_t r, uint16_t v) {
     E(0xEB); E(0);
     uint16_t done = code_top;
     code[j - 1] = code_top - j;
+    if (j2) code[j2 - 1] = code_top - j2;
     if (r != 0xFF) { E(0x89); E(0xC6 | r << 3); }                   // mov si, r
     else { E(0xBE); EW(v); }
     call_stub(ST_PUSH);
@@ -1359,12 +1525,35 @@ static void pop16(uint8_t r) {
         SLOW_ENDS(done);
         return;
     }
+    if (sp_wmap) {
+        E(0x81); E(0xFD); EW(0xD000);           // cmp bp, D000h
+        E(0x72); E(0);                          // jb slow
+        uint16_t j = code_top;
+        E(0x81); E(0xFD); EW(0xDFFE);           // cmp bp, DFFEh
+        E(0x77); E(0);                          // ja slow
+        es_ram = 0; E(0x8E); E(0x06); EW(ADDR(gbc_wseg));   // mov es, [gbc_wseg]
+        E(0x26); E(0x8B); E(0x46 | r << 3); E(0x00);    // mov r, es:[bp]
+        E(0x8D); E(0x6E); E(0x02);              // lea bp, [bp + 2]
+        E(0xEB); E(0);
+        uint16_t done = code_top;
+        code[j - 1] = code_top - j;
+        code[j + 5] = code_top - (j + 6);
+        call_stub(ST_POP);
+        if (r != 6) { E(0x89); E(0xF0 | r); }
+        SLOW_ENDS(done);
+        return;
+    }
     E(0x81); E(0xFD); EW(0xC000);               // cmp bp, C000h
     E(0x72); E(0);
-    uint16_t j = code_top;
+    uint16_t j = code_top, j2 = 0;
+    if (gbc_wmap) {
+        E(0x81); E(0xFD); EW(0xCFFE);           // cmp bp, CFFEh (the banks mapped: above, the routine)
+        E(0x77); E(0);                          // ja slow
+        j2 = code_top;
+    }
     E(0x8B); E(0x86 | r << 3); EW(GB_DW);      // mov r, [bp - 6000h]
     E(0x8D); E(0x6E); E(0x02);                  // lea bp, [bp + 2]
-    if ((COLD_MASK & 4) && !cold_off) {
+    if ((COLD_MASK & 4) && !cold_off && !j2) {
         uint16_t done = code_top;
         cold_begin();
         cold_label(j);
@@ -1377,6 +1566,7 @@ static void pop16(uint8_t r) {
     E(0xEB); E(0);
     uint16_t done = code_top;
     code[j - 1] = code_top - j;
+    if (j2) code[j2 - 1] = code_top - j2;
     call_stub(ST_POP);
     if (r != 6) { E(0x89); E(0xF0 | r); }       // mov r, si
     SLOW_ENDS(done);
@@ -1433,7 +1623,7 @@ __attribute__((noinline)) static void translate_block(void) {
     // for a form of it with operands read as the code runs - the JR's
     // could be one: its translation is not the loop's then.)
     uint8_t loops = !in_ram;
-    if (in_ram && ((blk_pc >= 0xC000 && blk_pc < 0xDFF0) || (blk_pc >= 0xFF80 && blk_pc < 0xFFF0))) {
+    if (in_ram && ((blk_pc >= 0xC000 && blk_pc < gbc_wtop - 0x10) || (blk_pc >= 0xFF80 && blk_pc < 0xFFF0))) {
         loops = 1;
         for (uint8_t k = 0; k < 16; k++)
             if (tmpl_req[k]) loops = 0;
@@ -1989,7 +2179,7 @@ __attribute__((noinline)) static void translate_block(void) {
             } else if (nn >= 0xFF00) {                          // LD (nn), A / LD A, (nn): an I/O register
                 if (y == 5) ended = io_write(nn & 0xFF, next);
                 else io_read(nn & 0xFF);
-            } else if (nn >= 0xC000 && nn < 0xFE00) {
+            } else if (nn >= 0xC000 && nn < 0xFE00 && WRAM_DIRECT(nn >= 0xE000 ? nn - 0x2000 : nn)) {
                 E(y == 5 ? 0xA2 : 0xA0); EW((nn >= 0xE000 ? nn - 0x2000 : nn) - GB_OFS);
             } else if (nn >= 0xA000 && nn < 0xC000) {
                 // the cartridge's RAM (some programs keep their variables
@@ -2340,10 +2530,10 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                 // lines below would make them
                 for (uint8_t k = 0; k < 3; k++) {
                     scan_cdir[k] = !(any && kn[k]) ? 0
-                        : (kv[k] >= 0xC000 && kv[k] < 0xE000) || (kv[k] >= 0xFF80 && kv[k] < 0xFFFF) ? kv[k] - GB_OFS
+                        : WRAM_DIRECT(kv[k]) || (kv[k] >= 0xFF80 && kv[k] < 0xFFFF) ? kv[k] - GB_OFS
                         : kv[k] >= 0xA000 && kv[k] < 0xC000 ? kv[k] : 0;
                     uint8_t lo = clo[k], hi = chi[k];
-                    scan_ccls[k] = !(anyc && ckn[k]) ? 0 : lo >= 0xC0 && hi <= 0xDF ? 1
+                    scan_ccls[k] = !(anyc && ckn[k]) ? 0 : lo >= 0xC0 && hi < (gbc_wtop >> 8) ? 1
                         : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : 0;
                 }
                 scan_cok = 1;
@@ -2371,7 +2561,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
             for (uint8_t k = 0; k < 3; k++)
                 if (ckn[k]) {
                     uint8_t lo = clo[k], hi = chi[k];
-                    i_cls[k][n_ins] = lo >= 0xC0 && hi <= 0xDF ? 1
+                    i_cls[k][n_ins] = lo >= 0xC0 && hi < (gbc_wtop >> 8) ? 1
                         : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : 0;
                 }
         }
@@ -2405,7 +2595,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
             // (only once one of them is known: most blocks never come here)
             for (uint8_t k = 0; k < 3; k++)
                 if (kn[k])
-                    i_dir[k][n_ins] = (kv[k] >= 0xC000 && kv[k] < 0xE000) || (kv[k] >= 0xFF80 && kv[k] < 0xFFFF) ? kv[k] - GB_OFS
+                    i_dir[k][n_ins] = WRAM_DIRECT(kv[k]) || (kv[k] >= 0xFF80 && kv[k] < 0xFFFF) ? kv[k] - GB_OFS
                         : kv[k] >= 0xA000 && kv[k] < 0xC000 ? kv[k] : 0;    // (A000h up: the cartridge's RAM, the address itself)
             // the flags again, for an access that cannot leave the block
             uint8_t ox = op >> 6, oy = (op >> 3) & 7, oz = op & 7;
@@ -2561,7 +2751,7 @@ static uint8_t ram_same(blk_t __far *b, uint16_t pc) {
     const uint8_t __far *c = MK_FP(b->seg, b->off - 1);
     uint8_t len = *c;
     c -= len;
-    if ((pc >= 0xC000 && pc <= 0xE000 - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len)) {
+    if ((pc >= 0xC000 && pc <= gbc_wtop - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len)) {
         // (the work RAM, the high RAM: where they are)
         // (gb_asm.s: a block with nothing read as it runs has no bit set)
         drc_cmp_p = c;
@@ -2669,6 +2859,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         blk_pc = pc;
         in_ram = key >= 0x8000;
         sp_cart = gb.sp >= 0xA000 && gb.sp < 0xC000;
+        sp_wmap = gbc_wmap && gb.sp >= 0xD000 && gb.sp <= 0xE000;
         cart_sure = drc_ram_ok == 1 && !drc_cart_unsure;
         es_ram = 0;
         tfill(pc);
@@ -2680,7 +2871,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             // translated, then their number, before the code
             uint8_t len = i_pc[n_ins] - pc;
             if ((code_top + RAM_HEAD + len + 1) & 1) E(0x90);   // (the block's code at an even address: see below)
-            ram_direct = (pc >= 0xC000 && pc <= 0xE000 - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len);
+            ram_direct = (pc >= 0xC000 && pc <= gbc_wtop - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len);
             memset(tmpl_can, 0, 16);
             code_top += RAM_HEAD - 1;
             E(tmpl_forms);
@@ -2711,6 +2902,13 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             cold_fail = 0;
             translate_block();
             drc_cold_fails++;
+            if (cold_fail) {
+                code_top = b->off;
+                drc_slim = 1;
+                cold_fail = 0;
+                translate_block();
+                drc_slim = 0;
+            }
         }
         if (in_ram) {
             uint8_t *h = code + b->off - 1;
@@ -2752,6 +2950,10 @@ void gbd_init(void) {
 
 void gbd_run_frame(void) {
     gb.frame_done = 0;
+    // (the Color's work RAM banks: mapped from now on if the last frame
+    // changed them often, gbf_hw.c; the blocks took D000h-DFFFh for the
+    // rule's place)
+    if (gbc_wmap_check()) flush();
     if (!drc_cartp) {
         // (the program keeps going to the cartridge's RAM through
         // pointers, 3000 times in 32 frames: everything again, with that
@@ -2801,7 +3003,7 @@ void gbd_run_frame(void) {
                 // is: the address pushed where it goes, not through the
                 // interpreter's two writes by gbf_write; five cycles)
                 uint16_t sp = gb.sp;
-                if ((sp >= 0xC002 && sp <= 0xE000) || sp >= 0xFF82) {
+                if ((sp >= 0xC002 && sp <= gbc_wtop) || sp >= 0xFF82) {
                     *(uint16_t*) (sp - GB_OFS - 2) = gb.pc;
                     gb.sp = sp - 2;
                     gb.ime = 0;
@@ -2853,7 +3055,7 @@ void gbd_run_frame(void) {
                 // the n of an LD D, n and the e of a JR into itself for
                 // every line it draws, Donkey Kong Land the nn of its LD
                 // HL, nn / CALL.
-                if ((pc >= 0xC000 && pc <= 0xE000 - *c) || (pc >= 0xFF80 && pc <= 0xFFFF - *c)) {
+                if ((pc >= 0xC000 && pc <= gbc_wtop - *c) || (pc >= 0xFF80 && pc <= 0xFFFF - *c)) {
                     const uint8_t __far *was = cnt + 1;
                     const uint8_t *now = (const uint8_t*) (pc - GB_OFS);
                     uint8_t n = *c > 128 ? 128 : *c, ok = *c <= 128;
@@ -2891,7 +3093,7 @@ void gbd_run_frame(void) {
                 uint8_t len = *c;
                 if (len > 12) len = 12;
                 uint16_t h = 0;
-                if ((pc >= 0xC000 && pc <= 0xE000 - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len)) {
+                if ((pc >= 0xC000 && pc <= gbc_wtop - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len)) {
                     const uint8_t *m = (const uint8_t*) (pc - GB_OFS);
                     for (uint8_t i = 0; i < len; i++) h = (h << 3 | h >> 13) ^ m[i];
                 } else {

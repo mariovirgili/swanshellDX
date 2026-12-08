@@ -719,9 +719,13 @@ static void state_save(void) {
         _fmemcpy(ST_BUF, MK_FP(0x1000, off), 0x800);
         gbd_ps_put(GB_ST_BANK2, off, ST_BUF, 0x800);
     }
-    // (the Color's work RAM banks not in view: GB_WRAMX_BANK to GB_ST_BANK3)
+    // (the Color's work RAM banks not in view: GB_WRAMX_BANK, or the
+    // SRAM's 8000h-EFFFh when they are mapped (gbf_hw.c), to GB_ST_BANK3)
     for (uint16_t off = 0; off < 0x7000; off += 0x800) {
-        gbd_ps_get(GB_WRAMX_BANK, off, ST_BUF, 0x800);
+        if (gbc_wmap) {
+            gbf_plat_ram();
+            _fmemcpy(ST_BUF, MK_FP(0x1000, 0x8000 + off), 0x800);
+        } else gbd_ps_get(GB_WRAMX_BANK, off, ST_BUF, 0x800);
         gbd_ps_put(GB_ST_BANK3, off, ST_BUF, 0x800);
     }
     gbd_ps_get(GB_ST_BANK, (uint16_t) ST_BUF, ST_BUF, 0x800);
@@ -769,7 +773,11 @@ static void state_load(void) {
     }
     for (uint16_t off = 0; off < 0x7000; off += 0x800) {
         gbd_ps_get(GB_ST_BANK3, off, ST_BUF, 0x800);
-        gbd_ps_put(GB_WRAMX_BANK, off, ST_BUF, 0x800);
+        if (gbc_wmap) {
+            outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+            outportw(WS_CART_EXTBANK_RAM_PORT, 0);
+            _fmemcpy(MK_FP(0x1000, 0x8000 + off), ST_BUF, 0x800);
+        } else gbd_ps_put(GB_WRAMX_BANK, off, ST_BUF, 0x800);
     }
     gbd_ps_get(GB_ST_BANK, (uint16_t) ST_BUF, ST_BUF, 0x800);
     gbf_plat_map();

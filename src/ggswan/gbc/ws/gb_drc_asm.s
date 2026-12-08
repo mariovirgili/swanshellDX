@@ -14,6 +14,21 @@
 #include <wonderful.h>
 #include <ws.h>
 #include "gb_map.h"
+
+// The Color's work RAM banks mapped (gbf_hw.c, gbc_wmap; GBCSWAN-PLAN-
+// REVIEW.md, G): D000h-DFFFh not at the rule's place but in the
+// cartridge's SRAM, ES = gbc_wseg with the Game Boy's address as the
+// offset. A jump to tgt when reg is such an address (after the echo's
+// folding) and the banks are mapped
+.macro WMAPPED reg, tgt
+    cmp byte ptr [gbc_wmap], 0
+    je .Lwm\@
+    cmp \reg, 0xD000
+    jb .Lwm\@
+    cmp \reg, 0xE000
+    jb \tgt
+.Lwm\@:
+.endm
 #include "gb_drc.h"
 
     .arch   i186
@@ -296,7 +311,7 @@ s_lookup_ram:
     jc 7f
     cmp si, 0xFF80
     jae 1f
-    cmp ax, 0xE000
+    cmp ax, [gbc_wtop]          // (E000h, D000h with the banks mapped)
     ja 7f
 1:
     mov di, bx
@@ -479,7 +494,7 @@ s_exit_irq:
     jz s_exit_none
     cmp bp, 0xC002
     jb s_exit_c
-    cmp bp, 0xE000
+    cmp bp, [gbc_wtop]
     jbe 1f
     cmp bp, 0xFF82
     jb s_exit_c
@@ -669,7 +684,14 @@ s_rd:
     jb 5f
     sub si, 0x2000              // (the work RAM's echo)
 5:
+    WMAPPED si, .Lrd_wm
     mov al, [si - GB_OFS]
+    ret
+.Lrd_wm:
+    push es
+    mov es, [gbc_wseg]
+    mov al, es:[si]
+    pop es
     ret
 3:
     cmp si, 0xFF80
@@ -1645,7 +1667,7 @@ copy_do:
 6:
     cmp di, 0xC000
     jb 8f
-    cmp ax, 0xE000
+    cmp ax, [gbc_wtop]
     jbe 1f
     cmp di, 0xFF80
     jb 8f
@@ -1660,7 +1682,7 @@ copy_do:
     jb 3f
     cmp si, 0xC000              // (not from the video memory: gb_map.h)
     jb 8f
-    cmp ax, 0xE000
+    cmp ax, [gbc_wtop]
     jbe 2f
     cmp si, 0xFF80
     jb 8f
@@ -1781,7 +1803,7 @@ s_copy4:    // LD A, (BC) / INC BC / LD (HL+), A / DEC D / JR NZ
     mov es, [drc_ram_seg]
     jmp 2f
 5:
-    cmp si, 0xE000
+    cmp si, [gbc_wtop]
     jbe 1f
     cmp bx, 0xFF80
     jb 9f
@@ -2008,11 +2030,19 @@ wrt_high:
 2:
     push ax
     mov al, [drc_tmp]
+    WMAPPED si, .Lwrt_wm
     mov [si - GB_OFS], al
+.Lwrt_wm_done:
     pop ax
     pop si
     add si, 2
     jmp si
+.Lwrt_wm:
+    push es
+    mov es, [gbc_wseg]
+    mov es:[si], al
+    pop es
+    jmp .Lwrt_wm_done
 9:
     pop si
     add si, 2
@@ -2508,7 +2538,14 @@ far_vram:
     pop si
     jmp far_got
 far_plain:
+    WMAPPED bx, .Lfar_wm
     mov al, [bx - GB_OFS]       // (the work RAM)
+    jmp far_got
+.Lfar_wm:
+    push es
+    mov es, [gbc_wseg]
+    mov al, es:[bx]
+    pop es
 far_got:
     cmp byte ptr cs:[si], 1
     jne far_put
@@ -2521,7 +2558,14 @@ far_put:
     mov es:[di], al
     jmp far_back
 far_work:
+    WMAPPED di, .Lfarw_wm
     mov [di - GB_OFS], al
+    jmp far_back
+.Lfarw_wm:
+    push es
+    mov es, [gbc_wseg]
+    mov es:[di], al
+    pop es
 far_back:
     // A, the bank's number kept, the bank: n (the machine's bank moves
     // only if n is not what it was last set to)
@@ -2570,7 +2614,7 @@ s_push:
     jae 2f
     cmp di, 0xC000
     jb 0f
-    cmp bp, 0xE000
+    cmp bp, [gbc_wtop]
     ja 0f
 3:
     mov [di - GB_OFS], si
@@ -2615,7 +2659,15 @@ s_wr_noexit:
 1:
     push ax
     mov al, [drc_tmp]
+    WMAPPED si, .Lwrn_wm
     mov [si - GB_OFS], al
+    pop ax
+    ret
+.Lwrn_wm:
+    push es
+    mov es, [gbc_wseg]
+    mov es:[si], al
+    pop es
     pop ax
     ret
 
@@ -2625,7 +2677,7 @@ s_pop:
     jae 2f
     cmp bp, 0xC000
     jb 0f
-    cmp bp, 0xDFFE
+    cmp bp, [gbc_wtop2]         // (DFFEh, CFFEh with the banks mapped)
     ja 0f
 3:
     mov si, [bp - GB_OFS]
@@ -2701,7 +2753,7 @@ s_pop_af:
     // not through s_pop - its call and return are 15 cycles on the console)
     cmp bp, 0xC000
     jb 2f
-    cmp bp, 0xDFFE
+    cmp bp, [gbc_wtop2]
     ja 2f
     mov si, [bp - GB_OFS]
     lea bp, [bp + 2]

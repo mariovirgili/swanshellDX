@@ -92,7 +92,12 @@ def gbmem(m):
     for i in range(0x400):
         v[0x1800 + i] = m[0x1800 + 2 * i]
         v[0x1C00 + i] = m[0x2800 + 2 * i]
-    return bytes(v), m[0xD000:0xF000], m[0x0E00:0x0EA0], m[0x0F80:0x0FFF], m[0x0F00:0x0F80]
+    w = m[0xD000:0xF000]
+    if 'gbc_wmap' in syms and m[syms['gbc_wmap'] & 0xFFFF]:
+        # (the work RAM's banks mapped: D000h-DFFFh in SRAM bank 0, gbf_hw.c)
+        n = m[syms['gbc_svbk'] & 0xFFFF] or 1
+        w = bytes(m[0xD000:0xE000]) + sram[0].raw[0x8000 + (n - 1) * 0x1000:0x9000 + (n - 1) * 0x1000]
+    return bytes(v), w, m[0x0E00:0x0EA0], m[0x0F80:0x0FFF], m[0x0F00:0x0F80]
 
 # where the plugin's HLT instructions are (Unicorn stops after one, and
 # stops elsewhere too: a byte F4h before the stop is not enough to tell)
@@ -266,6 +271,9 @@ def h_sd(uc, addr, size, name):
         if os.environ.get('GBRUN_DUMPAT') and st['gbframes'] == int(os.environ['GBRUN_DUMPAT'].split(':')[0]):
             # GBRUN_DUMPAT=frame:file: the internal RAM at that Game Boy frame's end
             open(os.environ['GBRUN_DUMPAT'].split(':')[1], 'wb').write(bytes(iram.raw))
+            open(os.environ['GBRUN_DUMPAT'].split(':')[1] + '.w', 'wb').write(gbmem(bytes(iram.raw))[1])
+            open(os.environ['GBRUN_DUMPAT'].split(':')[1] + '.s0', 'wb').write(sram[0].raw)
+            open(os.environ['GBRUN_DUMPAT'].split(':')[1] + '.p42', 'wb').write(psram[0x42].raw)
         if GBTIME:
             # (frames, keys and the profile's start by Game Boy frames: the
             # same game whatever the plugin's speed)
