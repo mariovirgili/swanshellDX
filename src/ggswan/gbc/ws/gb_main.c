@@ -59,7 +59,7 @@ void gbf_plat_map(void) {
     // (the first ROM area's bank has changed: MBC1's mode. s_exit_dyn's
     // small table for that area has no bank in it)
     if (drc_key0 != gb.rom0_bank + 1) {
-        memset((uint8_t*) DRC_RC0, 0xFF, 0x1000);
+        memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
         // (and the blocks' own jumps to addresses there - the joined
         // exits, and from patch 192 the exits that remember where they
         // went - have no bank in them either: everything translated is
@@ -87,11 +87,13 @@ void gbf_plat_map(void) {
 }
 
 /* ---- text (before the game, and when something is wrong): screen 2 with
-   the font of the other plugins at tiles 928 and up (5A00h) ---- */
+   the font of the other plugins at tiles 386 and up (gb_map.h), in the
+   4 bits a pixel mode: plane 0 the glyph (color 1), plane 2 the rest
+   (color 4), so that the background is not clear ---- */
 
 #include "../../ws/font.inc"
-#define TEXT_MAP ((uint16_t*) 0x4800)
-#define FONT_TILE 928
+#define TEXT_MAP ((uint16_t*) GB_TEXTMAP)
+#define FONT_TILE GB_FONT_TILE
 static uint8_t text_row;
 
 static void wait_vblank(void);
@@ -105,23 +107,26 @@ static void text_init(void) {
     // first (hw_test 2, 2026-11-16). Which of the two it takes is not
     // known.
     wait_vblank();
-    ws_system_set_mode(WS_MODE_COLOR);
+    ws_system_set_mode(WS_MODE_COLOR_4BPP);
     wait_vblank();
     wait_vblank();
-    ws_system_set_mode(WS_MODE_COLOR);
-    // (48 glyphs: 5A00h-5CFFh, free up to 5FF0h: GB-MEMORY-MAP.md)
+    ws_system_set_mode(WS_MODE_COLOR_4BPP);
+    // (48 glyphs, kept for the game's figures and menu)
     for (uint8_t i = 0; i < sizeof(font_data) / 8; i++) {
-        uint8_t *t = (uint8_t*) 0x2000 + (uint16_t) (FONT_TILE + i) * 16;
+        uint8_t *t = (uint8_t*) GB_TILE(FONT_TILE + i);
         for (uint8_t r = 0; r < 8; r++) {
-            t[r * 2] = font_data[i * 8 + r];
-            t[r * 2 + 1] = 0;
+            uint8_t g = font_data[i * 8 + r];
+            t[r * 4] = g;
+            t[r * 4 + 1] = 0;
+            t[r * 4 + 2] = (uint8_t) ~g;
+            t[r * 4 + 3] = 0;
         }
     }
     for (uint16_t i = 0; i < 32 * 32; i++)
-        TEXT_MAP[i] = 0x2000 | (FONT_TILE & 511);
-    WS_DISPLAY_COLOR_MEM(0)[0] = 0xFFF;
+        TEXT_MAP[i] = FONT_TILE;
+    WS_DISPLAY_COLOR_MEM(0)[4] = 0xFFF;
     WS_DISPLAY_COLOR_MEM(0)[1] = 0x000;
-    outportb(WS_SCR_BASE_PORT, (0x4800 >> 11) << 4 | (0x4800 >> 11));
+    outportb(WS_SCR_BASE_PORT, (GB_TEXTMAP >> 11) << 4 | (GB_TEXTMAP >> 11));
     outportb(0x12, 0);
     outportb(0x13, 0);
     outportb(0x01, 0);
@@ -140,7 +145,7 @@ static void text_put(uint8_t row, uint8_t col, const char __far *s) {
         uint8_t k = 0;
         for (uint8_t i = 0; font_chars[i]; i++)
             if (font_chars[i] == c) { k = i; break; }
-        TEXT_MAP[row * 32 + col] = 0x2000 | ((FONT_TILE + k) & 511);
+        TEXT_MAP[row * 32 + col] = FONT_TILE + k;
     }
 }
 static void text_print(const char __far *s) {
@@ -630,7 +635,7 @@ static uint8_t pf_save_en, pf_req;      // PROFILER SAVE (VIDEO), START + Y4 wit
 // plugin's own memory and another build's is not this one's - then the
 // internal RAM from 0040h and the cartridge's RAM as they are kept.
 // Written when a state is kept, read when the game starts.
-#define ST_BUF ((uint8_t*) 0x9000)      // 2 KiB of internal RAM nothing uses while the game runs
+#define ST_BUF ((uint8_t*) GB_ST_BUF)   // 2 KiB of internal RAM nothing uses while the game runs (over DRC_EBUF)
 static const char st_build[] = __DATE__ __TIME__;
 static void state_head(uint8_t *h) {
     h[0] = 'G'; h[1] = 'B'; h[2] = 'S'; h[3] = 'T';
@@ -738,12 +743,12 @@ static void state_load(void) {
     // (FatFs's volume is the card's as it is now, not as it was)
     gbd_lin_put(DYN_LSEG, ST_KEEP_OFF, &fs, sizeof(fs));
     uint16_t dyn_n = gbd_dyn_n;     // (the .dyn's list goes on: it is not the state's)
-    // (the stack, D000h-D7FFh, is this function's)
+    // (the stack, GB_STACK_TOP - 800h up to it, is this function's)
     // (the copy brings back the C data too, lin_prev among them: the
     // windows are set again below, gbf_plat_map)
     gbd_ps_open(GB_ST_BANK);
-    _fmemcpy(MK_FP(0x0000, 0x0040), MK_FP(0x1000, 0x0040), 0xD000 - 0x0040);
-    _fmemcpy(MK_FP(0x0000, 0xD800), MK_FP(0x1000, 0xD800), 0x2800);
+    _fmemcpy(MK_FP(0x0000, 0x0040), MK_FP(0x1000, 0x0040), (GB_STACK_TOP - 0x800) - 0x0040);
+    _fmemcpy(MK_FP(0x0000, GB_STACK_TOP), MK_FP(0x1000, GB_STACK_TOP), (uint16_t) (0x10000ul - GB_STACK_TOP));
     gbd_lin_close();
     gbd_lin_open(DYN_LSEG);
     _fmemcpy(&fs, MK_FP(0x1000, ST_KEEP_OFF), sizeof(fs));
@@ -866,8 +871,8 @@ void gb_frame_keys(void) {
  * it; A: into a page; B: back, or closed (also START + Y3 again).
  * Settings: /NILESWAN/PLUG_GB.CFG, or the game's .cfg (OPTIONS), the same
  * 16 bytes as the other plugins'. */
-#define SCR1_MAP ((uint16_t*) 0x4000)
-#define MENU_KEEP ((uint16_t*) 0x9000)  // (18 rows of 32: free internal RAM)
+#define SCR1_MAP ((uint16_t*) GB_SCR1)
+#define MENU_KEEP ((uint16_t*) GB_MENU_KEEP)    // (18 rows of 32: over DRC_EBUF)
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_PAGE_VIDEO = 1, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_PROFILER, MI_VOLUME, MI_SOUND, MI_SAVE, MI_LOAD, MI_SCOPE, MI_DEFAULTS,
@@ -888,12 +893,12 @@ static void menu_put(uint8_t row, uint8_t col, const char __far *t) {
         uint8_t k = 0;
         for (uint8_t i = 0; font_chars[i]; i++)
             if (font_chars[i] == *t) { k = i; break; }
-        SCR1_MAP[row * 32 + col] = 0x2000 | ((FONT_TILE + k) & 511) | (1 << 9);
+        SCR1_MAP[row * 32 + col] = (FONT_TILE + k) | (1 << 9);
     }
 }
 static void menu_clear(void) {
     for (uint16_t i = 0; i < 18 * 32; i++)
-        SCR1_MAP[i] = 0x2000 | (FONT_TILE & 511) | (1 << 9);   // (' ': palette 1's black)
+        SCR1_MAP[i] = FONT_TILE | (1 << 9);    // (' ': palette 1's black)
 }
 static uint8_t menu_items(uint8_t page, uint8_t *it) {
     uint8_t n = 0;
@@ -1310,7 +1315,7 @@ static void menu_run(void) {
     for (uint16_t i = 0; i < 18 * 32; i++) SCR1_MAP[i] = MENU_KEEP[i];
     for (uint8_t r = 0; r < 18; r++)
         for (uint8_t c = 0; c < 4; c++)
-            SCR1_MAP[r * 32 + c] = 0x2000 | 511 | (1 << 9);
+            SCR1_MAP[r * 32 + c] = GB_SOLID_TILE | (1 << 9);
     gbv_sides();        // (the border as the menu's BORDER says: the bezel or black)
     ia16_disable_irq();
     outportb(0x01, backdrop);
@@ -1392,6 +1397,7 @@ static void pf_write(void) {
 static const char bezel_path[] = "/NILESWAN/GBBEZEL.BIN";
 static const uint8_t __far bezel_pals[6] = { 2, 3, 8, 9, 10, 11 };
 static void bezel_load(void) {
+    return;     // (gbcswan: no bezel, Gio's choice; GBV_BEZEL_MAP is not kept)
     struct { char magic[4]; uint8_t n, pals, z0, z1; uint16_t col[24]; } h;
     unsigned int br;
     uint8_t ok = 0;

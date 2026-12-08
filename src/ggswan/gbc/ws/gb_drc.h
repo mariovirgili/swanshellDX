@@ -69,10 +69,11 @@ extern const uint16_t __far drc_stub_offs[];
 #endif
 
 /* where the routines are in a bank of code: a jump each, 3 bytes apart */
-/* The small tables s_exit_dyn looks in first (gb_drc_asm.s): 512 places
-   of 8 bytes as the blocks' table's, in the internal RAM */
-#define DRC_RC0 0xD800
-#define DRC_RCX 0xE800
+/* The small tables s_exit_dyn looks in first (gb_drc_asm.s): 256 places
+   of 8 bytes as the blocks' table's, in the internal RAM (gb_map.h) */
+#include "gb_map.h"
+#define DRC_RC0 GB_DRC_RC0
+#define DRC_RCX GB_DRC_RCX
 
 #define ST_EXIT      0      /* leave: gb.pc is set */
 #define ST_EXIT_DYN  3      /* leave to the address in SI */

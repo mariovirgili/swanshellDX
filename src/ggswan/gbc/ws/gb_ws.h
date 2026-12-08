@@ -25,7 +25,7 @@ void gbv_note(const char __far *t);
 // the border's bezel (gb_video.c, gb_main.c bezel_load): its screen 1
 // entries, 18 rows of 8 (the left border's 4, then the right one's), in
 // the free internal RAM after the menu's copy of screen 1 (9000h-947Fh)
-#define GBV_BEZEL_MAP ((uint16_t*) 0x9480)
+#define GBV_BEZEL_MAP ((uint16_t*) 0x9480)      // (gbcswan: never used, no bezel: video bank 1 there)
 #define GBV_BEZEL_TILES 103     // WS tiles 976-1022 (after the menu's font, 928-975), then 584-639
 extern uint8_t gbv_bezel_n, gbv_border_black;
 void gbv_sides(void);

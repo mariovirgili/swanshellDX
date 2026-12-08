@@ -1,39 +1,97 @@
 /**
- * gbcswan - where the Game Boy's memory is in the console's internal RAM.
+ * gbcswan - where everything is in the console's internal RAM.
  * Only #defines: included by the C files (gb.h) and the assembly ones.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * gbswan has one rule (GB-MEMORY-MAP.md): every Game Boy address from
- * 8000h up but the cartridge's RAM is GB_OFS lower in the internal RAM -
- * the video memory, the work RAM and its echo, the OAM, the I/O registers,
- * the high RAM, IE, the stack wherever it is. The recompiled code leans
- * on it in one instruction ([bx - 6000h], [bp - 6002h], [9Fnnh]). Here
- * the rule has names, with gbswan's values (patch 397); the Color's map
- * (GBCSWAN-PLAN-REVIEW.md, 2.A) changes them: the video memory leaves the
- * rule, the rest becomes +1000h.
+ * The Color's map (GBCSWAN-PLAN-REVIEW.md, 2.A; patch 400). The WS in its
+ * 4 bits a pixel mode: tiles 0-511 at 4000h-7FFFh, 512-1023 at
+ * 8000h-BFFFh, 32 bytes a tile, a row [P0 P1 P2 P3]; color 0 clear in
+ * every palette.
+ *
+ * gbswan's one rule stays for all of the Game Boy's memory from C000h
+ * up (the work RAM and its echo, the OAM, the I/O registers, the high
+ * RAM, IE, the stack wherever it is): the internal RAM is the Game Boy's
+ * address - GB_OFS, now + 1000h (wrapping at 64 KiB): C000h-DFFFh at
+ * D000h-EFFFh, FE00h-FFFFh at 0E00h-0FFFh. The recompiled code leans on
+ * it in one instruction ([bx + 1000h], [bp + 0FFEh], [0Fnnh]).
+ *
+ * The video memory (8000h-9FFFh) has left the rule:
+ * - a pattern's byte N (8000h + N, N < 1800h) is plane N & 1 of the 4 bpp
+ *   tile N >> 4, row (N >> 1) & 7: GB_TILES + 2 N - (N & 1). Planes 2
+ *   and 3 are 0 (gb_drc_asm.s VPAT, gb_video.c gbv_vram_get/put);
+ * - the two maps (9800h, 9C00h) are kept only as WS map entries, screen
+ *   2's (GB_MAP2, GB_MAP2B): the tile number's low byte is the Game Boy's
+ *   byte, bit 8 is set for 0-127 when that map is shown with the patterns
+ *   from 8800h (LCDC bit 4 clear: gbv_map88, by map), palette 4.
  */
 #ifndef GB_MAP_H
 #define GB_MAP_H
 
-#define GB_OFS      0x6000                  // the rule: internal RAM = Game Boy address - GB_OFS
+#define GB_OFS      (-0x1000)               // the rule: internal RAM = Game Boy address - GB_OFS (C000h up)
 #define GB_DW       ((-GB_OFS) & 0xFFFF)    // the same as a displacement word in emitted code
-#define GB_VOFS     0x6000                  // the video memory's own (8000h-9FFFh)
-#define GB_VRAM     (0x8000 - GB_VOFS)      // the video memory
-#define GB_WRAM     (0xC000 - GB_OFS)       // the work RAM
-#define GB_OAM      (0xFE00 - GB_OFS)       // the OAM
-#define GB_IO(n)    (0xFF00 - GB_OFS + (n)) // an I/O register
-#define GB_IOPAGE   ((0xFF00 - GB_OFS) >> 8)    // their page's high byte
-#define GB_HRAM     (0xFF80 - GB_OFS)       // the high RAM
-#define GB_IE       (0xFFFF - GB_OFS)       // IE
+#define GB_WRAM     ((0xC000 - GB_OFS) & 0xFFFF)    // the work RAM (8 KiB)
+#define GB_OAM      ((0xFE00 - GB_OFS) & 0xFFFF)    // the OAM
+#define GB_IO(n)    (((0xFF00 - GB_OFS) & 0xFFFF) + (n))    // an I/O register
+#define GB_IOPAGE   (((0xFF00 - GB_OFS) >> 8) & 0xFF)       // their page's high byte
+#define GB_HRAM     ((0xFF80 - GB_OFS) & 0xFFFF)    // the high RAM
+#define GB_IE       ((0xFFFF - GB_OFS) & 0xFFFF)    // IE
+
+// the picture
+#define GB_SCR1     0x1000      // screen 1's map: the sides, the figures, the menu
+#define GB_TEXTMAP  0x2000      // the text before the game (screen 2)
+#define GB_MAP2     0x1800      // screen 2's map for 9800h
+#define GB_MAP2B    0x2800      // ... for 9C00h (GB_MAP2 + 1000h)
+#define GB_SPR_TABLE 0x3800     // the WS sprite table (128 sprites)
+#define GB_TILES    0x4000      // WS tile 0 (4 bpp)
+#define GB_TILE(n)  (GB_TILES + (n) * 32)
+#define GB_SOLID_TILE 384       // every pixel color 4 (the black sides: palette 1)
+#define GB_CLEAR_TILE 385       // every pixel color 0
+#define GB_FONT_TILE 386        // the font, 48 tiles (386-433): its color 0 made 4
+#define GB_BASE_SCR1 0x02       // port 07h's nibbles: screen 1 at 1000h
+#define GB_BASE_9800 0x30       // screen 2 at 1800h
+#define GB_BASE_9C00 0x50       // screen 2 at 2800h
+
+// the recompiler's tables (gb_drc.h, gb_drc.c)
+#define GB_DRC_RC0  0x3000      // 256 places of 8 (the first ROM area's small table)
+#define GB_DRC_HAS  0x3A00      // 1 KiB
+#define GB_COLD_SCR 0xB000      // 2 KiB: the slow pieces while translating
+#define GB_DRC_RCX  0xB800      // 256 places of 8 (the second ROM area's)
+#define GB_RC_MASK  0x07F8      // (256 places)
+#define GB_DRC_EBUF 0xC000      // 4 KiB: the block being made
+
+// the sprites (gb_asm.s, gb_video.c)
+#define GB_SPR_ORDER 0x3E00     // 40 bytes; 3E2Eh: the word below the keys
+#define GB_SPR_KEYS 0x3E30      // 40 words
+#define GB_SPR_TALL 0x3E80      // 176 bytes
+#define GB_OAM_KEPT 0xFD00      // 160 bytes: GB_OAM + (gbv_oam_hi << 8), wrapping
+#define GB_OAM_KEPT_HI (((GB_OAM_KEPT - GB_OAM) >> 8) & 0xFF)
+#define GB_WAVES    0x3FC0      // the WS's four sound waves (below 4000h, 64 aligned)
+
+// the frame's changes (gb_video.c raw, gb_drc_asm.s s_vreg): 146 of 8 bytes
+#define GB_RAW      0xF800
+#define GB_STACK_TOP 0xF800     // the stack: F000h-F7FFh (gb_asm.s, gb_run)
+
+// over DRC_EBUF when nothing is being translated
+#define GB_ST_BUF   0xC000      // 2 KiB: a state's file (gb_main.c)
+#define GB_MENU_KEEP 0xC800     // screen 1's map while the menu is open
 
 // libnile's disk buffer (512 bytes: a card sector read by general DMA,
 // storage/nile_disk_read_inner.s). libnile links its own, weak, at 4000h -
-// gbswan's screen 1, and the Color's tiles 0-15 - so gbcswan gives it a
-// place of its own (gb_asm.s): the top of DRC_EBUF (8000h-8FFFh,
-// gb_drc.c), free whenever no block is being made, and no file is read or
-// written while one is. Not ST_BUF's 9000h-97FFh: both are in use while a
-// state's file is.
-#define GB_DISKBUF  0x8E00
+// the Color's tiles 0-15 - so gbcswan gives it a place of its own
+// (gb_asm.s): the top of DRC_EBUF, free whenever no block is being made,
+// and no file is read or written while one is. Not ST_BUF's: both are in
+// use while a state's file is.
+#define GB_DISKBUF  0xCE00
+
+// The patterns kept a frame late (gbswan's TQ) are not used by gbcswan
+// (GBCSWAN-PLAN-REVIEW.md, 1.3): gbv_tq_on stays 0. Their tables are put
+// where nothing else is (video bank 1's tiles, unused by a Game Boy
+// program until the Color's VBK) so that code never run points somewhere
+// harmless.
+#define GB_TQ_IDX   0x8000
+#define GB_TQ_ADR   0x8180
+#define GB_TQ_PIDX  0x8240
+#define GB_TQ_DAT   0x8400
 
 // Out of the internal RAM (GBCSWAN-PLAN-REVIEW.md, 1.4; patch 399):
 // - the picture's two lists of changes by line (294 entries of 16 bytes,

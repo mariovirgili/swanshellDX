@@ -181,7 +181,7 @@ s_lookup:
     jae 4f
     mov di, si
     shl di, 3
-    and di, 0x0FF8
+    and di, GB_RC_MASK
     cmp [di + DRC_RC0], si
     jne 5f
     mov si, di
@@ -192,7 +192,7 @@ s_lookup:
     js 6f
     mov di, si
     shl di, 3
-    and di, 0x0FF8
+    and di, GB_RC_MASK
     cmp [di + DRC_RCX], si
     jne 5f
     mov si, [di + DRC_RCX + 2]
@@ -226,7 +226,7 @@ s_lookup:
     push bx
     mov bx, si
     shl bx, 3
-    and bx, 0x0FF8
+    and bx, GB_RC_MASK
     add bx, DRC_RCX
     jmp 2f
 1:
@@ -242,7 +242,7 @@ s_lookup:
     push bx
     mov bx, si
     shl bx, 3
-    and bx, 0x0FF8
+    and bx, GB_RC_MASK
     add bx, DRC_RC0
 2:
     // found: into the small table, and there
@@ -522,6 +522,64 @@ s_exit_slow:
     mov [gb + GB_SP], bp
     IA16_JMP gbd_leave
 
+// The video memory (gb_map.h): AL = its byte at SI (8000h-9FFFh); SI kept
+vram_rd:
+    push si
+    cmp si, 0x9800
+    jae 1f
+    shl si, 1                   // 2 N (the 8000h falls off)
+    test si, 2
+    jz 2f
+    dec si                      // 2 N - 1: plane 1
+2:
+    mov al, [si + GB_TILES]
+    pop si
+    ret
+1:
+    and si, 0x07FF
+    shl si, 1
+    cmp si, 0x0800
+    jb 3f
+    add si, 0x0800              // (9C00h's map: GB_MAP2B)
+3:
+    mov al, [si + GB_MAP2]      // (the entry's low byte)
+    pop si
+    ret
+// ... a pattern's byte (SI 8000h-97FFh) = AL; SI kept
+vram_pat_wr:
+    push si
+    shl si, 1
+    test si, 2
+    jz 1f
+    dec si
+1:
+    mov [si + GB_TILES], al
+    pop si
+    ret
+// ... a map's byte (SI 9800h-9FFFh) = AL: its WS entry; SI, AX kept
+vram_map_wr:
+    push si
+    push ax
+    sub si, 0x9800
+    shl si, 1
+    mov ah, 0x08                // palette 4
+    cmp si, 0x0800
+    jae 2f
+    cmp al, 0x80
+    jae 4f
+    add ah, [gbv_map88]         // (+1: tile 256 + n, the patterns from 8800h)
+    jmp 4f
+2:
+    add si, 0x0800
+    cmp al, 0x80
+    jae 4f
+    add ah, [gbv_map88 + 1]
+4:
+    mov [si + GB_MAP2], ax
+    pop ax
+    pop si
+    ret
+
 // AL = the byte at SI (AH and the rest kept; the V30MZ's flags not)
 s_rd:
     cmp si, 0x8000
@@ -542,8 +600,7 @@ s_rd:
     jae 2f
     cmp si, 0xA000
     jae 7f
-    mov al, [si - GB_VOFS]      // the video memory
-    ret
+    jmp vram_rd                 // the video memory
 7:
     // the cartridge's RAM: behind the RAM window when it is plain RAM
     // and enabled (gb_main.c: gbf_plat_map), or C
@@ -1350,7 +1407,7 @@ s_vreg:
     mov bl, [gbv_raw_n]
     xor bh, bh
     shl bx, 3
-    add bx, 0xA000 - 8          // the list's last entry
+    add bx, GB_RAW - 8          // the list's last entry
     cmp [bx], dl
     je 2f
     cmp byte ptr [gbv_raw_n], 146
@@ -1535,14 +1592,8 @@ copy_do:
     mov ax, di
     add ax, cx                  // (the end)
     jc 8f
-    cmp di, 0x8000
-    jb 8f
-    cmp ax, 0x9800              // (the patterns: as they are; the maps
-    ja 6f                       // have the WonderSwan's to keep too: not here)
-    mov [gbv_pw_last], di       // (gb_video.c: see wrt_pat; byte by byte
-    cmp byte ptr [gbv_tq_on], 0 // when the patterns are shown a frame late)
-    jne 8f
-    jmp 1f
+    // (not to the video memory: gbcswan's patterns and maps are not
+    // as the Game Boy writes them, gb_map.h)
 6:
     cmp di, 0xC000
     jb 8f
@@ -1559,9 +1610,7 @@ copy_do:
     jc 8f
     cmp si, 0x8000
     jb 3f
-    cmp ax, 0xA000              // (the video memory, all of it)
-    jbe 2f
-    cmp si, 0xC000
+    cmp si, 0xC000              // (not from the video memory: gb_map.h)
     jb 8f
     cmp ax, 0xE000
     jbe 2f
@@ -1670,14 +1719,7 @@ s_copy4:    // LD A, (BC) / INC BC / LD (HL+), A / DEC D / JR NZ
     mov si, bx
     add si, ax
     jc 9f
-    cmp bx, 0x8000
-    jb 9f
-    cmp si, 0x9800
-    ja 6f
-    mov [gbv_pw_last], bx       // (as in copy_do)
-    cmp byte ptr [gbv_tq_on], 0
-    jne 9f
-    jmp 1f
+    // (not the video memory: gb_map.h)
 6:
     cmp bx, 0xA000
     jb 9f
@@ -1833,7 +1875,7 @@ s_wrv:
     mov [gbv_pw_last], si
     push ax
     mov al, [drc_tmp]
-    mov [si - GB_OFS], al
+    call vram_pat_wr
     pop ax
     ret
 wrv_other:
@@ -1858,7 +1900,7 @@ s_wrt:
     mov [gbv_pw_last], si
     push ax
     mov al, [drc_tmp]
-    mov [si - GB_OFS], al
+    call vram_pat_wr
     pop ax
 .Lwrt_ret_di:
     pop si
@@ -1900,19 +1942,11 @@ wrt_rest:
     jae wrt_cart                // (a program with its variables in the cartridge's RAM)
     cmp si, 0x8000
     jb .Lwrt_low
-    // (9800h-9FFFh: the maps; DI preserved without touching gbf_cyc)
+    // (9800h-9FFFh: the maps, kept as screen 2's entries only;
+    // DI preserved without touching gbf_cyc)
     push ax
     mov al, [drc_tmp]
-    mov [si - GB_OFS], al
-    mov ah, 0x08                // palette 4
-    sub si, 0x9800
-    shl si, 1
-    mov [si + 0x4800], ax       // (the map for LCDC bit 4 set)
-    cmp al, 0x80
-    jae .Lwrt_mhi
-    inc ah                      // (bit 4 clear: 0-127 are the patterns from 9000h)
-.Lwrt_mhi:
-    mov [si + 0x1000], ax
+    call vram_map_wr
     pop ax
     pop si
     add si, 2
@@ -2009,7 +2043,7 @@ wrt_pat:
     cmp byte ptr [gbv_tq_on], 0
     jne wrt_tq
     mov [gbv_pw_last], si
-    mov [si - GB_OFS], al
+    call vram_pat_wr
     mov ax, di
     jmp 9b
 wrt_tq:
@@ -2414,13 +2448,19 @@ far_bank:
     jmp far_got
 far_mem:
     cmp bh, 0xA0
-    jb far_plain
+    jb far_vram
     cmp bh, 0xC0
     jae far_plain
     mov al, es:[bx]             // (the cartridge's RAM)
     jmp far_got
+far_vram:
+    push si
+    mov si, bx
+    call vram_rd                // (the video memory: gb_map.h)
+    pop si
+    jmp far_got
 far_plain:
-    mov al, [bx - GB_OFS]       // (the video memory, the work RAM)
+    mov al, [bx - GB_OFS]       // (the work RAM)
 far_got:
     cmp byte ptr cs:[si], 1
     jne far_put

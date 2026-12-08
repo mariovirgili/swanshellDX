@@ -79,6 +79,21 @@ syms = {}
 for y in f.get_section_by_name('.symtab').iter_symbols():
     syms.setdefault(y.name, y['st_value'] & 0xFFFFF)
 
+# gbcswan's map (src/ggswan/gbc/core/gb_map.h) or gbswan's: the Game
+# Boy's memory as the Game Boy has it, from the internal RAM
+GBC = 'gbv_map88' in syms
+def gbmem(m):
+    """(video 8000h-9FFFh, work C000h-DFFFh, OAM, high RAM FF80h-FFFEh, I/O FF00h-FF7Fh)"""
+    if not GBC:
+        return m[0x2000:0x4000], m[0x6000:0x8000], m[0x9E00:0x9EA0], m[0x9F80:0x9FFF], m[0x9F00:0x9F80]
+    v = bytearray(0x2000)
+    for n in range(0x1800):
+        v[n] = m[0x4000 + 2 * n - (n & 1)]
+    for i in range(0x400):
+        v[0x1800 + i] = m[0x1800 + 2 * i]
+        v[0x1C00 + i] = m[0x2800 + 2 * i]
+    return bytes(v), m[0xD000:0xF000], m[0x0E00:0x0EA0], m[0x0F80:0x0FFF], m[0x0F00:0x0F80]
+
 # where the plugin's HLT instructions are (Unicorn stops after one, and
 # stops elsewhere too: a byte F4h before the stop is not enough to tell)
 import capstone
@@ -246,8 +261,8 @@ def h_sd(uc, addr, size, name):
         if os.environ.get('GBRUN_SCROLL'): print('G %d scx %d ws %d line %d' % (st['gbframes'], iram.raw[0x9F43], st['frame'], st['line']))
         if FHASH:
             # GBRUN_FHASH=file: the Game Boy's memory at each of its frames' ends (to find where two runs part)
-            m = bytes(iram.raw)
-            FHASH.write('%d %08X %08X %08X %08X\n' % (st['gbframes'], zlib.crc32(m[0x2000:0x4000]), zlib.crc32(m[0x6000:0x8000]), zlib.crc32(m[0x9E00:0x9EA0]), zlib.crc32(m[0x9F80:0x9FFF])))
+            g = gbmem(bytes(iram.raw))
+            FHASH.write('%d %08X %08X %08X %08X\n' % (st['gbframes'], zlib.crc32(g[0]), zlib.crc32(g[1]), zlib.crc32(g[2]), zlib.crc32(g[3])))
         if os.environ.get('GBRUN_DUMPAT') and st['gbframes'] == int(os.environ['GBRUN_DUMPAT'].split(':')[0]):
             # GBRUN_DUMPAT=frame:file: the internal RAM at that Game Boy frame's end
             open(os.environ['GBRUN_DUMPAT'].split(':')[1], 'wb').write(bytes(iram.raw))
@@ -416,9 +431,14 @@ def pal_of(mem):
 def render_line(mem, p, y, pal):
     """224 pixels of line y from the internal RAM and the ports: the color
     mode with 2 bits a pixel (60h = 80h)"""
+    b4 = (p[0x60] & 0xE0) == 0xC0
     def tile_px(t, r, c):
-        a = 0x2000 + t * 16 + r * 2
         b = 7 - c
+        if b4:
+            # (the 4 bits a pixel mode, planar: 32 bytes a tile from 4000h)
+            a = 0x4000 + t * 32 + r * 4
+            return (mem[a] >> b & 1) | (mem[a + 1] >> b & 1) << 1 | (mem[a + 2] >> b & 1) << 2 | (mem[a + 3] >> b & 1) << 3
+        a = 0x2000 + t * 16 + r * 2
         return (mem[a] >> b & 1) | (mem[a + 1] >> b & 1) << 1
     def screen(scr, x):
         base = ((p[7] >> 4) if scr else (p[7] & 15)) << 11
@@ -433,7 +453,8 @@ def render_line(mem, p, y, pal):
         px = tile_px(t, r, c)
         pl = (e >> 9) & 15
         # color 0: seen in palettes 0-3 and 8-11, clear in the others
-        return pal[pl * 16 + px] if px or not (pl & 4) else None
+        # (in the 4 bpp mode clear in all)
+        return pal[pl * 16 + px] if px or not (pl & 4 or b4) else None
     ctrl = p[0]
     tab = (p[4] & 0x3F) << 9
     spr = []
@@ -460,7 +481,7 @@ def render_line(mem, p, y, pal):
             if s[1] & 0x40: dx = 7 - dx
             px = tile_px(s[0] | (s[1] & 1) << 8, dy, dx)
             pl = 8 + ((s[1] >> 1) & 7)
-            if not px and pl & 4: continue
+            if not px and (pl & 4 or b4): continue
             cc = pal[pl * 16 + px]
             if s[1] & 0x20: hi, lo = cc, None
             else: lo, hi = cc, None
@@ -517,9 +538,83 @@ if os.environ.get('GBRUN_OPMIX') and 'translate_block' in syms:
 if 'gbv_note' in syms:
     # a state kept or brought back (gb_main.c): the Game Boy's memory then
     def h_note(uc, addr, size, _):
-        mem = bytes(iram.raw)
-        print('NOTE gb %d: video %08X work %08X sprites %08X high %08X io %08X' % (st['gbframes'], zlib.crc32(mem[0x2000:0x4000]), zlib.crc32(mem[0x6000:0x8000]), zlib.crc32(mem[0x9E00:0x9EA0]), zlib.crc32(mem[0x9F80:0x9FFF]), zlib.crc32(mem[0x9F00:0x9F80])))
+        g = gbmem(bytes(iram.raw))
+        print('NOTE gb %d: video %08X work %08X sprites %08X high %08X io %08X' % (st['gbframes'], zlib.crc32(g[0]), zlib.crc32(g[1]), zlib.crc32(g[2]), zlib.crc32(g[3]), zlib.crc32(g[4])))
     uc.hook_add(UC_HOOK_CODE, h_note, None, syms['gbv_note'], syms['gbv_note'])
+# GBRUN_TRAIL=1: the last 48 instructions' addresses, printed if the run stops
+TRAIL = None
+if os.environ.get('GBRUN_TRAIL'):
+    import collections as _ct
+    TRAIL = _ct.deque(maxlen=int(os.environ["GBRUN_TRAIL"]))
+    uc.hook_add(UC_HOOK_CODE, lambda uc, addr, size, _: TRAIL.append(addr))
+# GBRUN_SPCHECK=1: the stack at gbd_leave as gbd_enter left it? (with GBRUN_TRAIL: where it went wrong)
+if os.environ.get('GBRUN_SPCHECK') and 'gbd_enter' in syms:
+    _spc = {}
+    def h_enter(uc, addr, size, _): _spc['sp'] = uc.reg_read(UC_X86_REG_SP)
+    def h_leave(uc, addr, size, _):
+        sp = uc.reg_read(UC_X86_REG_SP)
+        if 'sp' in _spc and sp != _spc['sp'] - 8:
+            print('SPCHECK gb %d: SP %04X at gbd_leave, %04X expected' % (st['gbframes'], sp, _spc['sp'] - 8))
+            if TRAIL is not None: print('last: ' + ' '.join('%05X' % a for a in list(TRAIL)[-400:]))
+            uc.emu_stop()
+    def h_w(uc, access, addr, size, value, _):
+        sp0 = _spc.get('sp')
+        if sp0 is not None and _spc.get('in') and sp0 <= addr < sp0 + 4:
+            cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
+            print('SPWRITE gb %d: %04X <- %X by %04X:%04X' % (st['gbframes'], addr, value, cs, ip))
+            if os.environ.get('GBRUN_SPCODE'):
+                a0 = (cs << 4) + ip - 0x20
+                print('code %05X: %s' % (a0, bytes(uc.mem_read(a0, 0x40)).hex()))
+                print('regs bx %04X bp %04X si %04X di %04X' % (uc.reg_read(UC_X86_REG_BX), uc.reg_read(UC_X86_REG_BP), uc.reg_read(UC_X86_REG_SI), uc.reg_read(UC_X86_REG_DI)))
+            if TRAIL is not None: print('last: ' + ' '.join('%05X' % a for a in list(TRAIL)[-60:]))
+    _ent = h_enter
+    def h_enter(uc, addr, size, _): _ent(uc, addr, size, _); _spc['in'] = 1
+    _lv = h_leave
+    def h_leave(uc, addr, size, _): _spc['in'] = 0; _lv(uc, addr, size, _)
+    uc.hook_add(UC_HOOK_MEM_WRITE, h_w, None, 0xF000, 0xF800)
+    uc.hook_add(UC_HOOK_CODE, h_enter, None, syms['gbd_enter'], syms['gbd_enter'])
+    uc.hook_add(UC_HOOK_CODE, h_leave, None, syms['gbd_leave'], syms['gbd_leave'])
+# GBRUN_WATCH=addr[,addr]: writes to those internal RAM bytes (hex), who and when
+if os.environ.get('GBRUN_WATCH'):
+    _wa = [int(x, 16) for x in os.environ['GBRUN_WATCH'].split(',')]
+    def h_watch(uc, access, addr, size, value, _):
+        cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
+        g = syms['gb'] & 0xFFFF
+        m = uc.mem_read(g, 12)
+        print('WATCH gb %d: %04X <- %X (%d) by %04X:%04X gbpc %04X bx %04X bp %04X si %04X' % (st['gbframes'], addr, value, size, cs, ip, m[10] | m[11] << 8, uc.reg_read(UC_X86_REG_BX), uc.reg_read(UC_X86_REG_BP), uc.reg_read(UC_X86_REG_SI)))
+    for a in _wa: uc.hook_add(UC_HOOK_MEM_WRITE, h_watch, None, a, a)
+# GBRUN_WVAL=hex: writes of that byte by translated code (code segments 5000h-CFFFh) anywhere
+if os.environ.get('GBRUN_WVAL'):
+    _wv = int(os.environ['GBRUN_WVAL'], 16)
+    def h_wv(uc, access, addr, size, value, _):
+        cs = uc.reg_read(UC_X86_REG_CS)
+        if size == 1 and value == _wv and st['gbframes'] < 2 and not (0x9000 <= addr < 0xD000):
+            ip = uc.reg_read(UC_X86_REG_IP)
+            print('WVAL gb %d: %04X <- %X by %04X:%04X si %04X bx %04X' % (st['gbframes'], addr, value, cs, ip, uc.reg_read(UC_X86_REG_SI), uc.reg_read(UC_X86_REG_BX)))
+    uc.hook_add(UC_HOOK_MEM_WRITE, h_wv, None, 0, 0xFFFF)
+# GBRUN_WATCHR=lo,hi: writes into that internal RAM range by the plugin's own code (segments E000h up), after the first Game Boy frame starts
+if os.environ.get('GBRUN_WATCHR'):
+    _lo, _hi = [int(x, 16) for x in os.environ['GBRUN_WATCHR'].split(',')]
+    _wn = [0]
+    def h_wr(uc, access, addr, size, value, _):
+        cs = uc.reg_read(UC_X86_REG_CS)
+        if cs >= 0xE000 and _wn[0] < 400:
+            _wn[0] += 1
+            ip = uc.reg_read(UC_X86_REG_IP)
+            print('WATCHR gb %d: %04X <- %X (%d) by %04X:%04X (%05X)' % (st['gbframes'], addr, value, size, cs, ip, (cs << 4) + ip))
+    uc.hook_add(UC_HOOK_MEM_WRITE, h_wr, None, _lo, _hi)
+    def h_started(uc, addr, size, _): st['started'] = 1
+    uc.hook_add(UC_HOOK_CODE, h_started, None, syms['gbd_enter'], syms['gbd_enter'])
+# GBRUN_PCLOG=n: the Game Boy PC at each of the first n entries into translated code (and A, HL)
+if os.environ.get('GBRUN_PCLOG'):
+    _pn = [int(os.environ['GBRUN_PCLOG'])]
+    def h_pcl(uc, addr, size, _):
+        if _pn[0] <= 0: return
+        _pn[0] -= 1
+        g = syms['gb'] & 0xFFFF
+        m = uc.mem_read(g, 18)
+        print('PCLOG %d %s bank %d' % (st['gbframes'], bytes(m[:12]).hex(), m[16] | m[17] << 8))
+    uc.hook_add(UC_HOOK_CODE, h_pcl, None, syms['gbd_enter'], syms['gbd_enter'])
 callers = None
 if os.environ.get('GBRUN_CALLERS') and CYCLES:
     # GBRUN_CALLERS=function: who calls it (far calls), and its first argument (AX)
@@ -736,7 +831,9 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
                 uc.emu_start((cs << 4) + ip, 0xFFFFFFFF, count=LINE_INSNS)
         except UcError as x:
             cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
-            print('stopped: %s at %04X:%04X' % (x, cs, ip)); break
+            print('stopped: %s at %04X:%04X' % (x, cs, ip))
+            if TRAIL is not None: print('last: ' + ' '.join('%05X' % a for a in TRAIL))
+            break
         st['work'] = cyc[0] if CYCLES else st['work'] + LINE_INSNS
         cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
         if ((cs << 4) + ip - 1) & 0xFFFFF in HLTS:
@@ -762,8 +859,10 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
                 mem = mem[:b] + tb + mem[b + 512:]
                 for i in range(144):
                     lp = bytearray(line_ports[i]); lp[4] = b >> 9; lp[5] = f5; lp[6] = f6; line_ports[i] = bytes(lp)
-            assert line_ports[0][0x60] & 0xE0 == 0x80, 'not the 2 bpp color mode'
+            assert line_ports[0][0x60] & 0xE0 in (0x80, 0xC0), 'not a color mode'
             img = b''.join(render_line(mem, line_ports[i], i, line_pals[i]) for i in range(144))
+            if os.environ.get('GBRUN_SHOTPORTS'):
+                for i in (0, 72, 143): print('SHOT %d line %d ports %s 60=%02X pal0 %s' % (st['frame'], i, bytes(line_ports[i][0:0x14]).hex(), line_ports[i][0x60], ' '.join('%03X' % c for c in line_pals[i][0:16])))
             open('%s-%04d.ppm' % (OUT, st['frame']), 'wb').write(b'P6\n224 144\n255\n' + img)
             if truth['cur'] and truth['cur'][1]:
                 m2 = mem[:0x2000] + truth['cur'][1] + mem[0x3800:]
@@ -836,8 +935,8 @@ if GBTIME:
     # (the Game Boy's memory when its last frame ended: the same for two
     # builds that ran the same game, whatever the picture's frame of delay)
     import zlib
-    mem = bytes(iram.raw)
-    print('Game Boy memory: video %08X work %08X sprites %08X high %08X' % (zlib.crc32(mem[0x2000:0x4000]), zlib.crc32(mem[0x6000:0x8000]), zlib.crc32(mem[0x9E00:0x9EA0]), zlib.crc32(mem[0x9F80:0x9FFF])))
+    g = gbmem(bytes(iram.raw))
+    print('Game Boy memory: video %08X work %08X sprites %08X high %08X' % (zlib.crc32(g[0]), zlib.crc32(g[1]), zlib.crc32(g[2]), zlib.crc32(g[3])))
     # (the translator's work: the same blocks, byte for byte, from two builds?)
     if os.environ.get('GBRUN_CODEDUMP'): open(os.environ['GBRUN_CODEDUMP'], 'wb').write(b''.join(bytes(psram[LB(i)].raw) for i in range(4, 0xD)))
     print('translated: table %08X code %08X' % (zlib.crc32(bytes(psram[LB(4)].raw)), zlib.crc32(b''.join(bytes(psram[LB(i)].raw) for i in range(5, 0xD)))))

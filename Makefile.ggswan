@@ -74,6 +74,9 @@ ROM		:= dist/NILESWAN/PLUG_GBC.BIN
 INCLUDEDIRS	:= src/ggswan/gbc/ws src/ggswan/gbc/core
 SOURCEDIRS	:= src/ggswan/gbc/ws
 GBDIR		:= src/ggswan/gbc
+# (gbcswan's C data must end by 0E00h: the Game Boy's OAM, I/O registers
+# and high RAM are at 0E00h-0FFFh, gbc/core/gb_map.h)
+GB_DATA_END	:= 0x0E00
 else
 NAME		:= ggswan
 ROM		:= dist/NILESWAN/PLUG_GG.BIN
@@ -81,6 +84,7 @@ endif
 # gbswan and gbcswan: the same build rules, each from its own directory
 ifeq ($(GB),1)
 GBDIR		:= src/ggswan/gb
+GB_DATA_END	:= 0x0FC0
 endif
 # make ... NILEDBG=1: the niledebug USB debugger's poll in the frame loop
 ifeq ($(NILEDBG),1)
@@ -159,8 +163,8 @@ ifneq ($(GBDIR),)
 # two of the picture's maps at 1000h-1FFFh and the Game Boy's video memory
 # starts at 2000h: src/ggswan/GB-MEMORY-MAP.md)
 	$(_V)end=$$($(NM) $(ELF) | awk '$$3 == "__wf_heap_start" && $$1 != "00000000" { print $$1 }' | head -1); \
-	if [ -z "$$end" ] || [ $$((0x$$end)) -gt $$((0x0FC0)) ]; then \
-		echo "$(NAME): C data end at $$end, over 0FC0h"; rm -f $(ROM); exit 1; fi
+	if [ -z "$$end" ] || [ $$((0x$$end)) -gt $$(($(GB_DATA_END))) ]; then \
+		echo "$(NAME): C data end at $$end, over $(GB_DATA_END)"; rm -f $(ROM); exit 1; fi
 # ... and the plugin ends the linear area: it must start at E000:8010h or
 # above (131056 bytes at most), over the cartridge's RAM kept with a state
 # (0000h-7FFFh) and its mark (8000h, gb_main.c ST_MARK)

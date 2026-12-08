@@ -543,7 +543,7 @@ static void ram_write(uint16_t a, uint8_t v) {
 uint8_t gbf_read(uint16_t a) {
     if (a < 0x4000) return GBF_ROM0(a);
     if (a < 0x8000) return GBF_ROMX(a);
-    if (a < 0xA000) return gb_vram[a - 0x8000];
+    if (a < 0xA000) return gbv_vram_get(a - 0x8000);
     if (a < 0xC000) return ram_read(a);
     if (a < 0xFE00) return gb_wram[a & 0x1FFF];
     if (a >= 0xFF80) return a == 0xFFFF ? gb_ie : gb_hram[a - 0xFF80];
@@ -575,10 +575,7 @@ void gbf_write(uint16_t a, uint8_t v) {
             gbv_tq_put(a, v);
         } else
 #endif
-        if (gb_vram[a - 0x8000] != v) {
-            gbv_vram(a - 0x8000, v);
-            gb_vram[a - 0x8000] = v;
-        }
+        if (gbv_vram_get(a - 0x8000) != v) gbv_vram_put(a - 0x8000, v);
     } else {
         // (the windows and what the recompiled code keeps of all this are
         // set again only when something has changed: programs write the
@@ -618,10 +615,10 @@ void gbf_reset(void) {
     gb.bank_lo = 1;
     gb_cart_map();
     gbf_plat_map();
-    memset(gb_vram, 0, 0x2000);
+    gbv_vram_clear();
     memset(gb_wram, 0, 0x2000);
 #ifdef GB_WS
-    memset((uint8_t*) 0x8000, 0, 0x2000);       // (the OAM, the I/O registers, the high RAM)
+    memset(gb_oam, 0, 0x200);                   // (the OAM, the I/O registers, the high RAM)
 #endif
     gb.a = 0x01; gb.f = 0xB0; gb.b = 0x00; gb.c = 0x13;
     gb.d = 0x00; gb.e = 0xD8; gb.h = 0x01; gb.l = 0x4D;

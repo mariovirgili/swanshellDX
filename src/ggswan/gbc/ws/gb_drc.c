@@ -72,7 +72,7 @@ typedef struct {
 // places patched afterwards are written as before. The room is the 7.5 KiB
 // the echo of the work RAM would have (GB-MEMORY-MAP.md); a block is
 // under 4 KiB (CODE_LIMIT).
-#define DRC_EBUF 0x8000u
+#define DRC_EBUF GB_DRC_EBUF
 static uint16_t code_seg, code_top;
 static uint8_t *code;
 
@@ -131,12 +131,13 @@ static void code_bank(uint16_t seg) {
 // does: the bit says so without the table being searched (find was 4% of
 // the time at Race Drivin's start, and the asking twice that). In the
 // room after DRC_EBUF's 4 KiB.
-#define DRC_HAS ((uint8_t*) 0x9800)
+#define DRC_HAS ((uint8_t*) GB_DRC_HAS)
 static const uint8_t bit_of[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 
 static void flush(void) {
     memset(DRC_HAS, 0, TABLE_N / 8);
-    memset((uint8_t*) DRC_RC0, 0xFF, 0x2000);       // (no address is FFFFh: both small tables empty)
+    memset((uint8_t*) DRC_RC0, 0xFF, 0x800);        // (no address is FFFFh: both small tables empty)
+    memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
     gbd_lin_open(DRC_TABLE_SEG);
     _fmemset(MK_FP(0x1000, 0), 0, 0x8000);
     _fmemset(MK_FP(0x1000, 0x8000), 0, 0x8000);
@@ -360,6 +361,10 @@ uint8_t i_live[MAXI];    // the flags needed before each instruction
 // (0: not known, or elsewhere). An access through the register is then an
 // access to that place, with nothing to check.
 uint16_t i_dir[3][MAXI];
+// (an i_dir that is the cartridge's RAM, A000h-BFFFh, the address itself;
+// any other is the internal RAM's place, by the rule: gb_map.h. gbswan's
+// "below A000h" no longer tells them apart: the work RAM is at D000h-EFFFh)
+#define DIR_CART(d) ((d) >= 0xA000 && (d) < 0xC000)
 // ... and what part of the memory their high byte says they point into,
 // when the block's own code says what that byte is or lies between (LD H,
 // n; LD rr, nn; then INC and DEC of it or of the pair): 1 the tiles'
@@ -483,7 +488,7 @@ static uint16_t stub_off[ST_COUNT];     // (drc_stub_offs, copied: gbd_init)
 // While it is written, `code` points there and code_top is where it was:
 // what is relative to the place (the calls, the jump back) is noted and
 // put right when the piece is moved to its place.
-#define COLD_SCR ((uint8_t*) 0x9000)
+#define COLD_SCR ((uint8_t*) GB_COLD_SCR)
 #define COLD_SIZE 0x800
 #define COLD_MAX 8
 static struct {
@@ -874,7 +879,7 @@ uint8_t drc_cartp, drc_cart_req;
 uint16_t drc_cart_n = 3000;
 static uint16_t cartp_j[2];
 static uint16_t cartp_open(uint8_t hl) {
-    if (hl) { E(0x80); E(0xFF); E(0xA0); } else { E(0x81); E(0xFE); EW(GB_DW); }   // cmp bh, A0h / cmp si, A000h
+    if (hl) { E(0x80); E(0xFF); E(0xA0); } else { E(0x81); E(0xFE); EW(0xA000); }   // cmp bh, A0h / cmp si, A000h (a Game Boy address)
     E(0x72); E(0);                                  // jb: not it
     uint16_t j1 = code_top;
     if (hl) { E(0x80); E(0xFF); E(0xC0); } else { E(0x81); E(0xFE); EW(0xC000); }
@@ -1572,7 +1577,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 cur_cls = i_cls[2][i];
             }
             cur_cart = 0;
-            if (cur_dir >= 0xA000) { cur_cart = cur_dir; cur_dir = 0; }
+            if (DIR_CART(cur_dir)) { cur_cart = cur_dir; cur_dir = 0; }
         }
         if (x == 1) {
             if (z == 6) read_to(R8[y], 1);
@@ -2103,7 +2108,7 @@ __attribute__((noinline)) static void translate_block(void) {
                     for (uint8_t slow = 0; slow < 2; slow++) {
                         // the operand: [bx - 6000h], then [drc_tmp]
                         uint8_t rm = slow ? 0x06 : 0x87;
-                        uint16_t t = slow ? ADDR(drc_tmp) : 0xA000;
+                        uint16_t t = slow ? ADDR(drc_tmp) : GB_DW;
                         if (slow) {
                             done = slow_starts(j, 1, 1);
                             E(0x89); E(0xDE);                   // mov si, bx
@@ -2328,7 +2333,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                         : kv[k] >= 0xA000 && kv[k] < 0xC000 ? kv[k] : 0;
                     uint8_t lo = clo[k], hi = chi[k];
                     scan_ccls[k] = !(anyc && ckn[k]) ? 0 : lo >= 0xC0 && hi <= 0xDF ? 1
-                        : lo >= 0x80 && hi <= 0x9F ? 2 : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : 0;
+                        : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : 0;
                 }
                 scan_cok = 1;
                 continue;
@@ -2356,7 +2361,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                 if (ckn[k]) {
                     uint8_t lo = clo[k], hi = chi[k];
                     i_cls[k][n_ins] = lo >= 0xC0 && hi <= 0xDF ? 1
-                        : lo >= 0x80 && hi <= 0x9F ? 2 : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : 0;
+                        : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : 0;
                 }
         }
         if ((m & 0x20) && op < 0x30) {
@@ -2393,13 +2398,13 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                         : kv[k] >= 0xA000 && kv[k] < 0xC000 ? kv[k] : 0;    // (A000h up: the cartridge's RAM, the address itself)
             // the flags again, for an access that cannot leave the block
             uint8_t ox = op >> 6, oy = (op >> 3) & 7, oz = op & 7;
-            if (i_dir[2][n_ins] && i_dir[2][n_ins] < 0xA000) {
+            if (i_dir[2][n_ins] && !DIR_CART(i_dir[2][n_ins])) {
                 if ((ox == 1 && oy == 6 && oz != 6) || op == 0x36 || op == 0x22 || op == 0x32) f = 0;
                 else if (op == 0x34 || op == 0x35) f = FZ | FH;
                 else if (op == 0xCB && (cb & 7) == 6 && (cb >> 6) != 1)
                     f = (cb >> 6) ? 0 : FALL | (((cb >> 3) & 7) == 2 || ((cb >> 3) & 7) == 3 ? RD(FC) : 0);
             }
-            if ((op == 0x02 && i_dir[0][n_ins] && i_dir[0][n_ins] < 0xA000) || (op == 0x12 && i_dir[1][n_ins] && i_dir[1][n_ins] < 0xA000)) f = 0;
+            if ((op == 0x02 && i_dir[0][n_ins] && !DIR_CART(i_dir[0][n_ins])) || (op == 0x12 && i_dir[1][n_ins] && !DIR_CART(i_dir[1][n_ins]))) f = 0;
             // what the instruction does to BC, DE, HL
             uint8_t rr = (op >> 4) & 3;
             if (ox == 0 && oz == 3 && rr < 3) kv[rr] += (op & 8) ? -1 : 1;
@@ -2902,7 +2907,7 @@ void gbd_run_frame(void) {
                 // s_exit_dyn_f, which fills it only from a block at its
                 // first place in the big one: a return to any other came
                 // through here every time)
-                uint16_t *rc = (uint16_t*) ((pc < 0x4000 ? DRC_RC0 : DRC_RCX) + ((pc << 3) & 0x0FF8));
+                uint16_t *rc = (uint16_t*) ((pc < 0x4000 ? DRC_RC0 : DRC_RCX) + ((pc << 3) & GB_RC_MASK));
                 rc[0] = pc;
                 rc[1] = key;
                 rc[2] = b->off;

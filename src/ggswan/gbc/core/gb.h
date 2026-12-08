@@ -143,7 +143,6 @@ extern gb_t gb;
 // RAM and IE too, where the recompiled code reaches them)
 #ifdef GB_WS
 #include "gb_map.h"
-#define gb_vram ((uint8_t*) GB_VRAM)
 #define gb_wram ((uint8_t*) GB_WRAM)
 #define gb_oam ((uint8_t*) GB_OAM)
 #define gb_io ((uint8_t*) GB_IO(0))

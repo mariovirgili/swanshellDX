@@ -14,8 +14,11 @@
 void gbv_reset(void);
 // an LCD register (GB_LCDC ... GB_WX) is about to become v
 void gbv_reg(uint8_t reg, uint8_t v);
-// a byte of the video memory (off: 0-1FFFh) is about to become v
-void gbv_vram(uint16_t off, uint8_t v);
+// the video memory (off: 0-1FFFh): gbcswan keeps it in the WS's own form
+// only (gb_map.h)
+uint8_t gbv_vram_get(uint16_t off);
+void gbv_vram_put(uint16_t off, uint8_t v);
+void gbv_vram_clear(void);
 // the OAM is about to change
 void gbv_oam(void);
 // the frame is over (the start of the vertical blank; with the LCD off,

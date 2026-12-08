@@ -48,17 +48,14 @@
 #define REFRESH_DEFINE
 #include "../../ws/refresh.h"
 
-#define SCR1        ((uint16_t*) 0x4000)
-// The Game Boy's two maps (9800h, 9C00h) each as two WS maps: with the
-// patterns from 8000h (LCDC bit 4 set: tile n is WS tile n) and with
-// those from 8800h (clear: 0-127 are WS tiles 256-383). A program may
-// change the bit in the middle of the picture (one set of patterns for
-// the game, another for the status bar): the line's list names the map.
-#define MAPS        ((uint16_t*) 0x4800)    // LCDC bit 4 set: 9800h's, then (5000h) 9C00h's
-#define MAPS_88     ((uint16_t*) 0x1000)    // LCDC bit 4 clear: 9800h's, then (1800h) 9C00h's
-#define SPR_TABLE   ((uint8_t*) 0x5800)
-#define BASE_9800   0x98                    // port 07h: screen 1 at 4000h, screen 2 at 4800h
-#define BASE_9C00   0xA8                    // ... screen 2 at 5000h
+#define SCR1        ((uint16_t*) GB_SCR1)
+// The Game Boy's two maps (9800h, 9C00h), each as one WS map (gb_map.h):
+// in the numbering of the patterns the map was last shown with (LCDC bit
+// 4: set, tile n is WS tile n; clear, 0-127 are WS tiles 256-383),
+// gbv_map88 by map. Shown with the other, the map is numbered again
+// (map_number: 1,024 entries, at a change of scene); the same map shown
+// both ways in one frame shows one of them (gbv_renumbers counts).
+#define SPR_TABLE   ((uint8_t*) GB_SPR_TABLE)
 #define GB_X0 32
 
 #define CTRL_BASE (WS_DISPLAY_CTRL_SCR1_ENABLE | WS_DISPLAY_CTRL_SCR2_WIN_INSIDE)
@@ -70,7 +67,7 @@ typedef struct {
 // (a program may change something on every line: room for all of them,
 // in the internal RAM above the Game Boy's: GB-MEMORY-MAP.md)
 #define RAW_MAX 146
-#define raw ((raw_t*) 0xA000)        // (146 of 8 bytes: to A48Fh)
+#define raw ((raw_t*) GB_RAW)        // (146 of 8 bytes: to A48Fh)
 uint8_t gbv_raw_n;      // (gb_drc_asm.s, s_vreg, adds to the list too)
 #define raw_n gbv_raw_n
 
@@ -134,10 +131,11 @@ __attribute__((noinline)) uint16_t gbv_now_lines(void) {
    of the frame after: what the Game Boy would have shown with it.
    The program reading a pattern back gets the old one meanwhile. */
 #define TQ_S 32                             // tiles a set
-#define TQ_IDX ((uint8_t*) 0xCC30)          // by tile: its copy in the set being made, + 1 (384; gb_drc_asm.s)
-#define TQ_ADR ((uint16_t*) 0xCDB0)         // 3 sets of TQ_S: where the tile is
-#define TQ_PIDX ((uint8_t*) 0xCE70)         // by tile: its newest copy waiting, 1 + its place among all the copies, or 0 (384)
-#define TQ_DAT ((uint8_t*) 0xF800)          // 3 sets of TQ_S tiles
+// (gbcswan: never used, gb_map.h)
+#define TQ_IDX ((uint8_t*) GB_TQ_IDX)       // by tile: its copy in the set being made, + 1 (384; gb_drc_asm.s)
+#define TQ_ADR ((uint16_t*) GB_TQ_ADR)      // 3 sets of TQ_S: where the tile is
+#define TQ_PIDX ((uint8_t*) GB_TQ_PIDX)     // by tile: its newest copy waiting, 1 + its place among all the copies, or 0 (384)
+#define TQ_DAT ((uint8_t*) GB_TQ_DAT)       // 3 sets of TQ_S tiles
 uint8_t gbv_tq_on;                          // (gb_drc_asm.s)
 uint16_t gbv_tq_base;                       // the set being made's tiles, less one
 uint16_t gbv_tq_last, gbv_tq_lastp;         // the tile written last (its Game Boy address) and its copy (gb_drc_asm.s)
@@ -200,7 +198,7 @@ void gbv_tq_put(uint16_t a, uint8_t v) {
     if (!k) {
         gbv_tq_new(a);
         k = TQ_IDX[(a - 0x8000) >> 4];
-        if (!k) { *(uint8_t*) (a - GB_VOFS) = v; return; }
+        if (!k) { gbv_vram_put(a - 0x8000, v); return; }
     }
     *(uint8_t*) (gbv_tq_base + k * 16 + (a & 15)) = v;
 }
@@ -258,7 +256,7 @@ static void tq_frame(void) {
         gbv_pw_last = 0;
     }
     if (tq_left) {
-        if (!gbv_tq_on) { tq_set_base(); gbv_tq_on = 1; }
+        // (gbcswan: never kept late, gb_map.h)
         // (and they stay late until the screen is turned off: with an end
         // after some frames, the first picture drawn after it was broken)
     }
@@ -306,17 +304,48 @@ void gb_vblank_irq(void) {
     ws_int_ack(WS_INT_ACK_VBLANK | WS_INT_ACK_LINE_MATCH);
 }
 
-// (gb_drc_asm.s, s_wrt, writes the two entries too)
-void gbv_vram(uint16_t off, uint8_t v) {
-    if (off >= 0x1800) {
-        MAPS[off - 0x1800] = v | (4 << 9);
-        MAPS_88[off - 0x1800] = (v >= 128 ? v : 256 + v) | (4 << 9);
+// The video memory (gb_map.h; gb_drc_asm.s vram_rd, vram_pat_wr,
+// vram_map_wr do the same): off = the Game Boy's address - 8000h
+uint8_t gbv_map88[2];           // by map: 1 numbered for the patterns from 8800h
+uint16_t gbv_renumbers;
+static uint16_t *map2(uint8_t m) { return (uint16_t*) (m ? GB_MAP2B : GB_MAP2); }
+uint8_t gbv_vram_get(uint16_t off) {
+    if (off < 0x1800) return *(const uint8_t*) (GB_TILES + off * 2 - (off & 1));
+    off -= 0x1800;
+    return (uint8_t) map2(off >= 0x400)[off & 0x3FF];
+}
+void gbv_vram_put(uint16_t off, uint8_t v) {
+    if (off < 0x1800) {
+        *(uint8_t*) (GB_TILES + off * 2 - (off & 1)) = v;
+        return;
+    }
+    off -= 0x1800;
+    uint8_t m = off >= 0x400;
+    map2(m)[off & 0x3FF] = v | (4 << 9) | (v < 128 && gbv_map88[m] ? 0x100 : 0);
+}
+void gbv_vram_clear(void) {
+    memset((uint8_t*) GB_TILES, 0, 384 * 32);
+    for (uint16_t i = 0; i < 0x400; i++) {
+        map2(0)[i] = (4 << 9) | (gbv_map88[0] ? 0x100 : 0);
+        map2(1)[i] = (4 << 9) | (gbv_map88[1] ? 0x100 : 0);
     }
 }
-
-static void rebuild_maps(void) {
-    for (uint16_t i = 0x1800; i < 0x2000; i++)
-        gbv_vram(i, gb_vram[i]);
+// map m in the numbering n88 (1: the patterns from 8800h). Once a frame
+// at most: a map shown both ways in the same frame (Race Drivin's status
+// bar) keeps the first (gbv_renumbers counts the others) - numbering it
+// again at every line was most of a frame's time
+static uint8_t map_asked[2];        // (make_list: 0 none yet this frame, else 1 + the numbering)
+static void map_number(uint8_t m, uint8_t n88) {
+    if (map_asked[m] && map_asked[m] != n88 + 1) {
+        gbv_renumbers++;
+        return;
+    }
+    map_asked[m] = n88 + 1;
+    if (gbv_map88[m] == n88) return;
+    gbv_map88[m] = n88;
+    uint16_t *e = map2(m);
+    for (uint16_t i = 0; i < 0x400; i++)
+        if (!(e[i] & 0x80)) e[i] ^= 0x100;
 }
 
 void gbv_oam(void) {
@@ -328,7 +357,7 @@ void gbv_oam(void) {
 // frame's - the coin of its "Select Game", turning, was in pieces for a
 // frame at every step. What the OAM was before the frame's first such
 // copy is kept (9D00h) and is what the sprites are set from.
-#define OAM_KEPT ((uint8_t*) 0x9D00)
+#define OAM_KEPT ((uint8_t*) GB_OAM_KEPT)   // (gb_map.h: where gbv_oam_hi points the OAM's reads)
 uint8_t gbv_oam_hi;             // (gb_asm.s, gbv_sprites_asm: FFh, the OAM kept; 0, the OAM)
 static uint8_t oam_kept;
 void gbv_oam_mid(void) {
@@ -390,7 +419,7 @@ void gbv_palette_set(uint8_t n) {
     obp_valid = 0;
 }
 
-#define BASE_BORDER 0x08        // (port 07h's low half: screen 1 at 4000h)
+#define BASE_BORDER GB_BASE_SCR1    // (port 07h's low half: screen 1)
 static uint16_t out;
 // what: 0 the background, 1 the window from the left edge, 2 the window
 // from further right (the background to its left), 3 the same with the
@@ -404,12 +433,12 @@ static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
         if (s->lcdc & 1) ctrl |= WS_DISPLAY_CTRL_SCR2_ENABLE;
         if (s->lcdc & 2) ctrl |= WS_DISPLAY_CTRL_SPR_ENABLE | WS_DISPLAY_CTRL_SPR_WIN_ENABLE;
     }
-    // (port 07h's high half: the map at 4800h, 5000h, 1000h or 1800h)
-    uint8_t bg_base = (s->lcdc & 0x08) ? 0xA0 : 0x90, win_base = (s->lcdc & 0x40) ? 0xA0 : 0x90;
-    if (!(s->lcdc & 0x10)) {
-        bg_base -= 0x70;
-        win_base -= 0x70;
-    }
+    // (port 07h's high half: the map of 9800h or 9C00h, numbered for
+    // the patterns LCDC bit 4 says)
+    uint8_t n88 = !(s->lcdc & 0x10), bgm = (s->lcdc & 0x08) != 0, wm = (s->lcdc & 0x40) != 0;
+    if (what != 1) map_number(bgm, n88);
+    if (what) map_number(wm, n88);
+    uint8_t bg_base = bgm ? GB_BASE_9C00 : GB_BASE_9800, win_base = wm ? GB_BASE_9C00 : GB_BASE_9800;
     o[0] = line - 1;        // (set a line early: it shows from the next)
     o[5] = 0;
     o[6] = 0;
@@ -458,13 +487,13 @@ static uint8_t strip_wx, strip_lcdc, strip_top;
 __attribute__((noinline)) static void strip_clear(void) {
     for (uint8_t r = strip_r; r < 18; r++)
         for (uint8_t c = strip_c; c < strip_c + strip_n; c++)
-            SCR1[r * 32 + c] = 0x2000 | 511 | (4 << 9);
+            SCR1[r * 32 + c] = GB_CLEAR_TILE | (4 << 9);
     strip_n = 0;
 }
 __attribute__((noinline)) static void strip_put(void) {
     uint8_t c0 = 4 + ((strip_wx - 7) >> 3), n = 24 - c0, r0 = strip_top >> 3;
     if (strip_n && (strip_c != c0 || strip_r != r0)) strip_clear();
-    const uint16_t *m = (strip_lcdc & 0x10 ? MAPS : MAPS_88) + (strip_lcdc & 0x40 ? 0x400 : 0);
+    const uint16_t *m = map2(strip_lcdc & 0x40 ? 1 : 0);
     for (uint8_t r = r0; r < 18; r++)
         for (uint8_t c = 0; c < n; c++)
             SCR1[r * 32 + c0 + c] = m[(r - r0) * 32 + c];
@@ -474,6 +503,7 @@ static void make_list(void) {
     strip_ok = 0;
     strip_bad = 0;
     gbd_lin_open(GB_LIST_SEG);
+    map_asked[0] = map_asked[1] = 0;
 again:
     out = list_made;
     uint8_t win_at = 0xFF;      // the line WY was met at
@@ -572,7 +602,7 @@ static void palettes(void) {
 // The sprites' size (LCDC bit 2) may change in the middle of the picture
 // (dmg-acid2's mouth): each sprite has the size set at its top line, from
 // a table by its Y (the line + 16), made from the frame's changes
-#define SPR_TALL ((uint8_t*) 0xCB80)
+#define SPR_TALL ((uint8_t*) GB_SPR_TALL)
 static uint8_t tall_made = 0xFF;    // what the table is all filled with, FEh: not one value
 static void sprites(void) {
     uint8_t t = raw[raw_n - 1].lcdc & 4, mixed = 0;
@@ -591,7 +621,7 @@ static void sprites(void) {
         }
         tall_made = 0xFE;
     }
-    gbv_oam_hi = oam_kept ? 0xFF : 0;
+    gbv_oam_hi = oam_kept ? GB_OAM_KEPT_HI : 0;
     oam_kept = 0;
     outportb(WS_SPR_COUNT_PORT, gbv_sprites_asm());
 }
@@ -606,7 +636,7 @@ static void sprites(void) {
    over the left one; it is put back when they go. */
 uint8_t gbv_bezel_n;        // the bezel's tiles loaded (0: none)
 uint8_t gbv_border_black;   // the menu's BORDER: 1 black even with a bezel
-#define SIDE_BLACK (0x2000 | 511 | (1 << 9))
+#define SIDE_BLACK (GB_SOLID_TILE | (1 << 9))
 static uint16_t side_cell(uint8_t r, uint8_t c) {
     if (!gbv_bezel_n || gbv_border_black) return SIDE_BLACK;
     return GBV_BEZEL_MAP[r * 8 + (c < 4 ? c : c - 20)];
@@ -629,7 +659,7 @@ void gbv_sides(void) {
    dispatcher, translating, on the picture, waiting for the frame's time;
    blocks translated (hex) and times the code was all forgotten ---- */
 
-#define FONT_TILE 928
+#define FONT_TILE GB_FONT_TILE
 static const char __far font_set[] = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.:/-_()";
 
 static void stat_put(uint8_t row, const char __far *t) {
@@ -640,7 +670,7 @@ static void stat_put(uint8_t row, const char __far *t) {
                 if (font_set[i] == *t) { k = i; break; }
             t++;
         }
-        SCR1[row * 32 + c] = 0x2000 | ((FONT_TILE + k) & 511) | (1 << 9);
+        SCR1[row * 32 + c] = (FONT_TILE + k) | (1 << 9);
     }
 }
 static void stat_num(uint8_t row, uint16_t v, uint8_t hex) {
@@ -864,27 +894,29 @@ shown:
 void gbv_reset(void) {
     ia16_disable_irq();
     outportb(WS_DISPLAY_CTRL_PORT, 0);
-    // tile 1023: color 0. Screen 1: clear in the middle (palette 4), black
-    // at the sides (palette 1, where color 0 is seen and is black) or the
-    // bezel
-    memset((uint8_t*) 0x5FF0, 0, 16);
-    // (rows 0-17 only: 18-31, never shown, may hold the bezel's tiles)
+    // the solid tile (every pixel color 4: plane 2) and the clear one.
+    // Screen 1: clear in the middle, black at the sides (palette 1's
+    // color 4: in the 4 bpp mode color 0 is clear in every palette)
+    {
+        uint8_t *t = (uint8_t*) GB_TILE(GB_SOLID_TILE);
+        for (uint8_t i = 0; i < 32; i++) t[i] = (i & 3) == 2 ? 0xFF : 0;
+        memset((uint8_t*) GB_TILE(GB_CLEAR_TILE), 0, 32);
+    }
     for (uint8_t r = 0; r < 18; r++)
         for (uint8_t c = 0; c < 32; c++)
-            SCR1[r * 32 + c] = c >= 4 && c < 24 ? 0x2000 | 511 | (4 << 9) : side_cell(r, c);
+            SCR1[r * 32 + c] = c >= 4 && c < 24 ? GB_CLEAR_TILE | (4 << 9) : side_cell(r, c);
     strip_n = 0;
-    for (uint8_t i = 0; i < 4; i++) {
-        WS_DISPLAY_COLOR_MEM(1)[i] = i == 1 ? 0xFFF : 0x000;    // (color 1: the figures' white)
+    for (uint8_t i = 0; i < 16; i++) {
+        WS_DISPLAY_COLOR_MEM(1)[i] = i == 1 ? 0xFFF : 0x000;    // (color 1: the figures' white; 4 black)
         WS_DISPLAY_COLOR_MEM(4)[i] = 0xFFF;
     }
-    rebuild_maps();
     memset(SPR_TABLE, 0, 0x200);
     memset(TQ_IDX, 0, 384);
     memset(TQ_PIDX, 0, 384);
     gbv_tq_on = 0; gbv_tq_last = 0; tq_n = tq_cur = tq_pend = tq_mark = tq_left = 0; gbv_pw_last = 0;
     for (uint8_t i = 0; i < 40; i++)        // (gb_asm.s: the sprites' order, to start with the OAM's)
-        ((uint8_t*) 0xCB00)[i] = i * 4;
-    outportb(WS_SPR_BASE_PORT, 0x5800 >> 9);
+        ((uint8_t*) GB_SPR_ORDER)[i] = i * 4;
+    outportb(WS_SPR_BASE_PORT, GB_SPR_TABLE >> 9);
     outportb(WS_SPR_FIRST_PORT, 0);
     outportb(WS_SPR_COUNT_PORT, 0);
     outportb(0x10, 0);

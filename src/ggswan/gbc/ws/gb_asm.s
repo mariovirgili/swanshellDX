@@ -29,7 +29,7 @@
     .global gb_run
 gb_run:
     cli
-    mov sp, 0xD800
+    mov sp, GB_STACK_TOP
     IA16_CALL gb_emulate
 1:
     hlt
@@ -112,9 +112,9 @@ gb_line_entry:
  * A WS sprite: tile, attributes (palette 12 or 13, over screen 2 unless
  * the Game Boy has it behind the background, the flips), Y, X.
  */
-#define SPR_ORDER 0xCB00        /* 40 bytes: the sprites in last frame's order, as offsets into the OAM; CB2Eh: the word below the keys */
-#define SPR_TALL  0xCB80        /* 176 bytes, by a sprite's Y: 8 x 16 where its top line is (LCDC bit 2 there) */
-#define SPR_KEYS  0xCB30        /* 40 words being sorted: X (FFh: not on the screen), offset */
+#define SPR_ORDER GB_SPR_ORDER  /* 40 bytes: the sprites in last frame's order, as offsets into the OAM; the word below the keys after them (gb_map.h) */
+#define SPR_TALL  GB_SPR_TALL   /* 176 bytes, by a sprite's Y: 8 x 16 where its top line is (LCDC bit 2 there) */
+#define SPR_KEYS  GB_SPR_KEYS   /* 40 words being sorted: X (FFh: not on the screen), offset */
     .global gbv_sprites_asm
 gbv_sprites_asm:
     push si
@@ -195,7 +195,7 @@ gbv_sprites_asm:
     cmp si, bp
     jb 8b
 
-    mov di, 0x5800
+    mov di, GB_SPR_TABLE
     xor dx, dx                  // WS sprites written
     xor si, si
     test bp, bp
@@ -348,7 +348,7 @@ scf_hd:
     and bx, 8191
     mov dx, bx
     shr bx, 3
-    mov al, [0x9800 + bx]       // DRC_HAS
+    mov al, [GB_DRC_HAS + bx]   // DRC_HAS
     mov dh, cl
     mov cl, dl
     and cl, 7
@@ -465,10 +465,10 @@ gbd_ram_cmp:
 /*
  * The patterns a frame late (gb_video.c).
  */
-#define TQ_IDX  0xCC30
-#define TQ_ADR  0xCDB0
-#define TQ_PIDX 0xCE70
-#define TQ_DAT  0xF800
+#define TQ_IDX  GB_TQ_IDX       /* (never used by gbcswan: gb_map.h) */
+#define TQ_ADR  GB_TQ_ADR
+#define TQ_PIDX GB_TQ_PIDX
+#define TQ_DAT  GB_TQ_DAT
 #define TQ_S    32
 // void gbv_tq_new(uint16_t a): a copy for the tile at the Game Boy's
 // address a in the set being made, with what the tile will be then
@@ -501,7 +501,7 @@ gbv_tq_new:
     add ax, bx
     shl ax, 1
     xchg ax, bx                 // (AL: tiles so far)
-    lea cx, [si - GB_VOFS]      // the tile
+    mov cx, si                  // the tile (never run by gbcswan: gb_map.h)
     mov ss:[bx + TQ_ADR], cx
     inc al
     mov ss:[gbv_tq_n], al
