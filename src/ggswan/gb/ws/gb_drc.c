@@ -1396,27 +1396,43 @@ __attribute__((noinline)) static void translate_block(void) {
     // taken, and went to it ever after without the bytes being compared:
     // R-Type II's routine in RAM that sets LYC for its status bar)
     loop_body = block_start;
-    if (!in_ram) {
-        static const uint8_t __far copy_loops[5][9] = {
-            { 6, 0x2A, 0x12, 0x13, 0x05, 0x20, 0xFA },
-            { 6, 0x1A, 0x22, 0x13, 0x05, 0x20, 0xFA },
-            { 8, 0x2A, 0x12, 0x13, 0x0B, 0x78, 0xB1, 0x20, 0xF8 },
-            { 8, 0x1A, 0x22, 0x13, 0x0B, 0x78, 0xB1, 0x20, 0xF8 },
-            { 6, 0x0A, 0x03, 0x22, 0x15, 0x20, 0xFA },
+    // (Also for code in the work RAM or the high RAM, since patch 392:
+    // Castlevania Legends keeps its copying and filling loops there. Not
+    // for a form of it with operands read as the code runs - the JR's
+    // could be one: its translation is not the loop's then.)
+    uint8_t loops = !in_ram;
+    if (in_ram && ((blk_pc >= 0xC000 && blk_pc < 0xDFF0) || (blk_pc >= 0xFF80 && blk_pc < 0xFFF0))) {
+        loops = 1;
+        for (uint8_t k = 0; k < 16; k++)
+            if (tmpl_req[k]) loops = 0;
+    }
+    if (loops) {
+        static const uint8_t __far copy_loops[7][10] = {
+            { ST_COPY0, 6, 0x2A, 0x12, 0x13, 0x05, 0x20, 0xFA },
+            { ST_COPY1, 6, 0x1A, 0x22, 0x13, 0x05, 0x20, 0xFA },
+            { ST_COPY2, 8, 0x2A, 0x12, 0x13, 0x0B, 0x78, 0xB1, 0x20, 0xF8 },
+            { ST_COPY3, 8, 0x1A, 0x22, 0x13, 0x0B, 0x78, 0xB1, 0x20, 0xF8 },
+            { ST_COPY4, 6, 0x0A, 0x03, 0x22, 0x15, 0x20, 0xFA },
+            // (the last turn is the block's own: A and the flags are its)
+            { ST_COPY2, 8, 0x2A, 0x12, 0x13, 0x0B, 0x79, 0xB0, 0x20, 0xF8 },
+            { ST_COPY5, 6, 0x2A, 0x12, 0x13, 0x0D, 0x20, 0xFA },
         };
         // (they start with LD A, (HL+), LD A, (DE) or LD A, (BC))
         uint8_t first = rb(blk_pc);
         if (first == 0x2A || first == 0x1A || first == 0x0A)
-        for (uint8_t k = 0; k < 5; k++) {
-            uint8_t len = copy_loops[k][0], j = 0;
-            while (j < len && rb(blk_pc + j) == copy_loops[k][1 + j]) j++;
+        for (uint8_t k = 0; k < 7; k++) {
+            uint8_t len = copy_loops[k][1], j = 0;
+            while (j < len && rb(blk_pc + j) == copy_loops[k][2 + j]) j++;
             if (j == len) {
-                call_stub(ST_COPY0 + k * 3);
+                call_stub(copy_loops[k][0]);
                 break;
             }
         }
-        if (rb(blk_pc) == 0x22 && (rb(blk_pc + 1) == 0x05 || rb(blk_pc + 1) == 0x15) && rb(blk_pc + 2) == 0x20 && rb(blk_pc + 3) == 0xFC)
-            call_stub(rb(blk_pc + 1) == 0x05 ? ST_FILL0 : ST_FILL1);
+        if (rb(blk_pc) == 0x22 && rb(blk_pc + 2) == 0x20 && rb(blk_pc + 3) == 0xFC) {
+            uint8_t d = rb(blk_pc + 1);
+            if (d == 0x05 || d == 0x15 || d == 0x0D)
+                call_stub(d == 0x05 ? ST_FILL0 : d == 0x15 ? ST_FILL1 : ST_FILL2);
+        }
     }
     // (a countdown of BC, a program's delay: gb_drc_asm.s, s_delay_bc)
     if (!in_ram && n_ins >= 4 && rb(blk_pc) == 0x0B && rb(blk_pc + 1) == 0x78 && rb(blk_pc + 2) == 0xB1

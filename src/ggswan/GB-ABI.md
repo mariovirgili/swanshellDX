@@ -355,7 +355,9 @@ They are taken between blocks: when the count runs out and the event
 raises one, or after a write to an I/O register. Since patch 171 a
 block that leaves (its time has run out, or the block to go to is not
 in the small tables) goes to `s_exit`, in its own code segment, which
-does what `gbd_run_frame` does, in its order: `drc_ei` or an
+does what `gbd_run_frame` does, in its order: `drc_ei` (EI was the
+instruction before the last) with time left: IME set and on, since
+patch 392 (with none left: the dispatcher, the event first); an
 instruction for the interpreter: the dispatcher; the count at zero or
 below: the event (since patch 385 `s_exit_event` itself when it is
 mode 0's STAT interrupt at a line's end and nothing else, `gbf_m0_ev`,

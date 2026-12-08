@@ -130,6 +130,10 @@ drc_stubs:
     .word s_dyn_first_c - . - 2
     .byte 0xE9
     .word s_wait_stat2 - . - 2
+    .byte 0xE9
+    .word s_fill2 - . - 2
+    .byte 0xE9
+    .word s_copy5 - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -356,6 +360,22 @@ s_lookup_ram:
     pop bx
     pop ax
     jmp 9b
+// EI was the instruction before the last (drc_ei): the interrupts are
+// on from here, and what s_exit does next is what the dispatcher did for
+// it (gb_drc.c, gbd_run_frame: IME set, then the interrupt due, the
+// block at gb.pc). With no time left the event comes first, as there:
+// the dispatcher's. (A program that writes the video memory a byte at a
+// time between DI and EI - Castlevania Legends, 24 times a frame - went
+// round through C for each.)
+.Ls_exit_ei:
+    cmp word ptr [gbf_cyc], 0
+    jle .Ls_exit_ei_slow
+    mov byte ptr [drc_ei], 0
+    mov byte ptr [gb + GB_IME], 1
+    jmp .Ls_exit_ei_done
+.Ls_exit_ei_slow:
+    jmp s_exit_slow
+    nop                         // (never run: the routines after this at the addresses' parity they had)
 s_exit_time:
     mov [gbf_cyc], di
     mov [gb + GB_PC], si
@@ -363,12 +383,13 @@ s_exit_time:
 // the dispatcher (gb_drc.c, gbd_run_frame, whose order this follows): the
 // event that is due, an interrupt to take (the address pushed where the
 // stack is, in the work RAM or the high RAM), and on to the block at
-// gb.pc by the tables above; HALT's wait too. Anything else (EI just done, an
+// gb.pc by the tables above; HALT's wait too; EI's delay (patch 392). Anything else (an
 // instruction for the interpreter, a jump to be joined, the frame's end,
 // code in RAM, a block not found) is the dispatcher's.
 s_exit:
     cmp byte ptr [drc_ei], 0
-    jne s_exit_slow
+    jne .Ls_exit_ei
+.Ls_exit_ei_done:
     cmp byte ptr [drc_interp], 0
     jne s_exit_slow
 s_exit_top:
@@ -2563,6 +2584,12 @@ s_dec_hl:
     mov si, bx
     jmp s_wrt
 
+// (patch 392: the loops Castlevania Legends keeps in RAM, with C for the count)
+s_fill2:
+    FILL_LOOP cl
+s_copy5:    // LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ
+    COPY_LOOP bx, dx, cl, 0, 10
+    nop                         // (an even number of bytes added: what follows at the addresses' parity it had)
     .global drc_stubs_end
 drc_stubs_end:
 
@@ -2613,3 +2640,5 @@ drc_stub_offs:
     .word s_dyn_first_l - drc_stubs
     .word s_dyn_first_c - drc_stubs
     .word s_wait_stat2 - drc_stubs
+    .word s_fill2 - drc_stubs
+    .word s_copy5 - drc_stubs
