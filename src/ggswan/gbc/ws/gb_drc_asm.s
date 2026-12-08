@@ -13,6 +13,7 @@
 
 #include <wonderful.h>
 #include <ws.h>
+#include "gb_map.h"
 #include "gb_drc.h"
 
     .arch   i186
@@ -302,7 +303,7 @@ s_lookup_ram:
     dec di
     sub di, cx                  // the copy of the bytes translated
     mov bx, di
-    sub si, 0x6000
+    sub si, GB_OFS
     cld
     // by words first: a turn of REPE CMPS is 9 cycles for a word as for a
     // byte, and most times the bytes are all the same (a demo's interrupt
@@ -416,7 +417,7 @@ s_exit_top:
     sub di, [gbf_cyc]           // the frame's cycle now
     cmp di, [gbf_m0_lim]
     jae .Ls_exit_evc            // (the picture's last line, or the timer's overflow near)
-    or byte ptr [0x9F0F], 2
+    or byte ptr [GB_IO(0x0F)], 2
     mov [gbf_stat_done], si
     add si, 114
     mov [gbf_ev_pos], si
@@ -431,8 +432,8 @@ s_exit_top:
     // halted: nothing until an interrupt is asked for (the time to the
     // next event passed over), then on, a cycle later
     mov di, ax
-    mov al, [0x9FFF]
-    and al, [0x9F0F]
+    mov al, [GB_IE]
+    and al, [GB_IO(0x0F)]
     test al, 0x1F
     mov ax, di
     jnz 1f
@@ -472,8 +473,8 @@ s_exit_irq:
     cmp byte ptr [gb + GB_IME], 0
     je .Ls_exit_noirq
     mov di, ax
-    mov al, [0x9FFF]
-    and al, [0x9F0F]
+    mov al, [GB_IE]
+    and al, [GB_IO(0x0F)]
     and al, 0x1F
     jz s_exit_none
     cmp bp, 0xC002
@@ -484,7 +485,7 @@ s_exit_irq:
     jb s_exit_c
 1:
     mov si, [gb + GB_PC]
-    mov [bp - 0x6002], si
+    mov [bp - GB_OFS - 2], si
     sub bp, 2
     mov byte ptr [gb + GB_IME], 0
     mov si, 0x40
@@ -497,7 +498,7 @@ s_exit_irq:
     jmp 2b
 3:
     not ah
-    and [0x9F0F], ah
+    and [GB_IO(0x0F)], ah
     mov [gb + GB_PC], si
     mov ax, di
     sub word ptr [gbf_cyc], 5
@@ -541,7 +542,7 @@ s_rd:
     jae 2f
     cmp si, 0xA000
     jae 7f
-    mov al, [si - 0x6000]       // the video memory
+    mov al, [si - GB_VOFS]      // the video memory
     ret
 7:
     // the cartridge's RAM: behind the RAM window when it is plain RAM
@@ -563,7 +564,7 @@ s_rd:
     jb 5f
     sub si, 0x2000              // (the work RAM's echo)
 5:
-    mov al, [si - 0x6000]
+    mov al, [si - GB_OFS]
     ret
 3:
     cmp si, 0xFF80
@@ -720,11 +721,11 @@ s_stat:
     jb 5f
     xor dh, dh
 5:
-    mov al, [0x9F41]
+    mov al, [GB_IO(0x41)]
     and al, 0x78
     or al, 0x80
     or al, dh
-    cmp dl, [0x9F45]
+    cmp dl, [GB_IO(0x45)]
     jne 6f
     or al, 4
 6:
@@ -855,11 +856,11 @@ s_wait_stat:
     mov dl, 0xFF
 1:
     mov dh, cs:[bx + stat_modes - drc_stubs]
-    mov al, [0x9F41]
+    mov al, [GB_IO(0x41)]
     and al, 0x78
     or al, 0x80
     or al, dh
-    cmp dl, [0x9F45]
+    cmp dl, [GB_IO(0x45)]
     jne 1f
     or al, 4
 1:
@@ -896,10 +897,10 @@ s_wait_stat:
     je .Lwst_slow
     mov dl, 0xFF
 1:
-    mov al, [0x9F41]
+    mov al, [GB_IO(0x41)]
     and al, 0x78
     or al, 0x81
-    cmp dl, [0x9F45]
+    cmp dl, [GB_IO(0x45)]
     jne 2f
     or al, 4
 2:
@@ -1017,11 +1018,11 @@ wst_skip:
     jz 8f
     mov dl, 0xFF
 8:
-    mov al, [0x9F41]
+    mov al, [GB_IO(0x41)]
     and al, 0x78
     or al, 0x80
     or al, dh
-    cmp dl, [0x9F45]
+    cmp dl, [GB_IO(0x45)]
     jne 9f
     or al, 4
 9:
@@ -1134,10 +1135,10 @@ s_wait_stat2:
     sub di, si
 14:
     mov al, [gbf_lc_line]
-    mov ah, [0x9F41]
+    mov ah, [GB_IO(0x41)]
     and ah, 0x78
     or ah, 0x80                 // (mode 0)
-    cmp al, [0x9F45]
+    cmp al, [GB_IO(0x45)]
     jne 15f
     or ah, 4
 15:
@@ -1220,11 +1221,11 @@ s_wait_stat2:
     mov bl, dl
     xor bh, bh
     mov dh, cs:[bx + stat_modes - drc_stubs]
-    mov al, [0x9F41]
+    mov al, [GB_IO(0x41)]
     and al, 0x78
     or al, 0x80
     or al, dh
-    cmp cl, [0x9F45]
+    cmp cl, [GB_IO(0x45)]
     jne 7f
     or al, 4
 7:
@@ -1321,7 +1322,7 @@ s_vreg:
     push di
     push bx
     mov bl, cs:[di - 2]
-    mov bh, 0x9F
+    mov bh, GB_IOPAGE
     cmp al, [bx]
     je 9f
     mov [bx], al
@@ -1552,7 +1553,7 @@ copy_do:
     cmp ax, 0xFFFF
     ja 8f
 1:
-    sub di, 0x6000
+    sub di, GB_OFS
     mov ax, si
     add ax, cx
     jc 8f
@@ -1569,7 +1570,7 @@ copy_do:
     cmp ax, 0xFFFF
     ja 8f
 2:
-    sub si, 0x6000
+    sub si, GB_OFS
     push ss
     pop es
     cld
@@ -1698,7 +1699,7 @@ s_copy4:    // LD A, (BC) / INC BC / LD (HL+), A / DEC D / JR NZ
     ja 9f
 1:
     mov di, bx
-    sub di, 0x6000
+    sub di, GB_OFS
     push ss
     pop es
 2:
@@ -1809,7 +1810,7 @@ s_p1:
     shr bl, 4
     and bx, 3
     mov bl, [drc_p1_tab + bx]
-    mov [0x9F00], bl
+    mov [GB_IO(0x00)], bl
     pop bx
     ret
 
@@ -1832,7 +1833,7 @@ s_wrv:
     mov [gbv_pw_last], si
     push ax
     mov al, [drc_tmp]
-    mov [si - 0x6000], al
+    mov [si - GB_OFS], al
     pop ax
     ret
 wrv_other:
@@ -1857,7 +1858,7 @@ s_wrt:
     mov [gbv_pw_last], si
     push ax
     mov al, [drc_tmp]
-    mov [si - 0x6000], al
+    mov [si - GB_OFS], al
     pop ax
 .Lwrt_ret_di:
     pop si
@@ -1902,7 +1903,7 @@ wrt_rest:
     // (9800h-9FFFh: the maps; DI preserved without touching gbf_cyc)
     push ax
     mov al, [drc_tmp]
-    mov [si - 0x6000], al
+    mov [si - GB_OFS], al
     mov ah, 0x08                // palette 4
     sub si, 0x9800
     shl si, 1
@@ -1925,7 +1926,7 @@ wrt_high:
 2:
     push ax
     mov al, [drc_tmp]
-    mov [si - 0x6000], al
+    mov [si - GB_OFS], al
     pop ax
     pop si
     add si, 2
@@ -1977,7 +1978,7 @@ wrt_high:
     jae wrt_vsame
     push ax
     mov al, [drc_tmp]
-    mov [si - 0x6000], al
+    mov [si - GB_OFS], al
     test al, 0x80
     jz wrt_snd_done
     mov al, 1
@@ -2008,7 +2009,7 @@ wrt_pat:
     cmp byte ptr [gbv_tq_on], 0
     jne wrt_tq
     mov [gbv_pw_last], si
-    mov [si - 0x6000], al
+    mov [si - GB_OFS], al
     mov ax, di
     jmp 9b
 wrt_tq:
@@ -2066,7 +2067,7 @@ wrt_tq_new:
 wrt_lyc:
     cmp byte ptr [gb + GB_LCD_ON], 0
     je 6f
-    test byte ptr [0x9F41], 0x38
+    test byte ptr [GB_IO(0x41)], 0x38
     jnz 6f
     cmp byte ptr [gbf_ser_on], 0
     jne 6f
@@ -2103,15 +2104,15 @@ wrt_lyc:
     mov bl, 0xFF
 3:
     mov al, [drc_tmp]
-    mov ah, [0x9F45]
-    mov [0x9F45], al
-    test byte ptr [0x9F41], 0x40
+    mov ah, [GB_IO(0x45)]
+    mov [GB_IO(0x45)], al
+    test byte ptr [GB_IO(0x41)], 0x40
     jz 4f
     cmp ah, bl
     je 4f
     cmp al, bl
     jne 4f
-    or byte ptr [0x9F0F], 2     // (the signal rose)
+    or byte ptr [GB_IO(0x0F)], 2     // (the signal rose)
 4:
     IA16_CALL gbf_sched_asm
     pop dx
@@ -2123,8 +2124,8 @@ wrt_lyc:
     cmp byte ptr [gb + GB_IME], 0
     je 9b
     mov di, ax
-    mov al, [0x9FFF]
-    and al, [0x9F0F]
+    mov al, [GB_IE]
+    and al, [GB_IO(0x0F)]
     test al, 0x1F
     mov ax, di
     jz 9b
@@ -2153,7 +2154,7 @@ wrt_vsame:
 1:
     push ax
     mov al, [drc_tmp]
-    cmp al, [si - 0x6000]
+    cmp al, [si - GB_OFS]
     pop ax
     je .Lwrt_ret_di
     mov [gbf_cyc], di
@@ -2419,7 +2420,7 @@ far_mem:
     mov al, es:[bx]             // (the cartridge's RAM)
     jmp far_got
 far_plain:
-    mov al, [bx - 0x6000]       // (the video memory, the work RAM)
+    mov al, [bx - GB_OFS]       // (the video memory, the work RAM)
 far_got:
     cmp byte ptr cs:[si], 1
     jne far_put
@@ -2432,7 +2433,7 @@ far_put:
     mov es:[di], al
     jmp far_back
 far_work:
-    mov [di - 0x6000], al
+    mov [di - GB_OFS], al
 far_back:
     // A, the bank's number kept, the bank: n (the machine's bank moves
     // only if n is not what it was last set to)
@@ -2484,7 +2485,7 @@ s_push:
     cmp bp, 0xE000
     ja 0f
 3:
-    mov [di - 0x6000], si
+    mov [di - GB_OFS], si
     mov bp, di
     ret
 2:
@@ -2526,7 +2527,7 @@ s_wr_noexit:
 1:
     push ax
     mov al, [drc_tmp]
-    mov [si - 0x6000], al
+    mov [si - GB_OFS], al
     pop ax
     ret
 
@@ -2539,7 +2540,7 @@ s_pop:
     cmp bp, 0xDFFE
     ja 0f
 3:
-    mov si, [bp - 0x6000]
+    mov si, [bp - GB_OFS]
     lea bp, [bp + 2]
     ret
 2:
@@ -2614,7 +2615,7 @@ s_pop_af:
     jb 2f
     cmp bp, 0xDFFE
     ja 2f
-    mov si, [bp - 0x6000]
+    mov si, [bp - GB_OFS]
     lea bp, [bp + 2]
     jmp 3f
 2:

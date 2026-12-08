@@ -7,6 +7,7 @@
 
 #include <wonderful.h>
 #include <ws.h>
+#include "gb_map.h"
 
     .arch   i186
     .code16
@@ -132,7 +133,7 @@ gbv_sprites_asm:
 1:
     mov bh, [gbv_oam_hi]        // (FFh: 9D00h, the OAM as it was before a copy made in the middle of the frame)
     mov bl, [SPR_ORDER + si]
-    mov ax, [0x9E00 + bx]       // AL = Y, AH = X
+    mov ax, [GB_OAM + bx]       // AL = Y, AH = X
     mov dl, bl
     test al, al
     jz 5f
@@ -194,13 +195,13 @@ gbv_sprites_asm:
 6:
     mov bx, [SPR_KEYS + si]
     mov bh, [gbv_oam_hi]
-    mov ax, [0x9E02 + bx]       // AL = tile, AH = flags
+    mov ax, [GB_OAM + 0x02 + bx]       // AL = tile, AH = flags
     push si
     mov si, ax
     shr si, 12                  // the flags' high half
     mov ah, cs:[spr_attr + si]
     pop si
-    mov cx, [0x9E00 + bx]       // CL = Y, CH = X
+    mov cx, [GB_OAM + bx]       // CL = Y, CH = X
     mov bl, cl
     xor bh, bh
     sub cl, 16
@@ -492,7 +493,7 @@ gbv_tq_new:
     add ax, bx
     shl ax, 1
     xchg ax, bx                 // (AL: tiles so far)
-    lea cx, [si - 0x6000]       // the tile
+    lea cx, [si - GB_VOFS]      // the tile
     mov ss:[bx + TQ_ADR], cx
     inc al
     mov ss:[gbv_tq_n], al
@@ -580,11 +581,11 @@ gbf_sched_asm:
 1:
     // the commonest case by itself: the LCD on, LYC's interrupt the only
     // one of STAT's asked for, the timer off
-    mov al, [0x9F41]
+    mov al, [GB_IO(0x41)]
     and al, 0x78
     cmp al, 0x40
     jne sched_any
-    test byte ptr [0x9F07], 4
+    test byte ptr [GB_IO(0x07)], 4
     jnz sched_any
     cmp byte ptr [gb + 12], 0
     je sched_any
@@ -601,7 +602,7 @@ gbf_sched_asm:
     jb 1f
     mov bx, si
 1:
-    mov al, [0x9F45]
+    mov al, [GB_IO(0x45)]
     cmp al, 154
     jae 2f
     mov cx, 153 * LINE_MC + 3
@@ -643,7 +644,7 @@ sched_any:
     jne 1f
     mov di, VBL_MC
 1:
-    mov al, [0x9F41]                 // STAT
+    mov al, [GB_IO(0x41)]                 // STAT
     test al, 0x78
     jnz 1f
     jmp sched_timer
@@ -709,12 +710,12 @@ sched_any:
     // from now: TIMA is as it was then. 8000h cycles or more away, or
     // behind: taken for due (the routine never does the event).
     mov word ptr [gbf_m0_lim], 143 * LINE_MC + 63
-    test byte ptr [0x9F07], 4
+    test byte ptr [GB_IO(0x07)], 4
     jz 3f
     push ax
     push cx
     push dx
-    mov cl, [0x9F07]
+    mov cl, [GB_IO(0x07)]
     and cl, 3
     shl cl, 1
     jnz 1f
@@ -723,7 +724,7 @@ sched_any:
     mov ax, [gbf_tim_last]
     shr ax, cl
     mov dx, 0x100
-    sub dl, [0x9F05]
+    sub dl, [GB_IO(0x05)]
     sbb dh, 0
     add ax, dx                          // TIMA's steps at the overflow
     shl ax, cl
@@ -780,7 +781,7 @@ sched_m1:
 1:
     test al, 0x40
     jz 2f
-    mov al, [0x9F45]                 // LYC
+    mov al, [GB_IO(0x45)]                 // LYC
     cmp al, 154
     jae 2f
     mov dx, 153 * LINE_MC + 3
@@ -811,7 +812,7 @@ sched_timer:
     jmp 9f
 1:
     sub di, si                          // the cycles left
-    mov al, [0x9F07]                 // TAC
+    mov al, [GB_IO(0x07)]                 // TAC
     test al, 4
     jz 2f
     mov cl, al
@@ -828,7 +829,7 @@ sched_timer:
     and dx, ax
     inc ax
     sub ax, dx                          // to the first edge
-    mov dl, [0x9F05]                 // TIMA
+    mov dl, [GB_IO(0x05)]                 // TIMA
     not dl
     xor dh, dh
     shl dx, cl                          // the edges after it, to the overflow
@@ -863,7 +864,7 @@ sched_timer:
 // timer_sync (DX: the frame's cycle now; left as DIV / 4 now)
 .macro EV_TIMER
     add dx, [gbf_div_off]            // DIV / 4 now
-    mov al, [0x9F07]                 // TAC
+    mov al, [GB_IO(0x07)]                 // TAC
     test al, 4
     jz .Levt4\@
     mov cl, al
@@ -882,18 +883,18 @@ sched_timer:
     and ax, bx                          // the timer's steps since
     jz .Levt4\@
     xor bh, bh
-    mov bl, [0x9F05]                 // TIMA
+    mov bl, [GB_IO(0x05)]                 // TIMA
     add ax, bx
 .Levt2\@:
     cmp ax, 0xFF
     jbe .Levt3\@
     sub ax, 0x100
-    mov bl, [0x9F06]                 // TMA
+    mov bl, [GB_IO(0x06)]                 // TMA
     add ax, bx
-    or byte ptr [0x9F0F], 4
+    or byte ptr [GB_IO(0x0F)], 4
     jmp .Levt2\@
 .Levt3\@:
-    mov [0x9F05], al
+    mov [GB_IO(0x05)], al
 .Levt4\@:
     mov [gbf_tim_last], dx
 .endm
@@ -908,7 +909,7 @@ gbf_event_asm:
     jae 9f
     cmp byte ptr [gb + 12], 0        // gb.lcd_on
     je 1f
-    test byte ptr [0x9F41], 0x38
+    test byte ptr [GB_IO(0x41)], 0x38
     jnz ev_m0
     cmp byte ptr [gbf_vbl_done], 0
     jne 1f
@@ -922,13 +923,13 @@ gbf_event_asm:
     mov bx, [gbf_ev_pos]
     cmp byte ptr [gb + 12], 0
     je 5f
-    test byte ptr [0x9F41], 0x40
+    test byte ptr [GB_IO(0x41)], 0x40
     jz 5f
     test bx, bx
     jz 5f
     cmp bx, FRAME_MC
     jae 5f
-    mov al, [0x9F45]
+    mov al, [GB_IO(0x45)]
     cmp al, 154
     jae 5f
 7:
@@ -943,7 +944,7 @@ gbf_event_asm:
     cmp bx, cx
     jne 5f
 8:
-    or byte ptr [0x9F0F], 2
+    or byte ptr [GB_IO(0x0F)], 2
 5:
     mov [gbf_stat_done], bx
     jmp gbf_sched_asm
@@ -956,7 +957,7 @@ ev_m0:
     // (not line 144's: mode 0 has the signal up the cycle before), and
     // not at all with mode 1's asked for: the signal stays up from line
     // 143's end. (AL is 0 here.)
-    mov ch, [0x9F41]
+    mov ch, [GB_IO(0x41)]
     test ch, 0x20
     jnz 9b
     test ch, 0x08
@@ -983,7 +984,7 @@ ev_m0:
     jne 5b
     test ch, 0x40
     jz 8b
-    cmp al, [0x9F45]
+    cmp al, [GB_IO(0x45)]
     jne 8b
     jmp 5b
 6:
@@ -991,7 +992,7 @@ ev_m0:
     jz 5b
     test ch, 0x10
     jnz 5b
-    mov al, [0x9F45]
+    mov al, [GB_IO(0x45)]
     cmp al, 154
     jae 5b
     cmp al, 144

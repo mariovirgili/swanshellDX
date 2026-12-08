@@ -142,12 +142,13 @@ extern gb_t gb;
 // 6000h lower in the internal RAM: the OAM, the I/O registers, the high
 // RAM and IE too, where the recompiled code reaches them)
 #ifdef GB_WS
-#define gb_vram ((uint8_t*) 0x2000)
-#define gb_wram ((uint8_t*) 0x6000)
-#define gb_oam ((uint8_t*) 0x9E00)
-#define gb_io ((uint8_t*) 0x9F00)
-#define gb_hram ((uint8_t*) 0x9F80)
-#define gb_ie (*(uint8_t*) 0x9FFF)
+#include "gb_map.h"
+#define gb_vram ((uint8_t*) GB_VRAM)
+#define gb_wram ((uint8_t*) GB_WRAM)
+#define gb_oam ((uint8_t*) GB_OAM)
+#define gb_io ((uint8_t*) GB_IO(0))
+#define gb_hram ((uint8_t*) GB_HRAM)
+#define gb_ie (*(uint8_t*) GB_IE)
 #else
 #define gb_oam gb.oam_
 #define gb_io gb.io_

@@ -197,7 +197,7 @@ void gbv_tq_put(uint16_t a, uint8_t v) {
     if (!k) {
         gbv_tq_new(a);
         k = TQ_IDX[(a - 0x8000) >> 4];
-        if (!k) { *(uint8_t*) (a - 0x6000) = v; return; }
+        if (!k) { *(uint8_t*) (a - GB_VOFS) = v; return; }
     }
     *(uint8_t*) (gbv_tq_base + k * 16 + (a & 15)) = v;
 }

@@ -545,7 +545,7 @@ static void load_rom(void) {
     // FatFs must run with the RAM window on SRAM (it uses the IPC bank):
     // 8 KiB at a time into the internal RAM (6000h, the Game Boy's work
     // RAM later), then into the PSRAM through the RAM window
-    uint8_t *buf = (uint8_t*) 0x6000;
+    uint8_t *buf = gb_wram;
     uint32_t done = 0, total = 0x8000;
     while (done < total) {
         unsigned int br = 0;
@@ -657,7 +657,7 @@ static uint8_t state_file_write(void) {
 // (before the game: the internal RAM at 6000h is free, as for the ROM)
 static void state_file_read(void) {
     unsigned int br;
-    uint8_t *buf = (uint8_t*) 0x6000;
+    uint8_t *buf = gb_wram;
     uint8_t h[16];
     st_mark(0);                         // (the PSRAM may still hold another game's)
     if (f_open(&fp, rom_path, FA_READ | FA_OPEN_EXISTING) != FR_OK) return;

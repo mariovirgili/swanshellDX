@@ -240,7 +240,7 @@ static void tfill(uint16_t pc) {
     tlen = n;
     if (!n) return;
     if (pc < 0x8000) _fmemcpy(tbuf, MK_FP(drc_segtab[pc >= 0x4000], pc), n);
-    else memcpy(tbuf, (const uint8_t*) (pc - 0x6000), n);
+    else memcpy(tbuf, (const uint8_t*) (pc - GB_OFS), n);
 }
 
 // the instructions left to the interpreter: 08h, 10h, 39h, 76h, E8h, F8h
@@ -858,7 +858,7 @@ uint8_t drc_cartp, drc_cart_req;
 uint16_t drc_cart_n = 3000;
 static uint16_t cartp_j[2];
 static uint16_t cartp_open(uint8_t hl) {
-    if (hl) { E(0x80); E(0xFF); E(0xA0); } else { E(0x81); E(0xFE); EW(0xA000); }   // cmp bh, A0h / cmp si, A000h
+    if (hl) { E(0x80); E(0xFF); E(0xA0); } else { E(0x81); E(0xFE); EW(GB_DW); }   // cmp bh, A0h / cmp si, A000h
     E(0x72); E(0);                                  // jb: not it
     uint16_t j1 = code_top;
     if (hl) { E(0x80); E(0xFF); E(0xC0); } else { E(0x81); E(0xFE); EW(0xC000); }
@@ -952,7 +952,7 @@ static void read_to(uint8_t r, uint8_t hl) {
             es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (cur_cls == 4 ? 2 : 0));    // mov es, [..]
             E(0x26); E(0x8A); E(r << 3 | (hl ? 7 : 4));                         // mov r, es:[bx or si]
         } else {
-            E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(0xA000);               // mov r, [bx or si - 6000h]
+            E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW);               // mov r, [bx or si - 6000h]
         }
         return;
     }
@@ -970,14 +970,14 @@ static void read_to(uint8_t r, uint8_t hl) {
     }
     if ((COLD_MASK & 1) && !cold_off && !cur_cart) {
         uint16_t j = range_check(hl), j2 = j + (hl ? 5 : 6);
-        E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(0xA000);   // mov r, [bx or si - 6000h]
+        E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW);   // mov r, [bx or si - 6000h]
         uint16_t done = code_top;
         cold_begin();
         cold_label(j2);                                 // from E000h up: the high RAM?
         E(0x81); E(hl ? 0xFB : 0xFE); EW(0xFF80);       // cmp bx/si, FF80h
         E(0x72); E(0);
         uint16_t p = code_top;
-        E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(0xA000);
+        E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW);
         cold_back(done);
         code[p - 1] = code_top - p;
         cold_label(j);                                  // below C000h
@@ -998,7 +998,7 @@ static void read_to(uint8_t r, uint8_t hl) {
     }
     uint16_t pdone = hl && !cdone ? predicted(r, 0, 0) : 0;
     uint16_t j = range_check(hl);
-    E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(0xA000);   // mov r, [bx or si - 6000h]
+    E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW);   // mov r, [bx or si - 6000h]
     uint16_t done = slow_starts(j, hl, 0);
     uint16_t rj = rom_open(hl);
     E(0x26); E(0x8A); E(r << 3 | (hl ? 7 : 4));     // mov r, es:[bx or si]
@@ -1032,8 +1032,8 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
         return;
     }
     if (cur_cls == 1 && !cur_cart) {
-        if (r != 0xFF) { E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(0xA000); }
-        else { E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(0xA000); E(imm); }
+        if (r != 0xFF) { E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW); }
+        else { E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(GB_DW); E(imm); }
         return;
     }
     if (cur_cls == 2 && !cur_cart) {
@@ -1066,8 +1066,8 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
     }
     if ((COLD_MASK & 2) && !cold_off && !cur_cart) {
         uint16_t j = range_check(hl), j2 = j + (hl ? 5 : 6);
-        if (r != 0xFF) { E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(0xA000); }
-        else { E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(0xA000); E(imm); }
+        if (r != 0xFF) { E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW); }
+        else { E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(GB_DW); E(imm); }
         uint16_t done = code_top;
         cold_begin();
         cold_label(j2);                                 // from E000h up: the high RAM but IE?
@@ -1077,8 +1077,8 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
         E(0x81); E(hl ? 0xFB : 0xFE); EW(0xFFFF);
         E(0x74); E(0);
         uint16_t p2 = code_top;
-        if (r != 0xFF) { E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(0xA000); }
-        else { E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(0xA000); E(imm); }
+        if (r != 0xFF) { E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW); }
+        else { E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(GB_DW); E(imm); }
         cold_back(done);
         code[p1 - 1] = code_top - p1;
         code[p2 - 1] = code_top - p2;
@@ -1095,9 +1095,9 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
     uint16_t pdone = hl && !cdone ? predicted(r, imm, 1) : 0;
     uint16_t j = range_check(hl);
     if (r != 0xFF) {
-        E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(0xA000);
+        E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW);
     } else {
-        E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(0xA000); E(imm);
+        E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(GB_DW); E(imm);
     }
     uint16_t done = slow_starts(j, hl, 1);
     uint16_t kdone = 0;
@@ -1136,7 +1136,7 @@ static void alu_done(uint8_t op) {
 static void io_read(uint8_t n) {
     if (n >= 0x80 || n == GB_P1 || n == GB_SB || n == GB_TMA || n == GB_LCDC || n == GB_SCY || n == GB_SCX
         || (n >= GB_LYC && n <= GB_WX) || (n >= 0x30 && n < 0x40)) {
-        E(0xA0); EW(0x9F00 + n);                // mov al, [..]
+        E(0xA0); EW(GB_IO(n));                // mov al, [..]
         return;
     }
     clob();
@@ -1200,7 +1200,7 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
         return 0;
     }
     if ((n >= 0x80 && n != 0xFF) || (n >= 0x10 && n < 0x40)) {
-        E(0xA2); EW(0x9F00 + n);                // mov [..], al
+        E(0xA2); EW(GB_IO(n));                // mov [..], al
         if (n == 0x14 || n == 0x19 || n == 0x1E || n == 0x23) {
             // (a channel's start is remembered: gbf_hw.c, gbf_trig)
             clob();
@@ -1228,7 +1228,7 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
         if (k >= 0) {
             E(0x89); E(0xC6);                                       // mov si, ax
             E(0xA0); EW(ADDR(drc_p1_tab) + ((k >> 4) & 3));         // mov al, [..]
-            E(0xA2); EW(0x9F00);                                    // mov [9F00h], al
+            E(0xA2); EW(GB_IO(0));                                    // mov [9F00h], al
             E(0x89); E(0xF0);                                       // mov ax, si
             return 0;
         }
@@ -1293,8 +1293,8 @@ static void push16(uint8_t r, uint16_t v) {
     E(0x81); E(0xFD); EW(0xC002);               // cmp bp, C002h
     E(0x72); E(0);
     uint16_t j = code_top;
-    if (r != 0xFF) { E(0x89); E(0x86 | r << 3); EW(0x9FFE); }      // mov [bp - 6002h], r
-    else { E(0xC7); E(0x86); EW(0x9FFE); EW(v); }
+    if (r != 0xFF) { E(0x89); E(0x86 | r << 3); EW((GB_DW - 2) & 0xFFFF); }      // mov [bp - 6002h], r
+    else { E(0xC7); E(0x86); EW((GB_DW - 2) & 0xFFFF); EW(v); }
     E(0x8D); E(0x6E); E(0xFE);                  // lea bp, [bp - 2]
     if ((COLD_MASK & 4) && !cold_off) {
         uint16_t done = code_top;
@@ -1331,7 +1331,7 @@ static void pop16(uint8_t r) {
     E(0x81); E(0xFD); EW(0xC000);               // cmp bp, C000h
     E(0x72); E(0);
     uint16_t j = code_top;
-    E(0x8B); E(0x86 | r << 3); EW(0xA000);      // mov r, [bp - 6000h]
+    E(0x8B); E(0x86 | r << 3); EW(GB_DW);      // mov r, [bp - 6000h]
     E(0x8D); E(0x6E); E(0x02);                  // lea bp, [bp + 2]
     if ((COLD_MASK & 4) && !cold_off) {
         uint16_t done = code_top;
@@ -1524,8 +1524,8 @@ __attribute__((noinline)) static void translate_block(void) {
             nflush();
             sub_cyc();
             E(0x50);                                            // push ax
-            E(0xA0); EW(0x9FFF);                                // mov al, [IE]
-            E(0x22); E(0x06); EW(0x9F0F);                       // and al, [IF]
+            E(0xA0); EW(GB_IE);                                // mov al, [IE]
+            E(0x22); E(0x06); EW(GB_IO(0x0F));                       // and al, [IF]
             E(0xA8); E(0x1F);                                   // test al, 1Fh
             E(0x58);                                            // pop ax
             E(0x74); E(18);                                     // jz halt
@@ -1572,7 +1572,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 if (cur_cls >= 3) { es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (cur_cls == 4 ? 2 : 0)); }
                 if (y == 1 || y == 3) carry_in();
                 if (cur_cls >= 3) { E(0x26); E(alu_x86[y] | 2); E(0x07); }      // op al, es:[bx]
-                else { E(alu_x86[y] | 2); E(0x87); EW(0xA000); }                // op al, [bx - 6000h]
+                else { E(alu_x86[y] | 2); E(0x87); EW(GB_DW); }                // op al, [bx - 6000h]
             } else if (z == 6) {
                 clob();
                 uint16_t cdone = 0;
@@ -1597,7 +1597,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 if ((COLD_MASK & 1) && !cold_off && !cur_cart) {
                     uint16_t j = range_check(1), j2 = j + 5;
                     if (y == 1 || y == 3) carry_in();
-                    E(alu_x86[y] | 2); E(0x87); EW(0xA000);     // op al, [bx - 6000h]
+                    E(alu_x86[y] | 2); E(0x87); EW(GB_DW);     // op al, [bx - 6000h]
                     uint16_t done = code_top;
                     cold_begin();
                     cold_label(j2);
@@ -1605,7 +1605,7 @@ __attribute__((noinline)) static void translate_block(void) {
                     E(0x72); E(0);
                     uint16_t p = code_top;
                     if (y == 1 || y == 3) carry_in();
-                    E(alu_x86[y] | 2); E(0x87); EW(0xA000);
+                    E(alu_x86[y] | 2); E(0x87); EW(GB_DW);
                     cold_back(done);
                     code[p - 1] = code_top - p;
                     cold_label(j);
@@ -1628,7 +1628,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 uint16_t pdone = !cdone && (!cur_cart || (y != 1 && y != 3)) ? predicted(y, 0, 2) : 0;
                 uint16_t j = range_check(1);
                 if (y == 1 || y == 3) carry_in();
-                E(alu_x86[y] | 2); E(0x87); EW(0xA000);         // op al, [bx - 6000h]
+                E(alu_x86[y] | 2); E(0x87); EW(GB_DW);         // op al, [bx - 6000h]
                 uint16_t done = slow_starts(j, 1, 0);
                 uint16_t rj = rom_open(1);
                 if (y == 1 || y == 3) carry_in();
@@ -1666,7 +1666,7 @@ __attribute__((noinline)) static void translate_block(void) {
                         mat();
                         nflush();
                         E(0x50);                                // push ax
-                        E(0xA0); EW(pc + 1 - 0x6000);           // mov al, [e]
+                        E(0xA0); EW(pc + 1 - GB_OFS);           // mov al, [e]
                         E(0x98);                                // cbw
                         E(0x05); EW(next);                      // add ax, next
                         E(0x89); E(0xC6);                       // mov si, ax
@@ -1691,7 +1691,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 break;
             case 1:
                 if (!(op & 8)) {                                // LD rr, nn
-                    if (operand(pc + 1, 2)) { E(0x8B); E(0x06 | R16[p] << 3); EW(pc + 1 - 0x6000); }     // mov rr, [nn]
+                    if (operand(pc + 1, 2)) { E(0x8B); E(0x06 | R16[p] << 3); EW(pc + 1 - GB_OFS); }     // mov rr, [nn]
                     else { E(0xB8 | R16[p]); EW(nn); }
                 } else {                                        // ADD HL, rr: Z kept, H and C the high byte's
                     uint8_t r = R16[p];     // CX, DX or BX: the low byte is register r, the high r + 4
@@ -1771,7 +1771,7 @@ __attribute__((noinline)) static void translate_block(void) {
                     hfix = 0;
                 } else if (y == 6 && cur_cls == 1 && !cur_cart) {
                     if (nl & FC) carry_in();
-                    E(0xFE); E(z == 4 ? 0x87 : 0x8F); EW(0xA000);       // inc / dec byte [bx - 6000h]
+                    E(0xFE); E(z == 4 ? 0x87 : 0x8F); EW(GB_DW);       // inc / dec byte [bx - 6000h]
                     fl = 1;
                     hfix = 0;
                 } else if (y == 6) {
@@ -1795,7 +1795,7 @@ __attribute__((noinline)) static void translate_block(void) {
             }
             case 6:
                 if (y == 6) write_from(0xFF, b1, 1, next);
-                else if (operand(pc + 1, 1)) { E(0x8A); E(0x06 | R8[y] << 3); EW(pc + 1 - 0x6000); }       // mov r, [n]
+                else if (operand(pc + 1, 1)) { E(0x8A); E(0x06 | R8[y] << 3); EW(pc + 1 - GB_OFS); }       // mov r, [n]
                 else { E(0xB0 | R8[y]); E(b1); }
                 break;
             default:
@@ -1914,7 +1914,7 @@ __attribute__((noinline)) static void translate_block(void) {
                     sub_cyc();
                     E(0x50);                                    // push ax
                     E(0xA0); EW(ADDR(gb_ie));                   // mov al, [gb_ie]
-                    E(0x22); E(0x06); EW(0x9F0F);               // and al, [IF]
+                    E(0x22); E(0x06); EW(GB_IO(0x0F));               // and al, [IF]
                     E(0xA8); E(0x1F);                           // test al, 1Fh
                     E(0x58);                                    // pop ax
                     E(0x74); E(0x0B);                           // jz +11
@@ -1958,7 +1958,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 if (y == 5) ended = io_write(nn & 0xFF, next);
                 else io_read(nn & 0xFF);
             } else if (nn >= 0xC000 && nn < 0xFE00) {
-                E(y == 5 ? 0xA2 : 0xA0); EW((nn >= 0xE000 ? nn - 0x2000 : nn) - 0x6000);
+                E(y == 5 ? 0xA2 : 0xA0); EW((nn >= 0xE000 ? nn - 0x2000 : nn) - GB_OFS);
             } else if (nn >= 0xA000 && nn < 0xC000) {
                 // the cartridge's RAM (some programs keep their variables
                 // there): when it is plain RAM and enabled, through its
@@ -2012,7 +2012,7 @@ __attribute__((noinline)) static void translate_block(void) {
             if (y == 0 && operand(pc + 1, 2)) {                 // JP nn, nn read as the code runs
                 mat();
                 nflush();
-                E(0x8B); E(0x36); EW(pc + 1 - 0x6000);          // mov si, [nn]
+                E(0x8B); E(0x36); EW(pc + 1 - GB_OFS);          // mov si, [nn]
                 exit_dyn(0);
                 ended = 1;
             } else if (y == 0) {                                // JP nn
@@ -2037,7 +2037,7 @@ __attribute__((noinline)) static void translate_block(void) {
                         E(0xF6); E(0x06); EW(cur_dir); E(1 << cy);
                     } else {
                         uint16_t j = range_check(1);
-                        E(0xF6); E(0x87); EW(0xA000); E(1 << cy);   // test byte [bx - 6000h], m
+                        E(0xF6); E(0x87); EW(GB_DW); E(1 << cy);   // test byte [bx - 6000h], m
                         uint16_t done = slow_starts(j, 1, 0);
                         E(0x89); E(0xDE);
                         call_stub(ST_RDT);
@@ -2201,7 +2201,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 if (operand(pc + 1, 2)) {
                     mat();
                     nflush();
-                    E(0x8B); E(0x36); EW(pc + 1 - 0x6000);      // mov si, [nn]
+                    E(0x8B); E(0x36); EW(pc + 1 - GB_OFS);      // mov si, [nn]
                     exit_dyn(0);
                 } else {
                     exit_to(nn, 0);
@@ -2308,7 +2308,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                 // lines below would make them
                 for (uint8_t k = 0; k < 3; k++) {
                     scan_cdir[k] = !(any && kn[k]) ? 0
-                        : (kv[k] >= 0xC000 && kv[k] < 0xE000) || (kv[k] >= 0xFF80 && kv[k] < 0xFFFF) ? kv[k] - 0x6000
+                        : (kv[k] >= 0xC000 && kv[k] < 0xE000) || (kv[k] >= 0xFF80 && kv[k] < 0xFFFF) ? kv[k] - GB_OFS
                         : kv[k] >= 0xA000 && kv[k] < 0xC000 ? kv[k] : 0;
                     uint8_t lo = clo[k], hi = chi[k];
                     scan_ccls[k] = !(anyc && ckn[k]) ? 0 : lo >= 0xC0 && hi <= 0xDF ? 1
@@ -2373,7 +2373,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
             // (only once one of them is known: most blocks never come here)
             for (uint8_t k = 0; k < 3; k++)
                 if (kn[k])
-                    i_dir[k][n_ins] = (kv[k] >= 0xC000 && kv[k] < 0xE000) || (kv[k] >= 0xFF80 && kv[k] < 0xFFFF) ? kv[k] - 0x6000
+                    i_dir[k][n_ins] = (kv[k] >= 0xC000 && kv[k] < 0xE000) || (kv[k] >= 0xFF80 && kv[k] < 0xFFFF) ? kv[k] - GB_OFS
                         : kv[k] >= 0xA000 && kv[k] < 0xC000 ? kv[k] : 0;    // (A000h up: the cartridge's RAM, the address itself)
             // the flags again, for an access that cannot leave the block
             uint8_t ox = op >> 6, oy = (op >> 3) & 7, oz = op & 7;
@@ -2533,7 +2533,7 @@ static uint8_t ram_same(blk_t __far *b, uint16_t pc) {
         // (the work RAM, the high RAM: where they are)
         // (gb_asm.s: a block with nothing read as it runs has no bit set)
         drc_cmp_p = c;
-        drc_cmp_ram = pc - 0x6000;
+        drc_cmp_ram = pc - GB_OFS;
         drc_cmp_len = len;
         return gbd_ram_cmp();
     }
@@ -2770,7 +2770,7 @@ void gbd_run_frame(void) {
                 // interpreter's two writes by gbf_write; five cycles)
                 uint16_t sp = gb.sp;
                 if ((sp >= 0xC002 && sp <= 0xE000) || sp >= 0xFF82) {
-                    *(uint16_t*) (sp - 0x6002) = gb.pc;
+                    *(uint16_t*) (sp - GB_OFS - 2) = gb.pc;
                     gb.sp = sp - 2;
                     gb.ime = 0;
                     uint8_t n = 0;
@@ -2823,7 +2823,7 @@ void gbd_run_frame(void) {
                 // HL, nn / CALL.
                 if ((pc >= 0xC000 && pc <= 0xE000 - *c) || (pc >= 0xFF80 && pc <= 0xFFFF - *c)) {
                     const uint8_t __far *was = cnt + 1;
-                    const uint8_t *now = (const uint8_t*) (pc - 0x6000);
+                    const uint8_t *now = (const uint8_t*) (pc - GB_OFS);
                     uint8_t n = *c > 128 ? 128 : *c, ok = *c <= 128;
                     memset(tmpl_req, 0, 16);
                     for (uint8_t i = 0; i < n; i++)
@@ -2860,7 +2860,7 @@ void gbd_run_frame(void) {
                 if (len > 12) len = 12;
                 uint16_t h = 0;
                 if ((pc >= 0xC000 && pc <= 0xE000 - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len)) {
-                    const uint8_t *m = (const uint8_t*) (pc - 0x6000);
+                    const uint8_t *m = (const uint8_t*) (pc - GB_OFS);
                     for (uint8_t i = 0; i < len; i++) h = (h << 3 | h >> 13) ^ m[i];
                 } else {
                     for (uint8_t i = 0; i < len; i++) h = (h << 3 | h >> 13) ^ gbf_read(pc + i);
