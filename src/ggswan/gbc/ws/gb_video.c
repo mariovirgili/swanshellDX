@@ -307,27 +307,40 @@ void gb_vblank_irq(void) {
 // The video memory (gb_map.h; gb_drc_asm.s vram_rd, vram_pat_wr,
 // vram_map_wr do the same): off = the Game Boy's address - 8000h
 uint8_t gbv_map88[2];           // by map: 1 numbered for the patterns from 8800h
+static uint16_t cgb_p4[4];      // (the Color: the backdrop, the background's palette 4's colors 1-3, for the lists)
 uint16_t gbv_renumbers;
 static uint16_t *map2(uint8_t m) { return (uint16_t*) (m ? GB_MAP2B : GB_MAP2); }
+// (the Color's bank 1, VBK: gb_map.h)
 uint8_t gbv_vram_get(uint16_t off) {
-    if (off < 0x1800) return *(const uint8_t*) (GB_TILES + off * 2 - (off & 1));
+    if (off < 0x1800) return *(const uint8_t*) (GB_TILES + (gbc_vbk ? 0x4000 : 0) + off * 2 - (off & 1));
     off -= 0x1800;
-    return (uint8_t) map2(off >= 0x400)[off & 0x3FF];
+    uint16_t e = map2(off >= 0x400)[off & 0x3FF];
+    if (!gbc_vbk) return (uint8_t) e;
+    uint8_t h = e >> 8;
+    return ((h >> 1) & 0x67) | ((h >> 2) & 0x08);
 }
 void gbv_vram_put(uint16_t off, uint8_t v) {
     if (off < 0x1800) {
-        *(uint8_t*) (GB_TILES + off * 2 - (off & 1)) = v;
+        *(uint8_t*) (GB_TILES + (gbc_vbk ? 0x4000 : 0) + off * 2 - (off & 1)) = v;
         return;
     }
     off -= 0x1800;
     uint8_t m = off >= 0x400;
-    map2(m)[off & 0x3FF] = v | (4 << 9) | (v < 128 && gbv_map88[m] ? 0x100 : 0);
+    uint16_t *e = &map2(m)[off & 0x3FF];
+    if (gbc_vbk) {
+        *e = (*e & 0x01FF) | (uint16_t) ((v & 0x67) << 1 | (v & 0x08) << 2) << 8;
+        return;
+    }
+    *e = (*e & 0xFE00) | v | (v < 128 && gbv_map88[m] ? 0x100 : 0);
 }
 void gbv_vram_clear(void) {
     memset((uint8_t*) GB_TILES, 0, 384 * 32);
+    memset((uint8_t*) GB_TILE(512), 0, 384 * 32);
+    // (the background's palette: the DMG's 4, the Color's from the attributes)
+    uint16_t pal = gb_cgb ? 0 : 4 << 9;
     for (uint16_t i = 0; i < 0x400; i++) {
-        map2(0)[i] = (4 << 9) | (gbv_map88[0] ? 0x100 : 0);
-        map2(1)[i] = (4 << 9) | (gbv_map88[1] ? 0x100 : 0);
+        map2(0)[i] = pal | (gbv_map88[0] ? 0x100 : 0);
+        map2(1)[i] = pal | (gbv_map88[1] ? 0x100 : 0);
     }
 }
 // map m in the numbering n88 (1: the patterns from 8800h). Once a frame
@@ -430,7 +443,9 @@ static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
     if (out != list_made && o[-16] == (uint8_t) (line - 1)) o -= 16;
     uint8_t ctrl = CTRL_BASE;
     if (s->lcdc & 0x80) {
-        if (s->lcdc & 1) ctrl |= WS_DISPLAY_CTRL_SCR2_ENABLE;
+        // (the Color: LCDC bit 0 is the background's priority over the
+        // sprites, not whether it is shown)
+        if ((s->lcdc & 1) || gb_cgb) ctrl |= WS_DISPLAY_CTRL_SCR2_ENABLE;
         if (s->lcdc & 2) ctrl |= WS_DISPLAY_CTRL_SPR_ENABLE | WS_DISPLAY_CTRL_SPR_WIN_ENABLE;
     }
     // (port 07h's high half: the map of 9800h or 9C00h, numbered for
@@ -465,7 +480,7 @@ static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
     // backdrop's), then colors 1-3
     uint16_t __far *c = (uint16_t __far*) (o + 8);
     for (uint8_t i = 0; i < 4; i++)
-        c[i] = shades[(s->bgp >> (i * 2)) & 3];
+        c[i] = gb_cgb ? cgb_p4[i] : shades[(s->bgp >> (i * 2)) & 3];
     out = FP_OFF(o) + 16;
 }
 
@@ -579,7 +594,36 @@ again:
 // the sprites' palettes (the background's is in the lists: it may change
 // at a line)
 static uint8_t last_obp0, last_obp1;
+// The Color's palettes (gbf_hw.c: gbc_bcp, gbc_ocp, as written), its
+// 15 bits of color as the WS's 12: the background's 8 as WS palettes 0-7,
+// the sprites' as 8-15, colors 1-3 (0 is clear on the WS: the background's
+// color 0 is palette 0's, the backdrop, for every palette - NOT FAITHFUL
+// until the solid layer). Once a frame, at its end; a palette changed in
+// the middle of the picture shows as it was last.
+static uint16_t cgb_col(const uint8_t *p) {
+    uint16_t c = p[0] | (uint16_t) p[1] << 8;
+    return ((c >> 1) & 0xF) << 8 | ((c >> 6) & 0xF) << 4 | ((c >> 11) & 0xF);
+}
+static void cgb_palettes(void) {
+    if (gbc_pal_dirty & 1) {
+        for (uint8_t p = 0; p < 8; p++)
+            for (uint8_t i = 1; i < 4; i++)
+                WS_DISPLAY_COLOR_MEM(p)[i] = cgb_col(gbc_bcp + p * 8 + i * 2);
+        for (uint8_t i = 0; i < 4; i++)
+            cgb_p4[i] = cgb_col(gbc_bcp + (i ? 4 * 8 + i * 2 : 0));
+    }
+    if (gbc_pal_dirty & 2)
+        for (uint8_t p = 0; p < 8; p++)
+            for (uint8_t i = 1; i < 4; i++)
+                WS_DISPLAY_COLOR_MEM(8 + p)[i] = cgb_col(gbc_ocp + p * 8 + i * 2);
+    gbc_pal_dirty = 0;
+}
+
 static void palettes(void) {
+    if (gb_cgb) {
+        cgb_palettes();
+        return;
+    }
     uint8_t p;
     p = gb_io[GB_OBP0];
     if (!obp_valid || p != last_obp0) {
@@ -623,7 +667,28 @@ static void sprites(void) {
     }
     gbv_oam_hi = oam_kept ? GB_OAM_KEPT_HI : 0;
     oam_kept = 0;
-    outportb(WS_SPR_COUNT_PORT, gbv_sprites_asm());
+    uint8_t n = gbv_sprites_asm();
+    if (gb_cgb) {
+        // the Color's sprites from video bank 1 (marked by tile bit 8,
+        // gb_asm.s): sprites reach WS tiles 0-511 only, bank 1's are
+        // 512 up. Each frame, each tile they use is copied to a place of
+        // its own among tiles GB_SPR_COPY up (as many as there are)
+        uint8_t used[GB_SPR_COPIES];
+        uint8_t k = 0;
+        uint16_t *s = (uint16_t*) SPR_TABLE;
+        for (uint8_t i = 0; i < n; i++, s += 2) {
+            if (!(*s & 0x100)) continue;
+            uint8_t t = (uint8_t) *s, j = 0;
+            while (j < k && used[j] != t) j++;
+            if (j == k) {
+                if (k == GB_SPR_COPIES) { *s &= ~0x1FF; continue; }    // (no room: tile 0, counted nowhere)
+                used[k++] = t;
+                memcpy((uint8_t*) GB_TILE(GB_SPR_COPY + j), (const uint8_t*) GB_TILE(512 + t), 32);
+            }
+            *s = (*s & ~0x1FF) | (GB_SPR_COPY + j);
+        }
+    }
+    outportb(WS_SPR_COUNT_PORT, n);
 }
 
 /* ---- the border: black, or a bezel from /NILESWAN/GBBEZEL.BIN (patch 391)

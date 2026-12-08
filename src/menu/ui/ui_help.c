@@ -137,7 +137,28 @@ static const char __far s_help_gb_2[] =
     "A game with a battery keeps its RAM in its .sav file, written when the menu starts again.\n"
     "A state is a .st0 file next to the ROM; it is read when the game starts, "
     "and only by the same version of the plugin.\n"
-    "Game Boy Color games are not run yet.";
+    "Game Boy Color games (.gbc) run in gbcswan, still being made.";
+
+static const char __far s_help_gbc_1[] =
+    "Game Boy Color (gbcswan)\n\n"
+    "X pad: the D-pad\n"
+    "A: A   B: B\n"
+    "START: Start\n"
+    "Y3, Y2 (Y down, Y right): Select\n\n"
+    "START + A, half a second: keep the state\n"
+    "START + B, half a second: bring it back\n"
+    "START + Y1 (Y up), a second: back to the menu\n"
+    "START + Y3 (Y down): the plugin's menu\n"
+    "START + Y4 (Y left): the numbers, on and off";
+static const char __far s_help_gbc_2[] =
+    "Game Boy Color: still being made\n\n"
+    "The colors, the second video bank and the work RAM's banks are there; "
+    "the double speed is counted as the normal one (a game that needs it is slow), "
+    "the general and horizontal blank DMA are done at once, "
+    "a sprite from the second video bank shows the first bank's tile, "
+    "a tile's priority over the sprites is not kept, "
+    "and a background color 0 is palette 0's.\n"
+    "A game with a battery keeps its RAM in its .sav file.";
 
 static const char __far s_help_cv_1[] =
     "ColecoVision (cvswan)\n\n"
@@ -210,6 +231,7 @@ static const help_topic_t __far help_topics[] = {
     { s_file_ext_sg, { s_help_sg_1, s_help_sg_2, NULL } },
     { s_file_ext_sf, { s_help_sf_1, s_help_sf_2, NULL } },
     { s_file_ext_gb, { s_help_gb_1, s_help_gb_2, NULL } },
+    { s_file_ext_gbc, { s_help_gbc_1, s_help_gbc_2, NULL } },
     { s_file_ext_col, { s_help_cv_1, s_help_cv_2, NULL } },
     { s_file_ext_mx1, { s_help_msx_1, s_help_msx_2, NULL } },
     { s_file_ext_rom, { s_help_msx_1, s_help_msx_2, NULL } },

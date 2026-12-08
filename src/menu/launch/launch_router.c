@@ -123,27 +123,34 @@ exit_no_launch:
             // plugin looks for
             if (flags & LAUNCH_ROUTER_USE_SERIAL_OUT) return ERR_FILE_NOT_EXECUTABLE;
             return launch_plugin_via_ipc(s_path_plugin_zx, path);
-        } else if (!strcasecmp(ext, s_file_ext_gb)) {
-            // Game Boy ROM: gbswan (src/ggswan/gb). A cartridge with a
+        } else if (!strcasecmp(ext, s_file_ext_gb) || !strcasecmp(ext, s_file_ext_gbc)) {
+            // Game Boy ROM: gbswan (src/ggswan/gb); a .gbc file, or a .gb
+            // whose header says Game Boy Color only (0143h = C0h): gbcswan
+            // (src/ggswan/gbc). A cartridge with a
             // battery (its type, at 0147h of the ROM) has its RAM, up to
             // 32 KiB, in the first 32 KiB of the SRAM: saved as for a WS
             // game, game.sav next to the .gb, loaded now and written back
             // by the menu when it starts again (the plugin's START + Y1
             // goes back to the menu)
             if (flags & LAUNCH_ROUTER_USE_SERIAL_OUT) return ERR_FILE_NOT_EXECUTABLE;
+            uint8_t color = 0;
             {
                 launch_rom_metadata_t gb_meta;
                 memset(&gb_meta, 0, sizeof(gb_meta));
                 FIL f;
-                uint8_t type = 0;
+                uint8_t type = 0, cgb = 0;
                 unsigned int br = 0;
                 int16_t result = f_open(&f, path, FA_OPEN_EXISTING | FA_READ);
                 if (result != FR_OK)
                     return result;
                 gb_meta.id = f.obj.sclust;
+                if (f_lseek(&f, 0x143) == FR_OK)
+                    f_read(&f, &cgb, 1, &br);
                 if (f_lseek(&f, 0x147) == FR_OK)
                     f_read(&f, &type, 1, &br);
                 f_close(&f);
+                if (!strcasecmp(ext, s_file_ext_gbc) || cgb == 0xC0)
+                    color = 1;
                 if (br == 1 && (type == 0x03 || type == 0x06 || type == 0x09 || type == 0x0F || type == 0x10
                         || type == 0x13 || type == 0x1B || type == 0x1E)) {
                     gb_meta.sram_size = 32 * 1024L;
@@ -156,7 +163,7 @@ exit_no_launch:
                     }
                 }
             }
-            return launch_plugin_via_ipc(s_path_plugin_gb, path);
+            return launch_plugin_via_ipc(color ? s_path_plugin_gbc : s_path_plugin_gb, path);
         } else if (!strcasecmp(ext, s_file_ext_gg) || !strcasecmp(ext, s_file_ext_sms)) {
             // Game Gear ROM: ggswan emulator plugin; Master System ROM:
             // smsswan, built from the same sources

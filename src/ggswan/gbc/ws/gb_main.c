@@ -651,10 +651,10 @@ static uint8_t state_file_write(void) {
     uint8_t bad = 0;
     state_head(ST_BUF);
     if (f_write(&fp, ST_BUF, 16, &bw) != FR_OK || bw != 16) bad = 1;
-    for (uint8_t part = 0; part < 2 && !bad; part++) {
+    for (uint8_t part = 0; part < 3 && !bad; part++) {
         uint16_t off = part ? 0 : 0x0040;
-        uint8_t bank = part ? GB_ST_BANK2 : GB_ST_BANK;
-        uint32_t left = part ? 0x8000ul : 0xFFC0ul;
+        uint8_t bank = part == 2 ? GB_ST_BANK3 : part ? GB_ST_BANK2 : GB_ST_BANK;
+        uint32_t left = part == 2 ? 0x7000ul : part ? 0x8000ul : 0xFFC0ul;
         while (left && !bad) {
             uint16_t n = left > 0x800 ? 0x800 : (uint16_t) left;
             gbd_ps_get(bank, off, ST_BUF, n);
@@ -677,10 +677,10 @@ static void state_file_read(void) {
     uint8_t bad = f_read(&fp, buf, 16, &br) != FR_OK || br != 16;
     for (uint8_t i = 0; i < 16 && !bad; i++)
         if (buf[i] != h[i]) bad = 1;
-    for (uint8_t part = 0; part < 2 && !bad; part++) {
+    for (uint8_t part = 0; part < 3 && !bad; part++) {
         uint16_t off = part ? 0 : 0x0040;
-        uint8_t bank = part ? GB_ST_BANK2 : GB_ST_BANK;
-        uint32_t left = part ? 0x8000ul : 0xFFC0ul;
+        uint8_t bank = part == 2 ? GB_ST_BANK3 : part ? GB_ST_BANK2 : GB_ST_BANK;
+        uint32_t left = part == 2 ? 0x7000ul : part ? 0x8000ul : 0xFFC0ul;
         while (left && !bad) {
             uint16_t n = left > 0x2000 ? 0x2000 : (uint16_t) left;
             if (f_read(&fp, buf, n, &br) != FR_OK || br != n) bad = 1;
@@ -718,6 +718,11 @@ static void state_save(void) {
         outportw(WS_CART_EXTBANK_RAM_PORT, 0);
         _fmemcpy(ST_BUF, MK_FP(0x1000, off), 0x800);
         gbd_ps_put(GB_ST_BANK2, off, ST_BUF, 0x800);
+    }
+    // (the Color's work RAM banks not in view: GB_WRAMX_BANK to GB_ST_BANK3)
+    for (uint16_t off = 0; off < 0x7000; off += 0x800) {
+        gbd_ps_get(GB_WRAMX_BANK, off, ST_BUF, 0x800);
+        gbd_ps_put(GB_ST_BANK3, off, ST_BUF, 0x800);
     }
     gbd_ps_get(GB_ST_BANK, (uint16_t) ST_BUF, ST_BUF, 0x800);
     gbf_plat_ram();
@@ -761,6 +766,10 @@ static void state_load(void) {
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
         outportw(WS_CART_EXTBANK_RAM_PORT, 0);
         _fmemcpy(MK_FP(0x1000, off), ST_BUF, 0x800);
+    }
+    for (uint16_t off = 0; off < 0x7000; off += 0x800) {
+        gbd_ps_get(GB_ST_BANK3, off, ST_BUF, 0x800);
+        gbd_ps_put(GB_WRAMX_BANK, off, ST_BUF, 0x800);
     }
     gbd_ps_get(GB_ST_BANK, (uint16_t) ST_BUF, ST_BUF, 0x800);
     gbf_plat_map();
@@ -963,7 +972,7 @@ struct cfg {
     uint8_t frameskip, volume, mute, stretch, profiler, sprites;
     uint8_t pad[7];
 };
-static char cfg_plugin_path[] = "/NILESWAN/PLUG_GB.CFG";
+static char cfg_plugin_path[] = "/NILESWAN/PLUG_GBC.CFG";
 static struct cfg cfg_saved;
 static uint8_t cfg_game_saved;
 static void cfg_get(struct cfg *c) {
@@ -1164,7 +1173,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
     menu_put(1, 2, page == MP_VIDEO ? FS("VIDEO") : page == MP_AUDIO ? FS("AUDIO") : page == MP_STATES ? FS("STATES")
         : page == MP_OPTIONS ? FS("OPTIONS") : page == MP_ABOUT ? FS("ABOUT") : FS("MENU"));
     if (page == MP_ABOUT) {
-        menu_put(4, 2, FS("GBSWAN - GAME BOY"));
+        menu_put(4, 2, FS("GBCSWAN - GAME BOY COLOR"));
         char pb[10] = "PATCH ";
         uint16_t v = GGSWAN_PATCH;
         uint8_t k = 6;
@@ -1486,7 +1495,7 @@ int main(void) {
     hw_test(old_mask);
 #endif
     text_init();
-    text_print(FS("GBSWAN"));
+    text_print(FS("GBCSWAN"));
     text_dec(FS("PATCH"), GGSWAN_PATCH);
 
     // the path of the .gb file, left by the menu in the IPC area

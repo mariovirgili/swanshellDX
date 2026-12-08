@@ -43,10 +43,12 @@
 #define GB_MAP2B    0x2800      // ... for 9C00h (GB_MAP2 + 1000h)
 #define GB_SPR_TABLE 0x3800     // the WS sprite table (128 sprites)
 #define GB_TILES    0x4000      // WS tile 0 (4 bpp)
-#define GB_TILE(n)  (GB_TILES + (n) * 32)
+#define GB_TILE(n)  (GB_TILES + (n) * 32u)
 #define GB_SOLID_TILE 384       // every pixel color 4 (the black sides: palette 1)
 #define GB_CLEAR_TILE 385       // every pixel color 0
 #define GB_FONT_TILE 386        // the font, 48 tiles (386-433): its color 0 made 4
+#define GB_SPR_COPY 434         // the Color's sprites from video bank 1, copied (434-511)
+#define GB_SPR_COPIES 78
 #define GB_BASE_SCR1 0x02       // port 07h's nibbles: screen 1 at 1000h
 #define GB_BASE_9800 0x30       // screen 2 at 1800h
 #define GB_BASE_9C00 0x50       // screen 2 at 2800h
@@ -107,5 +109,14 @@
 #define GB_LIST_B   0x1400
 #define GB_ST_BANK  0x40
 #define GB_ST_BANK2 0x41
+#define GB_WRAMX_BANK 0x42      // the Color's work RAM banks 1-7 not in view (gbf_hw.c, svbk_set)
+#define GB_ST_BANK3 0x43        // ... as kept with a state (gb_main.c)
+
+// The Color's video memory bank 1 (VBK = 1): its patterns are WS tiles
+// 512-895 (8000h-AFFFh, the same interleave 4000h on); its attributes are
+// in the same WS map entries as the tile numbers: palette (bits 9-11), the
+// bank (13), the flips (14, 15): the entry's high byte is (attr & 67h) << 1
+// | (attr & 08h) << 2 | bit 8 (the tile number's). The priority bit (7) is
+// not kept yet (read back as 0).
 
 #endif

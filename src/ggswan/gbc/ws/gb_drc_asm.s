@@ -522,7 +522,8 @@ s_exit_slow:
     mov [gb + GB_SP], bp
     IA16_JMP gbd_leave
 
-// The video memory (gb_map.h): AL = its byte at SI (8000h-9FFFh); SI kept
+// The video memory (gb_map.h): AL = its byte at SI (8000h-9FFFh), in the
+// bank VBK has in view; SI and AH kept
 vram_rd:
     push si
     cmp si, 0x9800
@@ -532,6 +533,10 @@ vram_rd:
     jz 2f
     dec si                      // 2 N - 1: plane 1
 2:
+    cmp byte ptr [gbc_vbk], 0
+    je 3f
+    add si, 0x4000              // (bank 1: WS tiles 512 up)
+3:
     mov al, [si + GB_TILES]
     pop si
     ret
@@ -542,7 +547,23 @@ vram_rd:
     jb 3f
     add si, 0x0800              // (9C00h's map: GB_MAP2B)
 3:
+    cmp byte ptr [gbc_vbk], 0
+    jne 4f
     mov al, [si + GB_MAP2]      // (the entry's low byte)
+    pop si
+    ret
+4:
+    // (bank 1: the attributes, from the entry's high byte)
+    mov al, [si + GB_MAP2 + 1]
+    push cx
+    mov cl, al
+    shr cl, 1
+    and cl, 0x67
+    shr al, 1
+    shr al, 1
+    and al, 0x08
+    or al, cl
+    pop cx
     pop si
     ret
 // ... a pattern's byte (SI 8000h-97FFh) = AL; SI kept
@@ -553,29 +574,56 @@ vram_pat_wr:
     jz 1f
     dec si
 1:
+    cmp byte ptr [gbc_vbk], 0
+    je 2f
+    add si, 0x4000
+2:
     mov [si + GB_TILES], al
     pop si
     ret
-// ... a map's byte (SI 9800h-9FFFh) = AL: its WS entry; SI, AX kept
+// ... a map's byte (SI 9800h-9FFFh) = AL: its WS entry (bank 0: the tile
+// number, the attributes kept; bank 1: the attributes); SI, AX kept
 vram_map_wr:
     push si
     push ax
+    push cx
     sub si, 0x9800
     shl si, 1
-    mov ah, 0x08                // palette 4
+    cmp si, 0x0800
+    jb 1f
+    add si, 0x0800              // (9C00h's map)
+1:
+    cmp byte ptr [gbc_vbk], 0
+    jne 5f
+    mov ah, [si + GB_MAP2 + 1]
+    and ah, 0xFE
+    cmp al, 0x80
+    jae 4f
     cmp si, 0x0800
     jae 2f
-    cmp al, 0x80
-    jae 4f
-    add ah, [gbv_map88]         // (+1: tile 256 + n, the patterns from 8800h)
+    or ah, [gbv_map88]          // (+1: tile 256 + n, the patterns from 8800h)
     jmp 4f
 2:
-    add si, 0x0800
-    cmp al, 0x80
-    jae 4f
-    add ah, [gbv_map88 + 1]
+    or ah, [gbv_map88 + 1]
 4:
     mov [si + GB_MAP2], ax
+    pop cx
+    pop ax
+    pop si
+    ret
+5:
+    mov cl, al
+    and cl, 0x67
+    shl cl, 1
+    and al, 0x08
+    shl al, 1
+    shl al, 1
+    or al, cl
+    mov cl, [si + GB_MAP2 + 1]
+    and cl, 1
+    or al, cl
+    mov [si + GB_MAP2 + 1], al
+    pop cx
     pop ax
     pop si
     ret

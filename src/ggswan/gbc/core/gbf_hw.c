@@ -19,6 +19,11 @@
 #include <string.h>
 #include "gb.h"
 #include "gbv.h"
+#ifdef GGSWAN_GBC
+#include <wonderful.h>
+#include "gb_drc.h"
+void gbc_io_write(uint8_t r, uint8_t v);
+#endif
 
 #define LINE_MC 114
 #define FRAME_MC 17556
@@ -27,6 +32,8 @@
 #ifdef GB_WS
 gb_t gb;
 #endif
+uint8_t gb_dbl, gbc_vbk, gbc_svbk = 1, gbc_pal_dirty;
+uint8_t gbc_bcp[64], gbc_ocp[64];
 int16_t gbf_cyc;
 uint16_t gbf_ev_pos;            // the frame's cycle the next event is at
 #define ev_pos gbf_ev_pos
@@ -349,6 +356,16 @@ uint8_t gbf_io_read(uint8_t r) {
         uint16_t pos = POS();
         return pos >= 153 * LINE_MC + 1 ? 0 : pos / LINE_MC;
     }
+#ifdef GGSWAN_GBC
+    case GB_KEY1: return gb_cgb ? 0x7E | gb_dbl << 7 | (gb_key1 & 1) : 0xFF;
+    case GB_VBK: return gb_cgb ? 0xFE | gbc_vbk : 0xFF;
+    case GB_HDMA5: return 0xFF;         // (every DMA is done at once: gbc_dma)
+    case GB_BCPS: return gb_cgb ? gb_io[r] | 0x40 : 0xFF;
+    case GB_BCPD: return gb_cgb ? gbc_bcp[gb_io[GB_BCPS] & 63] : 0xFF;
+    case GB_OCPS: return gb_cgb ? gb_io[r] | 0x40 : 0xFF;
+    case GB_OCPD: return gb_cgb ? gbc_ocp[gb_io[GB_OCPS] & 63] : 0xFF;
+    case GB_SVBK: return gb_cgb ? 0xF8 | gbc_svbk : 0xFF;
+#endif
     default:
         if (r >= 0x10 && r < 0x30) return gb_io[r] | snd_mask[r - 0x10];
         if (r >= 0x30 && r < 0x40) return gb_io[r];
@@ -358,6 +375,57 @@ uint8_t gbf_io_read(uint8_t r) {
 }
 
 uint8_t gbf_trig;       // bit n: channel n + 1 was started (NRx4 written with bit 7) since the sound last looked
+
+#ifdef GGSWAN_GBC
+// The Color's registers
+// (the work RAM's banks 1-7 not in view: PSRAM bank GB_WRAMX_BANK, 4 KiB
+// each at (n - 1) x 1000h; the one in view is at the rule's place. A
+// change of bank copies 4 KiB out and 4 KiB in: GBCSWAN-PLAN-REVIEW.md, G.
+// The first way, correct and slow; mapped banks are for later)
+static void svbk_set(uint8_t n) {
+    if (!n) n = 1;
+    if (n == gbc_svbk) return;
+    gbd_ps_put(GB_WRAMX_BANK, (uint16_t) (gbc_svbk - 1) << 12, gb_wram + 0x1000, 0x1000);
+    gbd_ps_get(GB_WRAMX_BANK, (uint16_t) (n - 1) << 12, gb_wram + 0x1000, 0x1000);
+    gbf_plat_ram();         // (the RAM window back to the cartridge's RAM)
+    gbc_svbk = n;
+}
+// the general DMA and the horizontal blank's (both done at once, here)
+static void gbc_dma(uint8_t v) {
+    uint16_t src = ((uint16_t) gb_io[GB_HDMA1] << 8 | gb_io[GB_HDMA1 + 1]) & 0xFFF0;
+    uint16_t dst = ((uint16_t) gb_io[GB_HDMA1 + 2] << 8 | gb_io[GB_HDMA1 + 3]) & 0x1FF0;
+    uint16_t n = ((uint16_t) (v & 0x7F) + 1) << 4;
+    for (uint16_t i = 0; i < n; i++) {
+        uint16_t o = (dst + i) & 0x1FFF;
+        uint8_t b = gbf_read(src + i);
+        if (gbv_vram_get(o) != b) gbv_vram_put(o, b);
+    }
+    src += n;
+    dst += n;
+    gb_io[GB_HDMA1] = src >> 8; gb_io[GB_HDMA1 + 1] = src & 0xF0;
+    gb_io[GB_HDMA1 + 2] = (dst >> 8) & 0x1F; gb_io[GB_HDMA1 + 3] = dst & 0xF0;
+}
+void gbc_io_write(uint8_t r, uint8_t v) {
+    switch (r) {
+    case GB_VBK: gbc_vbk = v & 1; break;
+    case GB_HDMA5: gbc_dma(v); break;
+    case GB_BCPD: {
+        uint8_t i = gb_io[GB_BCPS] & 63;
+        if (gbc_bcp[i] != v) { gbc_bcp[i] = v; gbc_pal_dirty |= 1; }
+        if (gb_io[GB_BCPS] & 0x80) gb_io[GB_BCPS] = 0x80 | ((i + 1) & 63);
+        return;
+    }
+    case GB_OCPD: {
+        uint8_t i = gb_io[GB_OCPS] & 63;
+        if (gbc_ocp[i] != v) { gbc_ocp[i] = v; gbc_pal_dirty |= 2; }
+        if (gb_io[GB_OCPS] & 0x80) gb_io[GB_OCPS] = 0x80 | ((i + 1) & 63);
+        return;
+    }
+    case GB_SVBK: svbk_set(v & 7); break;
+    }
+    gb_io[r] = v;
+}
+#endif
 
 void gbf_io_write(uint8_t r, uint8_t v) {
     switch (r) {
@@ -501,6 +569,10 @@ void gbf_io_write(uint8_t r, uint8_t v) {
             gb_io[r] = v;
         } else if (r == 0x4D) {
             gb_key1 = v;
+#ifdef GGSWAN_GBC
+        } else if (gb_cgb && (r == GB_VBK || (r >= GB_HDMA1 && r <= GB_HDMA5) || (r >= GB_BCPS && r <= GB_OCPD) || r == GB_SVBK)) {
+            gbc_io_write(r, v);
+#endif
         } else if (r >= 0x10 && r < 0x40) {
             gb_io[r] = v;
             // (a channel started: kept for the sound, which looks once a
@@ -622,6 +694,21 @@ void gbf_reset(void) {
 #endif
     gb.a = 0x01; gb.f = 0xB0; gb.b = 0x00; gb.c = 0x13;
     gb.d = 0x00; gb.e = 0xD8; gb.h = 0x01; gb.l = 0x4D;
+#ifdef GGSWAN_GBC
+    gb_dbl = 0; gbc_vbk = 0; gbc_svbk = 1; gbc_pal_dirty = 3;
+    if (gb_cgb) {
+        // (what the Color's boot ROM leaves: A = 11h tells a program it is on a Color)
+        gb.a = 0x11; gb.f = 0x80; gb.b = 0x00; gb.c = 0x00;
+        gb.d = 0xFF; gb.e = 0x56; gb.h = 0x00; gb.l = 0x0D;
+        memset(gbc_bcp, 0xFF, 64);      // (the background's palettes white)
+        memset(gbc_ocp, 0, 64);
+        // the work RAM's banks 2-7 (and 1, kept there when another is in view) cleared
+        gbd_ps_open(GB_WRAMX_BANK);
+        _fmemset(MK_FP(0x1000, 0), 0, 0x7000);
+        gbd_lin_close();
+        gbf_plat_ram();
+    }
+#endif
     gb.sp = 0xFFFE;
     gb.pc = 0x0100;
     gb_io[GB_IF] = 0x01;

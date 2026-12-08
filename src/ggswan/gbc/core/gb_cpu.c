@@ -11,15 +11,26 @@
 #ifdef GB_FAST
 // the plugin's machine (gbf_hw.c): a cycle is one off the count to the next
 // event, and the hardware is brought up to date at the events
+#ifdef GGSWAN_GBC
+// (the Color at double speed: a cycle is half the normal one's time, one
+// off the count every other cycle - gbcswan's time stays the normal
+// speed's machine cycles)
+static uint8_t ds_half;
+static inline void cyc1(void) {
+    if (!gb_dbl || (ds_half ^= 1)) gbf_cyc--;
+}
+#else
+#define cyc1() (gbf_cyc--)
+#endif
 static inline uint8_t rd(uint16_t a) {
-    gbf_cyc--;
+    cyc1();
     return gbf_read(a);
 }
 static inline void wr(uint16_t a, uint8_t v) {
-    gbf_cyc--;
+    cyc1();
     gbf_write(a, v);
 }
-#define idle() (gbf_cyc--)
+#define idle() cyc1()
 #else
 static uint8_t rd(uint16_t a) {
     gb_tick();
@@ -277,6 +288,16 @@ void gb_step(void) {
                 // let it see: P1 with no line chosen)
                 if (gb_key1 & 1) {
                     gb_key1 = 0;
+#ifdef GGSWAN_GBC
+                    // (the Color's speed switched: its cycles count half
+                    // from now on, here and in what is translated - which
+                    // is translated again, gb_drc.c, gbd_run_frame. The
+                    // timer and DIV still count as at the normal speed)
+                    if (gb_cgb) {
+                        gb_dbl ^= 1;
+                        drc_key0_break = 1;
+                    }
+#endif
                     return;
                 }
                 gb.stopped = 1;

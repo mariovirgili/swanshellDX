@@ -52,6 +52,16 @@
 #define GB_OBP1 0x49
 #define GB_WY   0x4A
 #define GB_WX   0x4B
+// the Color's (gbcswan)
+#define GB_KEY1  0x4D
+#define GB_VBK   0x4F
+#define GB_HDMA1 0x51
+#define GB_HDMA5 0x55
+#define GB_BCPS  0x68
+#define GB_BCPD  0x69
+#define GB_OCPS  0x6A
+#define GB_OCPD  0x6B
+#define GB_SVBK  0x70
 
 // keys (gb.keys: set = pressed)
 #define GB_KEY_RIGHT  0x01
@@ -167,6 +177,14 @@ void gb_rtc_write(uint8_t v);
 extern uint8_t gbf_trig;
 extern uint8_t gb_ram_fixed;        // a mapper with no RAM in the header: 8 KiB given, always on (gb_cart.c)
 extern uint8_t gb_key1;             // the last byte written to KEY1 (FF4Dh), which a DMG does not have: gb_cpu.c, STOP
+// The Color (gbcswan): gb_cgb, a program in the Color's mode (the header's
+// 0143h bit 7); the speed (KEY1 bit 7), the video memory's bank in view
+// (VBK), the work RAM's (SVBK, 1-7), the palettes as written (BCPD, OCPD:
+// 8 of 4 colors of 2 bytes each), gbf_hw.c
+extern uint8_t gb_cgb, gb_dbl, gbc_vbk, gbc_svbk;
+extern uint8_t drc_key0_break;      // (gb_drc.c: everything translated forgotten at the next chance)
+extern uint8_t gbc_bcp[64], gbc_ocp[64];
+extern uint8_t gbc_pal_dirty;       // bit 0: the background's palettes written since the frame's end, bit 1: the sprites'
 void gb_cart_write(uint16_t a, uint8_t v);  // a write to 0000h-7FFFh
 void gb_cart_map(void);                     // rom0_bank, romx_bank, ram_bank from the registers
 

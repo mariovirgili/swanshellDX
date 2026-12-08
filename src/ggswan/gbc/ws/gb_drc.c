@@ -598,6 +598,15 @@ static void jmp_stub(uint8_t st) {
     EW(stub_off[st / 3] - (code_top + 2));
 }
 // the cycles so far off the count (the V30MZ's flags are changed)
+// (the Color at double speed, gb_dbl: an instruction's cycles count half,
+// the odd halves carried from one to the next within the block)
+static uint8_t ds_frac;
+static uint8_t ds_cyc(uint8_t n) {
+    if (!gb_dbl) return n;
+    n += ds_frac;
+    ds_frac = n & 1;
+    return n >> 1;
+}
 static void sub_cyc(void) {
     if (!cyc) return;
     E(0x83); E(0xEF); E(cyc);                   // sub di, n
@@ -1213,7 +1222,8 @@ static int16_t known_a(void) {
 }
 // LDH (n), A and LD (FFnn), A; true: the block ends here
 static uint8_t io_write(uint8_t n, uint16_t next) {
-    if (n >= 0x4C && n < 0x80 && n != 0x4D) {
+    if (n >= 0x4C && n < 0x80 && n != 0x4D
+        && !(gb_cgb && (n == GB_VBK || (n >= GB_HDMA1 && n <= GB_HDMA5) || (n >= GB_BCPS && n <= GB_OCPD) || n == GB_SVBK))) {
         // (the Color's registers - its palettes, VRAM bank, DMA - and the
         // unused ones: a DMG has nothing there, the write does nothing.
         // Color-compatible games write their palettes on a DMG too:
@@ -1404,6 +1414,7 @@ __attribute__((noinline)) static void translate_block(void) {
     uint8_t ended = 0;
     uint16_t block_start = code_top;
     es_ram = 0;
+    ds_frac = 0;
     fuse_j = 0;
     fl = 0;
     hfix = 0;
@@ -1567,7 +1578,7 @@ __attribute__((noinline)) static void translate_block(void) {
         }
         // (the instruction's cycles are counted before it: an exit inside
         // it has them)
-        cyc += (inf >> 2) & 7;
+        cyc += ds_cyc((inf >> 2) & 7);
         if (i >= i_known) {
             if (x == 0 && z == 2 && y < 4) {        // (through BC or DE)
                 cur_dir = i_dir[y >> 1][i];
@@ -2071,7 +2082,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 } else if ((b1 & 7) == 6 && cur_dir) {
                     // the others on (HL), at a known place: as on a register
                     uint16_t t = cur_dir;
-                    cyc += 2;
+                    cyc += ds_cyc(2);
                     if (cx == 0) {
                         if (cy == 2 || cy == 3) carry_in();
                         switch (cy) {
@@ -2100,7 +2111,7 @@ __attribute__((noinline)) static void translate_block(void) {
                     // drc_tmp, the instruction on it there, and written
                     // back (which may leave the block, as any write
                     // through HL). The flags end in AH either way.
-                    cyc += 2;
+                    cyc += ds_cyc(2);
                     mat();
                     if (cx == 0) nst = 0;
                     nflush();

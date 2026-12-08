@@ -37,10 +37,16 @@ void gb_cart_map(void) {
 // at least): 0, or 1 a size the header does not say or more than the file
 // has, 2 a cartridge type not done, 3 for the Game Boy Color only
 uint8_t gb_ram_fixed;
+uint8_t gb_cgb;
 
 uint8_t gb_cart_header(const uint8_t GB_FAR *rom, uint32_t size) {
     if (size < 0x8000) return 1;
+#ifdef GGSWAN_GBC
+    // (gbcswan: a Color program, Color-only or not, runs in the Color's mode)
+    gb_cgb = (rom[0x143] & 0x80) != 0;
+#else
     if (rom[0x143] == 0xC0) return 3;
+#endif
     uint8_t type = rom[0x147], battery = 0, mbc;
     switch (type) {
     case 0x00: case 0x08: mbc = 0; break;

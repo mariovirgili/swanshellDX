@@ -159,6 +159,10 @@ gbv_sprites_asm:
     jbe 5f                      // (8 x 8, above the screen: not seen)
 6:
     mov al, dl
+    cmp byte ptr [gb_cgb], 0    // (the Color: by the OAM's order alone, the
+    je .Lspr_key                // first on top - not by X: gbcswan)
+    xor ah, ah
+.Lspr_key:
     mov di, bp
     add bp, 2
     jmp 2f
@@ -204,11 +208,31 @@ gbv_sprites_asm:
     mov bx, [SPR_KEYS + si]
     mov bh, [gbv_oam_hi]
     mov ax, [GB_OAM + 0x02 + bx]       // AL = tile, AH = flags
+    cmp byte ptr [gb_cgb], 0
+    jne .Lspr_cgb
     push si
     mov si, ax
     shr si, 12                  // the flags' high half
     mov ah, cs:[spr_attr + si]
     pop si
+    jmp .Lspr_attr
+.Lspr_cgb:
+    // the Color's flags: palette (0-2) as WS palette 8 + it, the flips
+    // (5, 6) as the WS's (6, 7), behind the background (7) as not in
+    // front of screen 2 (5); the bank (3) as tile bit 8, which a Color
+    // sprite never has otherwise: gb_video.c, sprites, puts bank 1's
+    // tile in a place of its own then
+    mov cl, ah
+    and ah, 0x67
+    shl ah, 1
+    test cl, 0x08
+    jz .Lspr_b0
+    or ah, 1
+.Lspr_b0:
+    test cl, 0x80
+    jnz .Lspr_attr
+    or ah, 0x20
+.Lspr_attr:
     mov cx, [GB_OAM + bx]       // CL = Y, CH = X
     mov bl, cl
     xor bh, bh

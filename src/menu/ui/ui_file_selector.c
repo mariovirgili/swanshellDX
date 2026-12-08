@@ -186,7 +186,7 @@ int ui_file_selector_get_file_icon_idx(const char __far *ext) {
                 || !strcasecmp(ext, s_file_ext_rom)
                 || !strcasecmp(ext, s_file_ext_sna) || !strcasecmp(ext, s_file_ext_z80)
                 || !strcasecmp(ext, s_file_ext_tap)
-                || !strcasecmp(ext, s_file_ext_gb)) {
+                || !strcasecmp(ext, s_file_ext_gb) || !strcasecmp(ext, s_file_ext_gbc)) {
             // (the games of the ggswan plugins: the game icon too)
             return 2;
         } else if (!strcasecmp(ext, s_file_ext_fx)) {
