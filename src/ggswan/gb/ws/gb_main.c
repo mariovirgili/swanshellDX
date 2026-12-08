@@ -854,7 +854,16 @@ void gb_frame_keys(void) {
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_PAGE_VIDEO = 1, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_PROFILER, MI_VOLUME, MI_SOUND, MI_SAVE, MI_LOAD, MI_SCOPE, MI_DEFAULTS,
-       MI_REFRESH, MI_PROF_SAVE, MI_BORDER };
+       MI_REFRESH, MI_PROF_SAVE, MI_BORDER, MI_PALETTE };
+static const char __far *palette_name(uint8_t n) {
+    switch (n) {
+    case 1: return "GREEN";
+    case 2: return "POCKET";
+    case 3: return "LIGHT";
+    case 4: return "SOFT";
+    default: return "GREY";
+    }
+}
 static uint8_t cfg_game;
 
 static void menu_put(uint8_t row, uint8_t col, const char __far *t) {
@@ -878,7 +887,7 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         break;
     case MP_VIDEO:
         it[n++] = MI_FRAMESKIP; it[n++] = MI_REFRESH; it[n++] = MI_PROFILER; it[n++] = MI_PROF_SAVE;
-        it[n++] = MI_BORDER;
+        it[n++] = MI_PALETTE; it[n++] = MI_BORDER;
         break;
     case MP_AUDIO: it[n++] = MI_VOLUME; it[n++] = MI_SOUND; break;
     case MP_STATES: it[n++] = MI_SAVE; it[n++] = MI_LOAD; break;
@@ -898,6 +907,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_PROFILER: return "PROFILER";
     case MI_PROF_SAVE: return "PROFILER SAVE";
     case MI_BORDER: return "BORDER";
+    case MI_PALETTE: return "PALETTE";
     case MI_VOLUME: return "VOLUME";
     case MI_SOUND: return "SOUND";
     case MI_SAVE: return "SAVE";
@@ -941,7 +951,8 @@ static void cfg_get(struct cfg *c) {
     c->volume = gb_snd_vol;
     c->mute = gb_snd_mute;
     c->profiler = prof_level();
-    c->pad[0] = gbv_border_black;   // (0, as in older files: the bezel when there is one)
+    c->pad[0] = gbv_border_black;
+    c->pad[1] = gbv_palette;        // (0, as in older files: GREY)   // (0, as in older files: the bezel when there is one)
     c->pad[4] = refresh_mode;
     c->pad[5] = pf_save_en;
     c->pad[6] = 1;   // (pad[4] chosen since patch 352: ws/refresh.h)
@@ -954,6 +965,7 @@ static void cfg_set(const struct cfg *c) {
     refresh_set(c->pad[6] ? c->pad[4] : REFRESH_75);
     pf_save_en = c->pad[5] ? 1 : 0;
     gbv_border_black = c->pad[0] ? 1 : 0;
+    gbv_palette_set(c->pad[1]);
 }
 static void cfg_defaults(void) {
     struct cfg c;
@@ -966,7 +978,7 @@ static void cfg_defaults(void) {
 static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1 && c->profiler <= 2
-        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1 && c->pad[6] <= 1 && c->pad[0] <= 1;
+        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1 && c->pad[6] <= 1 && c->pad[0] <= 1 && c->pad[1] < GBV_PALETTES;
 }
 // rom_path is the state's (.st0, state_path): its extension made "cfg"
 // and back again
@@ -1172,6 +1184,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         case MI_SOUND: menu_put(row, 22, gb_snd_mute ? "OFF" : "ON"); break;
         case MI_PROF_SAVE: menu_put(row, 22, pf_save_en ? "ON" : "OFF"); break;
         case MI_REFRESH: menu_put(row, 22, refresh_name()); break;
+        case MI_PALETTE: menu_put(row, 22, palette_name(gbv_palette)); break;
         case MI_BORDER: menu_put(row, 22, !gbv_bezel_n ? "NONE" : gbv_border_black ? "BLACK" : "BEZEL"); break;
         // (on the same row: on the next one it touched the item below)
         case MI_SCOPE: menu_put(row, 17, cfg_game ? "THIS GAME" : "ALL GAMES"); break;
@@ -1203,6 +1216,7 @@ static void menu_change(uint8_t item, uint8_t back) {
     case MI_SCOPE: cfg_game ^= 1; break;
     case MI_DEFAULTS: cfg_defaults(); break;
     case MI_PROF_SAVE: pf_save_en ^= 1; break;
+    case MI_PALETTE: gbv_palette_set((gbv_palette + 1) % GBV_PALETTES); break;
     case MI_BORDER: if (gbv_bezel_n) gbv_border_black ^= 1; break;   // (drawn when the menu closes)
     }
 }

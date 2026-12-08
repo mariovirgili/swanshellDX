@@ -366,7 +366,26 @@ void gbv_reg(uint8_t reg, uint8_t v) {
     }
 }
 
-static const uint16_t shades[4] = { 0xFFF, 0xAAA, 0x555, 0x000 };
+static uint8_t obp_valid;
+/* the four shades, lightest first (patch 393): the menu's VIDEO > PALETTE
+   picks one of these sets (12-bit, the WS's 0RGB) */
+static const uint16_t __far shade_sets[GBV_PALETTES][4] = {
+    { 0xFFF, 0xAAA, 0x555, 0x000 },     // GREY
+    { 0x9B0, 0x8A0, 0x363, 0x030 },     // GREEN: the first Game Boy's screen
+    { 0xCCA, 0x896, 0x453, 0x111 },     // POCKET: the Game Boy Pocket's
+    { 0x0B8, 0x097, 0x064, 0x043 },     // LIGHT: the Game Boy Light's, lit
+    { 0xEFD, 0x8C7, 0x365, 0x012 },     // SOFT: a paler green
+};
+static uint16_t shades[4] = { 0xFFF, 0xAAA, 0x555, 0x000 };
+uint8_t gbv_palette;
+// the shades from the set n: the background's from the next frame's lists,
+// the sprites' at the next frame (palettes())
+void gbv_palette_set(uint8_t n) {
+    if (n >= GBV_PALETTES) n = 0;
+    gbv_palette = n;
+    for (uint8_t i = 0; i < 4; i++) shades[i] = shade_sets[n][i];
+    obp_valid = 0;
+}
 
 #define BASE_BORDER 0x08        // (port 07h's low half: screen 1 at 4000h)
 static uint8_t *out;
@@ -524,7 +543,7 @@ again:
 
 // the sprites' palettes (the background's is in the lists: it may change
 // at a line)
-static uint8_t last_obp0, last_obp1, obp_valid;
+static uint8_t last_obp0, last_obp1;
 static void palettes(void) {
     uint8_t p;
     p = gb_io[GB_OBP0];

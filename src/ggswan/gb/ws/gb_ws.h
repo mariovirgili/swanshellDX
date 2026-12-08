@@ -28,7 +28,10 @@ void gbv_note(const char __far *t);
 #define GBV_BEZEL_MAP ((uint16_t*) 0x9480)
 #define GBV_BEZEL_TILES 103     // WS tiles 976-1022 (after the menu's font, 928-975), then 584-639
 extern uint8_t gbv_bezel_n, gbv_border_black;
-void gbv_sides(void);           // both borders drawn again (black or the bezel)
+void gbv_sides(void);
+#define GBV_PALETTES 5          // the shades' sets (gb_video.c: GREY, GREEN, POCKET, LIGHT, SOFT)
+extern uint8_t gbv_palette;
+void gbv_palette_set(uint8_t n);           // both borders drawn again (black or the bezel)
 void gbv_resync(void);
 uint16_t gbv_now_lines(void);
 void gb_sound_init(void);       // gb_sound.c
