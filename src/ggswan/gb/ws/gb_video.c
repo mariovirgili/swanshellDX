@@ -572,6 +572,33 @@ static void sprites(void) {
     outportb(WS_SPR_COUNT_PORT, gbv_sprites_asm());
 }
 
+/* ---- the border: black, or a bezel from /NILESWAN/GBBEZEL.BIN (patch 391)
+   The two 32-pixel columns at the sides of the Game Boy's picture are
+   screen 1's columns 0-3 and 24-27, rows 0-17. With a bezel their entries
+   come from BEZEL_MAP (gb_main.c, bezel_load: up to 103 tiles of its own,
+   WS tiles 976-1022 and 584-639 - the second ones screen 1's map rows
+   18-31, never shown - and palettes 2, 3, 8-11); drawn by the hardware,
+   nothing a frame. The figures (START + Y4) and the notes are written
+   over the left one; it is put back when they go. */
+uint8_t gbv_bezel_n;        // the bezel's tiles loaded (0: none)
+uint8_t gbv_border_black;   // the menu's BORDER: 1 black even with a bezel
+#define SIDE_BLACK (0x2000 | 511 | (1 << 9))
+static uint16_t side_cell(uint8_t r, uint8_t c) {
+    if (!gbv_bezel_n || gbv_border_black) return SIDE_BLACK;
+    return GBV_BEZEL_MAP[r * 8 + (c < 4 ? c : c - 20)];
+}
+static void side_rows(uint8_t r0, uint8_t r1, uint8_t left) {
+    for (uint8_t r = r0; r < r1; r++) {
+        if (left)
+            for (uint8_t c = 0; c < 4; c++) SCR1[r * 32 + c] = side_cell(r, c);
+        for (uint8_t c = 24; c < 28; c++) SCR1[r * 32 + c] = side_cell(r, c);
+    }
+}
+// both borders again (the left one only when the figures are not on it)
+void gbv_sides(void) {
+    side_rows(0, 18, !stats_on);
+}
+
 /* ---- the figures (START + Y4): in the black at the left, 4 characters
    wide, once a second: frames shown a second, then the share of the time
    (in hundredths) spent in translated code and its routines, in the
@@ -612,9 +639,10 @@ void gbv_note(const char __far *t) {
 }
 void gbv_stats_toggle(void) {
     stats_on ^= 1;
+    // (on: the left border black under the figures; off: as it was)
     for (uint8_t r = 0; r < 18; r++)
         for (uint8_t c = 0; c < 4; c++)
-            SCR1[r * 32 + c] = 0x2000 | 511 | (1 << 9);
+            SCR1[r * 32 + c] = stats_on ? SIDE_BLACK : side_cell(r, c);
     ia16_disable_irq();
     gbv_vblanks = 0;
     for (uint8_t i = 0; i < GB_PHASES; i++) phase_n[i] = 0;
@@ -796,7 +824,7 @@ void gbv_frame(void) {
     palettes();
 shown:
     gb_sound_frame();
-    if (note_left && !--note_left && !stats_on) stat_put(0, "");
+    if (note_left && !--note_left && !stats_on) side_rows(0, 1, 1);
     // (every second, the figures shown or not: gbv_pf)
     stats_frames++;
     if (gbv_vblanks >= refresh_hz[refresh_mode]) stats_show();
@@ -813,11 +841,13 @@ void gbv_reset(void) {
     ia16_disable_irq();
     outportb(WS_DISPLAY_CTRL_PORT, 0);
     // tile 1023: color 0. Screen 1: clear in the middle (palette 4), black
-    // at the sides (palette 1, where color 0 is seen and is black)
+    // at the sides (palette 1, where color 0 is seen and is black) or the
+    // bezel
     memset((uint8_t*) 0x5FF0, 0, 16);
-    for (uint8_t r = 0; r < 32; r++)
+    // (rows 0-17 only: 18-31, never shown, may hold the bezel's tiles)
+    for (uint8_t r = 0; r < 18; r++)
         for (uint8_t c = 0; c < 32; c++)
-            SCR1[r * 32 + c] = 0x2000 | 511 | ((c >= 4 && c < 24 ? 4 : 1) << 9);
+            SCR1[r * 32 + c] = c >= 4 && c < 24 ? 0x2000 | 511 | (4 << 9) : side_cell(r, c);
     strip_n = 0;
     for (uint8_t i = 0; i < 4; i++) {
         WS_DISPLAY_COLOR_MEM(1)[i] = i == 1 ? 0xFFF : 0x000;    // (color 1: the figures' white)

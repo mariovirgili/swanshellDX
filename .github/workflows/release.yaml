@@ -3,7 +3,7 @@ name: Release
 # A tag such as v1.0-p257 (or v1.0-p257-pre for a pre-release) builds
 # SwanShellDX from this tree and publishes a GitHub release with:
 #   SwanShellDX-<tag>.zip         the contents of dist/, for the card's root
-#   SwanShellDX-extras-<tag>.zip  START+Y1 patches, icon sets, wallpapers
+#   SwanShellDX-extras-<tag>.zip  START+Y1 patches, icon sets, wallpapers, gbswan's border
 # and in the notes the commits since the previous v* tag (@CHANGES@).
 on:
   push:
@@ -42,7 +42,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           mkdir -p out
           (cd dist && zip -r -9 "../out/SwanShellDX-${TAG}.zip" .)
-          # extras: the START+Y1 patch database, the icon sets, the wallpapers
+          # extras: the START+Y1 patch database, the icon sets, the wallpapers, gbswan's border
           mkdir -p extras/NILESWAN/PATCHES extras/NILESWAN/ICONS extras/NILESWAN/WALLPAPERS
           git clone --depth 1 https://github.com/mariovirgili/SwanShell_RebootPatcher.git rp
           git clone --depth 1 https://github.com/mariovirgili/SwanShell_IconEditor.git ie
@@ -53,6 +53,7 @@ jobs:
             cp "$f" "extras/NILESWAN/ICONS/$n"
           done
           cp misc/wallpapers/* extras/NILESWAN/WALLPAPERS/
+          cp misc/gbswan/GBBEZEL.BIN extras/NILESWAN/     # (gbswan's border: patch 391)
           (cd extras && zip -r -9 "../out/SwanShellDX-extras-${TAG}.zip" .)
           # the changes since the previous tag: one line per commit, the
           # upstream swanshell ones marked with their author

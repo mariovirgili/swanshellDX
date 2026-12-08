@@ -22,6 +22,13 @@ extern uint8_t gbv_fs_mode;     // frameskip: 0 off, 1 AUTO, 2-5: 1, 2, 3, 5 fra
 extern volatile uint8_t gbv_menu;   // the menu open: the vertical blank only counts
 extern uint8_t gb_snd_vol, gb_snd_mute;   // the menu's AUDIO (gb_sound.c)
 void gbv_note(const char __far *t);
+// the border's bezel (gb_video.c, gb_main.c bezel_load): its screen 1
+// entries, 18 rows of 8 (the left border's 4, then the right one's), in
+// the free internal RAM after the menu's copy of screen 1 (9000h-947Fh)
+#define GBV_BEZEL_MAP ((uint16_t*) 0x9480)
+#define GBV_BEZEL_TILES 103     // WS tiles 976-1022 (after the menu's font, 928-975), then 584-639
+extern uint8_t gbv_bezel_n, gbv_border_black;
+void gbv_sides(void);           // both borders drawn again (black or the bezel)
 void gbv_resync(void);
 uint16_t gbv_now_lines(void);
 void gb_sound_init(void);       // gb_sound.c

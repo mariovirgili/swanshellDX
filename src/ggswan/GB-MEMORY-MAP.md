@@ -41,11 +41,13 @@ So gbswan cannot be one more `-D` on those sources.
 | 1800h-1FFFh | the same for the map at 9C00h | |
 | 2000h-37FFh | the Game Boy's patterns, its 8000h-97FFh | WS tiles 0-383 |
 | 3800h-3FFFh | the Game Boy's two maps, its 9800h-9FFFh, as it writes them | (WS tiles 384-511: never named) |
-| 4000h-47FFh | WS screen 1's map | black at the sides, clear in the middle |
+| 4000h-447Fh | WS screen 1's map, rows 0-17 | black at the sides (or the bezel: patch 391), clear in the middle |
+| 4480h-47FFh | screen 1's map rows 18-31, never shown: WS tiles 584-639 | the bezel's tiles 47-102 (patch 391) |
 | 4800h-4FFFh | the WS map kept for the Game Boy's map at 9800h, LCDC bit 4 set | tile n is WS tile n. An entry (in both maps) is rewritten when its byte is; the line's list says which map is shown |
 | 5000h-57FFh | the same for the map at 9C00h | |
 | 5800h-59FFh | WS sprite table (128 sprites) | |
-| 5A00h-5CBFh | WS tiles 928-971: the font of the text before the game | |
+| 5A00h-5CFFh | WS tiles 928-975: the font of the text before the game and of the menu (`ws/font.inc`, 48 characters) | |
+| 5D00h-5FEFh | WS tiles 976-1022 | the bezel's tiles 0-46 (patch 391) |
 | 5FF0h-5FFFh | WS tile 1023: all color 0 | screen 1's only tile |
 | 6000h-7FFFh | the Game Boy's work RAM, its C000h-DFFFh | (and the buffer the ROM is read through, before the game) |
 | 9E00h-9E9Fh | the Game Boy's OAM, its FE00h | |
@@ -59,7 +61,7 @@ So gbswan cannot be one more `-D` on those sources.
 | D000h-D7FFh | stack, 2 KiB | `gb_run` (`gb/ws/gb_asm.s`) sets SP to D800h before the game. Before that (the ROM being read: FatFs) the stack is the C library's, down from 4000h |
 | D800h-E7FFh, E800h-F7FFh | where the blocks of the first and of the second ROM area are, by address (512 places of 8 bytes each: `GB-ABI.md`, "Blocks") | all FFh when the blocks are forgotten; the first also when the first area's bank changes |
 | F800h-FDFFh | the copies of those tiles: 3 sets of 32, 16 bytes each | |
-| FE00h-FFFFh | the WS's palettes | 0: the backdrop, color 0's shade; 1: black (and the figures' white); 4: the background; 12, 13: the sprites |
+| FE00h-FFFFh | the WS's palettes | 0: the backdrop, color 0's shade; 1: black (and the figures' white); 2, 3, 8-11: the bezel's (patch 391); 4: the background; 12, 13: the sprites |
 
 8000h-9DFFh, where the echo of the work RAM would fall, is where the
 translator puts a block together before copying it to its code segment
@@ -69,7 +71,7 @@ in the blocks' table, set when a block in ROM has it (patch 175;
 `gb_drc.c`, `DRC_HAS`). Since patch 176 the code made does not reach
 them through the echo's addresses (only a stack put in the echo would). 9D00h-9D9Fh: the OAM as it was before a copy made
 while the picture is drawn (patch 179; `gb_video.c`, `OAM_KEPT`).
-9000h-97FFh, 9C00h-9CFFh, 9DA0h-9DFFh and CFF0h-CFFFh are free.
+9000h-947Fh: screen 1's map kept while the menu is open (`gb_main.c`, MENU_KEEP); 9480h-959Fh: the bezel's 144 entries of screen 1 (patch 391, `GBV_BEZEL_MAP`). 95A0h-97FFh, 9C00h-9CFFh, 9DA0h-9DFFh and CFF0h-CFFFh are free.
 
 ## The cartridge
 

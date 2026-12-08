@@ -854,7 +854,7 @@ void gb_frame_keys(void) {
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_PAGE_VIDEO = 1, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_PROFILER, MI_VOLUME, MI_SOUND, MI_SAVE, MI_LOAD, MI_SCOPE, MI_DEFAULTS,
-       MI_REFRESH, MI_PROF_SAVE };
+       MI_REFRESH, MI_PROF_SAVE, MI_BORDER };
 static uint8_t cfg_game;
 
 static void menu_put(uint8_t row, uint8_t col, const char __far *t) {
@@ -878,6 +878,7 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         break;
     case MP_VIDEO:
         it[n++] = MI_FRAMESKIP; it[n++] = MI_REFRESH; it[n++] = MI_PROFILER; it[n++] = MI_PROF_SAVE;
+        it[n++] = MI_BORDER;
         break;
     case MP_AUDIO: it[n++] = MI_VOLUME; it[n++] = MI_SOUND; break;
     case MP_STATES: it[n++] = MI_SAVE; it[n++] = MI_LOAD; break;
@@ -896,6 +897,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_REFRESH: return "REFRESH";
     case MI_PROFILER: return "PROFILER";
     case MI_PROF_SAVE: return "PROFILER SAVE";
+    case MI_BORDER: return "BORDER";
     case MI_VOLUME: return "VOLUME";
     case MI_SOUND: return "SOUND";
     case MI_SAVE: return "SAVE";
@@ -939,6 +941,7 @@ static void cfg_get(struct cfg *c) {
     c->volume = gb_snd_vol;
     c->mute = gb_snd_mute;
     c->profiler = prof_level();
+    c->pad[0] = gbv_border_black;   // (0, as in older files: the bezel when there is one)
     c->pad[4] = refresh_mode;
     c->pad[5] = pf_save_en;
     c->pad[6] = 1;   // (pad[4] chosen since patch 352: ws/refresh.h)
@@ -950,6 +953,7 @@ static void cfg_set(const struct cfg *c) {
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
     refresh_set(c->pad[6] ? c->pad[4] : REFRESH_75);
     pf_save_en = c->pad[5] ? 1 : 0;
+    gbv_border_black = c->pad[0] ? 1 : 0;
 }
 static void cfg_defaults(void) {
     struct cfg c;
@@ -962,7 +966,7 @@ static void cfg_defaults(void) {
 static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1 && c->profiler <= 2
-        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1 && c->pad[6] <= 1;
+        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1 && c->pad[6] <= 1 && c->pad[0] <= 1;
 }
 // rom_path is the state's (.st0, state_path): its extension made "cfg"
 // and back again
@@ -1168,6 +1172,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         case MI_SOUND: menu_put(row, 22, gb_snd_mute ? "OFF" : "ON"); break;
         case MI_PROF_SAVE: menu_put(row, 22, pf_save_en ? "ON" : "OFF"); break;
         case MI_REFRESH: menu_put(row, 22, refresh_name()); break;
+        case MI_BORDER: menu_put(row, 22, !gbv_bezel_n ? "NONE" : gbv_border_black ? "BLACK" : "BEZEL"); break;
         // (on the same row: on the next one it touched the item below)
         case MI_SCOPE: menu_put(row, 17, cfg_game ? "THIS GAME" : "ALL GAMES"); break;
         }
@@ -1198,6 +1203,7 @@ static void menu_change(uint8_t item, uint8_t back) {
     case MI_SCOPE: cfg_game ^= 1; break;
     case MI_DEFAULTS: cfg_defaults(); break;
     case MI_PROF_SAVE: pf_save_en ^= 1; break;
+    case MI_BORDER: if (gbv_bezel_n) gbv_border_black ^= 1; break;   // (drawn when the menu closes)
     }
 }
 
@@ -1274,6 +1280,7 @@ static void menu_run(void) {
     for (uint8_t r = 0; r < 18; r++)
         for (uint8_t c = 0; c < 4; c++)
             SCR1_MAP[r * 32 + c] = 0x2000 | 511 | (1 << 9);
+    gbv_sides();        // (the border as the menu's BORDER says: the bezel or black)
     ia16_disable_irq();
     outportb(0x01, backdrop);
     ws_int_ack(WS_INT_ACK_LINE_MATCH);
@@ -1342,12 +1349,55 @@ static void pf_write(void) {
     gbv_note(note);
 }
 
+/* ---- the border's bezel (patch 391): /NILESWAN/GBBEZEL.BIN, made from a
+   picture by tools/gb_bezel.py. "GBZ1", the tiles n (1-103), the palettes
+   p (0-6), two bytes 0, 6 palettes of 4 colors (12-bit, little endian),
+   144 entries (18 rows: the left border's 4, then the right one's; the
+   tile 0-102 in bits 0-6, the palette 0-5 in bits 9-11, the flips in bits
+   14-15 as the WS's), then the n tiles, 16 bytes each (2 bits a pixel, the
+   Game Boy's form). Tiles to WS tiles 976-1022, then 584-639; palettes to
+   WS palettes 2, 3, 8, 9, 10, 11 (gb_video.c: the free ones whose color 0
+   is drawn). No file, or a wrong one: the border stays black. */
+static const char bezel_path[] = "/NILESWAN/GBBEZEL.BIN";
+static const uint8_t __far bezel_pals[6] = { 2, 3, 8, 9, 10, 11 };
+static void bezel_load(void) {
+    struct { char magic[4]; uint8_t n, pals, z0, z1; uint16_t col[24]; } h;
+    unsigned int br;
+    uint8_t ok = 0;
+    gbv_bezel_n = 0;
+    if (f_open(&fp, bezel_path, FA_READ | FA_OPEN_EXISTING) == FR_OK) {
+        ok = f_read(&fp, &h, sizeof(h), &br) == FR_OK && br == sizeof(h) && !memcmp(h.magic, "GBZ1", 4)
+            && h.n && h.n <= GBV_BEZEL_TILES && h.pals <= 6
+            && f_read(&fp, GBV_BEZEL_MAP, 18 * 8 * 2, &br) == FR_OK && br == 18 * 8 * 2;
+        for (uint8_t i = 0; ok && i < h.n; i++) {
+            uint16_t t = i < 47 ? 976 + i : 584 + (i - 47);
+            ok = f_read(&fp, (uint8_t*) 0x2000 + t * 16, 16, &br) == FR_OK && br == 16;
+        }
+        f_close(&fp);
+    }
+    cfg_io_end();       // (the cartridge's windows back)
+    for (uint8_t k = 0; ok && k < 18 * 8; k++) {
+        uint16_t e = GBV_BEZEL_MAP[k];
+        uint8_t i = e & 127, p = (e >> 9) & 7;
+        if (i >= h.n || p >= 6) { ok = 0; break; }
+        uint16_t t = i < 47 ? 976 + i : 584 + (i - 47);
+        GBV_BEZEL_MAP[k] = 0x2000 | (t & 511) | ((uint16_t) bezel_pals[p] << 9) | (e & 0xC000);
+    }
+    if (!ok) return;
+    for (uint8_t p = 0; p < 6; p++)
+        for (uint8_t i = 0; i < 4; i++)
+            WS_DISPLAY_COLOR_MEM(bezel_pals[p])[i] = h.col[p * 4 + i] & 0xFFF;
+    gbv_bezel_n = h.n;
+}
+
 void gb_emulate(void) {
     gbf_reset();
     gbd_init();
     gb_sound_init();
     gb_phase = GB_PHASE_DISP;
     cfg_load();     // (the menu's settings: the game's, the plugin's)
+    bezel_load();   // (the border's bezel, if the card has one: patch 391)
+    gbv_sides();
     dyn_load();     // (the blocks of the last times, translated now: patch 382)
     for (;;) {
         gbd_run_frame();

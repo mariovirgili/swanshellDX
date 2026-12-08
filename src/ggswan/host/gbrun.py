@@ -179,6 +179,18 @@ def h_sd(uc, addr, size, name):
             cur_file[0] = bytearray(open(dyf, 'rb').read()) if os.path.exists(dyf) else bytearray()
             cur_file[1] = dyf if mode & 0x02 else None
             print('SD: %s opened, mode %02X, %d bytes' % (path.decode('latin1'), mode, len(cur_file[0])))
+        elif path.lower().endswith(b'.cfg'):
+            # (the menu's settings: none on the card, a write kept nowhere)
+            if not (mode & 0x02):
+                uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
+            cur_file[0] = bytearray(); cur_file[1] = None
+        elif path.lower().endswith(b'gbbezel.bin'):
+            # (GBRUN_BEZEL=file: the card's /NILESWAN/GBBEZEL.BIN, tools/gb_bezel.py)
+            bzf = os.environ.get('GBRUN_BEZEL')
+            if not bzf or not os.path.exists(bzf):
+                uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
+            cur_file[0] = bytearray(open(bzf, 'rb').read()); cur_file[1] = None
+            print('SD: %s opened, %d bytes' % (path.decode('latin1'), len(cur_file[0])))
         elif path.lower().endswith(b'.st0'):
             stf = os.environ.get('GBRUN_STFILE')
             if mode & 0x02:
