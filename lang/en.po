@@ -225,7 +225,7 @@ msgid "SETTINGS_FILE_SHOW_SAVES_KEY"
 msgstr "Show save files"
 
 msgid "SETTINGS_FILE_SHOW_SAVES_HELP"
-msgstr "Shows or hides files used for save data (.ram, .flash, .eeprom, .rtc) and the plugins' saves, savestates, per-game settings and lists of translated code (.sav, .st0, .cfg, .dyn). Patches (.ips, .bps) are always shown."
+msgstr "Shows or hides files used for save data (.ram, .flash, .eeprom, .rtc) and the plugins' saves, savestates, per-game settings and lists of translated code (.sav, .st0, .cfg, .dyn), and the plugins' profiler saves (.pf0 to .pf9). Patches (.ips, .bps) are always shown."
 
 msgid "SETTINGS_FILE_SORT_FILESYSTEM"
 msgstr "Filesystem"
@@ -310,7 +310,7 @@ msgid "SETTINGS_SCROLL_LONG_NAMES_KEY"
 msgstr "Scroll long file names"
 
 msgid "SETTINGS_SCROLL_LONG_NAMES_HELP"
-msgstr "Enable automatically scrolling long names, such as file names, in the list view."
+msgstr "Enable automatically scrolling long names, such as file names, in the list view, and the folder path in the title bar when it does not fit."
 
 msgid "SETTINGS_SAVE_BACKUPS_KEY"
 msgstr "Keep save backups"
@@ -837,3 +837,54 @@ msgstr "Not usable as menu music"
 
 msgid "UI_VGMPLAY_MENU_MUSIC_FAILED"
 msgstr "Could not copy the file"
+
+msgid "SETTINGS_INTERFACE_HELP"
+msgstr "How the menu looks and behaves: the display orientation, the theme (colors, wallpaper, icons, music, favorites) and the file browser."
+
+msgid "SETTINGS_CONTROLS_HELP"
+msgstr "How held buttons repeat in lists: the delay before the first repeat and the time between the next ones."
+
+msgid "SETTINGS_SYSTEM_HELP"
+msgstr "Save data handling (loading, verifying, backups), the NILESWAN folder in the root list, the cartridge clock and the advanced options."
+
+msgid "SETTINGS_SYS_INFO_HELP"
+msgstr "Information about the cartridge and about this menu."
+
+msgid "SETTINGS_LANGUAGE_HELP"
+msgstr "The language of the menu. Entries added by SwanShellDX are shown in English in every language."
+
+msgid "SETTINGS_FILE_HELP"
+msgstr "How files are listed: view, extensions, sort order, starting folder, long name scrolling, music player mode, game pictures, and which files are shown."
+
+msgid "SETTINGS_THEME_HELP"
+msgstr "Light or dark mode, accent color, wallpaper, file icons, text reader font, favorites and menu music."
+
+msgid "SETTINGS_ADVANCED_HELP"
+msgstr "Options for special cases: faster SRAM, the cartridge MCU speed, the BIOS for .fx programs, START+Y1 back to the menu, the hardware diagnostics and the factory reset."
+
+msgid "SETTINGS_DIAG_HELP"
+msgstr "Tests of the console and the cartridge: every key, and the cartridge accelerometer."
+
+msgid "SETTINGS_FILE_HIDE_ICONS_HELP"
+msgstr "Leave out the file type icons in the file list, so that names start at the left edge and more of them fits."
+
+msgid "SETTINGS_DISPLAY_ORIENTATION_HELP"
+msgstr "How the menu is drawn.\n\n\"Horizontal\" and \"Vertical\": always that way.\n\"Auto\": follows how the console is held, read from the cartridge accelerometer (it changes after about a second in the new position)."
+
+msgid "SETTINGS_CART_SET_RTC_TIME_HELP"
+msgstr "Set the cartridge clock (date and time), used by games with a clock, the save backups' names and the Recent and Most played dates.\n\nX2 (X right) / X4 (X left): next / previous digit. Y2 (Y right) / Y4 (Y left): next / previous field. X1 (X up) / X3 (X down): one more / one less. Y1 (Y up) / Y3 (Y down): highest / lowest. Every change is written at once; A, B or START go back."
+
+msgid "SETTINGS_FACTORY_RESET_HELP"
+msgstr "Delete the menu's settings (/NILESWAN/CONFIG.INI) and its list of saves to write back (/NILESWAN/SAVE.INI), then restart the menu with the default settings. Games, save files, favorites, statistics and save backups stay on the card. Asks first."
+
+msgid "SETTINGS_DIAG_KEYS_HELP"
+msgstr "Shows every key: whether it is held and how many times it was pressed, to find keys that do not work or bounce.\n\nA + B held for a second clears the counts; START + B held for a second goes back."
+
+msgid "SETTINGS_SYS_INFO_ACCELEROMETER_HELP"
+msgstr "The cartridge accelerometer's X, Y and Z, read live: the raw values with a bar each, the lowest and highest seen, and the values relative to a zero.\n\nA (with the console laid flat) takes the zero and clears the lowest and highest; Y1 (Y up) clears the zero; B goes back."
+
+msgid "SETTINGS_SYS_INFO_MY_CARTRIDGE_HELP"
+msgstr "The cartridge's board revision, firmware and MCU protocol versions, clock battery voltage, clock status and USB status."
+
+msgid "SETTINGS_ABOUT_HELP"
+msgstr "The menu's name and version, its credits and licence, and the free internal RAM."

@@ -105,7 +105,7 @@ static const setting_t __far setting_file_show_saves = {
 static const setting_t __far setting_file_hide_icons = {
     s_file_hide_icons_key,
     LK_SETTINGS_FILE_HIDE_ICONS_KEY,
-    0,
+    LK_SETTINGS_FILE_HIDE_ICONS_HELP,
     SETTING_TYPE_FLAG,
     0,
     .flag = {
@@ -331,7 +331,7 @@ static const setting_category_t __far settings_file = {
 static const setting_t __far setting_file = {
     NULL,
     LK_SETTINGS_FILE_KEY,
-    0,
+    LK_SETTINGS_FILE_HELP,
     SETTING_TYPE_CATEGORY,
     0,
     NULL,
@@ -358,7 +358,7 @@ static void settings_display_orientation_on_change(const struct setting __far *s
 static const setting_t __far setting_display_orientation = {
     s_display_orientation_key,
     LK_SETTINGS_DISPLAY_ORIENTATION,
-    0,
+    LK_SETTINGS_DISPLAY_ORIENTATION_HELP,
     SETTING_TYPE_CHOICE_BYTE,
     SETTING_FLAG_CHOICE_LIST,
     settings_display_orientation_on_change,
@@ -407,7 +407,7 @@ static void settings_language_name(uint16_t value, char *buf, int buf_len) {
 const setting_t __far setting_language = {
     s_language,
     LK_SETTINGS_LANGUAGE_KEY,
-    0,
+    LK_SETTINGS_LANGUAGE_HELP,
     SETTING_TYPE_CHOICE_BYTE,
     SETTING_FLAG_CHOICE_LIST,
     settings_language_on_change,
@@ -507,7 +507,7 @@ static void setting_cart_set_rtc_time_action(const struct setting __far *set) {
 static const setting_t __far setting_cart_set_rtc_time = {
     NULL,
     LK_SETTINGS_CART_SET_RTC_TIME,
-    0,
+    LK_SETTINGS_CART_SET_RTC_TIME_HELP,
     SETTING_TYPE_ACTION,
     0,
     setting_cart_set_rtc_time_action
@@ -534,7 +534,7 @@ void setting_factory_reset_action(const struct setting __far *set) {
 static const setting_t __far setting_factory_reset = {
     NULL,
     LK_SETTINGS_FACTORY_RESET,
-    0,
+    LK_SETTINGS_FACTORY_RESET_HELP,
     SETTING_TYPE_ACTION,
     0,
     setting_factory_reset_action
@@ -549,7 +549,7 @@ static void setting_accel_action(const struct setting __far *set) {
 static const setting_t __far setting_accel = {
     NULL,
     LK_SETTINGS_SYS_INFO_ACCELEROMETER,
-    0,
+    LK_SETTINGS_SYS_INFO_ACCELEROMETER_HELP,
     SETTING_TYPE_ACTION,
     SETTING_FLAG_ACTION_NO_ARROW,
     setting_accel_action
@@ -564,7 +564,7 @@ static void setting_keytest_action(const struct setting __far *set) {
 static const setting_t __far setting_keytest = {
     NULL,
     LK_SETTINGS_DIAG_KEYS,
-    0,
+    LK_SETTINGS_DIAG_KEYS_HELP,
     SETTING_TYPE_ACTION,
     SETTING_FLAG_ACTION_NO_ARROW,
     setting_keytest_action
@@ -588,7 +588,7 @@ static const setting_category_t __far settings_diag = {
 static const setting_t __far setting_diag = {
     NULL,
     LK_SETTINGS_DIAG,
-    0,
+    LK_SETTINGS_DIAG_HELP,
     SETTING_TYPE_CATEGORY,
     0,
     NULL,
@@ -613,7 +613,7 @@ static const setting_category_t __far settings_sys_advanced = {
 static const setting_t __far setting_sys_advanced = {
     NULL,
     LK_SETTINGS_ADVANCED_KEY,
-    0,
+    LK_SETTINGS_ADVANCED_HELP,
     SETTING_TYPE_CATEGORY,
     0,
     NULL,
@@ -708,7 +708,7 @@ static const setting_category_t __far settings_system = {
 static const setting_t __far setting_system = {
     NULL,
     LK_SETTINGS_SYSTEM_KEY,
-    0,
+    LK_SETTINGS_SYSTEM_HELP,
     SETTING_TYPE_CATEGORY,
     0,
     NULL,
@@ -920,7 +920,7 @@ static const setting_category_t __far settings_theme = {
 static const setting_t __far setting_theme = {
     NULL,
     LK_SETTINGS_THEME_KEY,
-    0,
+    LK_SETTINGS_THEME_HELP,
     SETTING_TYPE_CATEGORY,
     0,
     NULL,
@@ -979,7 +979,7 @@ static const setting_category_t __far settings_controls = {
 static const setting_t __far setting_controls = {
     NULL,
     LK_SETTINGS_CONTROLS_KEY,
-    0,
+    LK_SETTINGS_CONTROLS_HELP,
     SETTING_TYPE_CATEGORY,
     0,
     NULL,
@@ -994,7 +994,7 @@ static void setting_about_action(const struct setting __far *set) {
 static const setting_t __far setting_about = {
     NULL,
     LK_SETTINGS_ABOUT,
-    0,
+    LK_SETTINGS_ABOUT_HELP,
     SETTING_TYPE_ACTION,
     SETTING_FLAG_ACTION_NO_ARROW,
     setting_about_action
@@ -1008,7 +1008,7 @@ static void setting_about_cartridge_action(const struct setting __far *set) {
 static const setting_t __far setting_about_cartridge = {
     NULL,
     LK_SETTINGS_SYS_INFO_MY_CARTRIDGE,
-    0,
+    LK_SETTINGS_SYS_INFO_MY_CARTRIDGE_HELP,
     SETTING_TYPE_ACTION,
     SETTING_FLAG_ACTION_NO_ARROW,
     setting_about_cartridge_action
@@ -1028,7 +1028,7 @@ static const setting_category_t __far settings_sys_info = {
 static const setting_t __far setting_sys_info = {
     NULL,
     LK_SETTINGS_SYS_INFO,
-    0,
+    LK_SETTINGS_SYS_INFO_HELP,
     SETTING_TYPE_CATEGORY,
     0,
     NULL,
@@ -1050,7 +1050,7 @@ static const setting_category_t __far settings_interface = {
 static const setting_t __far setting_interface = {
     NULL,
     LK_SETTINGS_INTERFACE_KEY,
-    0,
+    LK_SETTINGS_INTERFACE_HELP,
     SETTING_TYPE_CATEGORY,
     0,
     NULL,
