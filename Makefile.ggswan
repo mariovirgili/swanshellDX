@@ -14,6 +14,9 @@
 # -DGGSWAN_MSX; output: dist/NILESWAN/PLUG_MSX.BIN
 # ZX=1: zxswan, the ZX Spectrum 48K (sfswan's memory and recompiler: with
 # -DGGSWAN_SG1000 -DGGSWAN_SF7000 -DGGSWAN_ZX); output: dist/NILESWAN/PLUG_ZX.BIN
+# GB=1: gbswan, the Game Boy (src/ggswan/gb); GBC=1: gbcswan, the Game Boy
+# Color (src/ggswan/gbc, forked from gbswan); dist/NILESWAN/PLUG_GB.BIN and
+# PLUG_GBC.BIN
 
 WONDERFUL_TOOLCHAIN ?= /opt/wonderful
 TARGET = wswan/medium
@@ -61,9 +64,23 @@ DEFINES		+= -DGGSWAN_GB -DGB_FAST -DGB_WS $(GBX)
 ROM		:= dist/NILESWAN/PLUG_GB.BIN
 INCLUDEDIRS	:= src/ggswan/gb/ws src/ggswan/gb/core
 SOURCEDIRS	:= src/ggswan/gb/ws
+else ifeq ($(GBC),1)
+# GBC=1: gbcswan, the Game Boy Color plugin: its own sources (src/ggswan/gbc,
+# forked from gbswan's at patch 395: GBCSWAN-DMG-SYNC.md); output:
+# dist/NILESWAN/PLUG_GBC.BIN
+NAME		:= gbcswan
+DEFINES		+= -DGGSWAN_GB -DGGSWAN_GBC -DGB_FAST -DGB_WS $(GBX)
+ROM		:= dist/NILESWAN/PLUG_GBC.BIN
+INCLUDEDIRS	:= src/ggswan/gbc/ws src/ggswan/gbc/core
+SOURCEDIRS	:= src/ggswan/gbc/ws
+GBDIR		:= src/ggswan/gbc
 else
 NAME		:= ggswan
 ROM		:= dist/NILESWAN/PLUG_GG.BIN
+endif
+# gbswan and gbcswan: the same build rules, each from its own directory
+ifeq ($(GB),1)
+GBDIR		:= src/ggswan/gb
 endif
 # make ... NILEDBG=1: the niledebug USB debugger's poll in the frame loop
 ifeq ($(NILEDBG),1)
@@ -87,10 +104,10 @@ endif
 
 SOURCES_S	:= $(shell find -L $(SOURCEDIRS) -name "*.s")
 SOURCES_C	:= $(shell find -L $(SOURCEDIRS) -name "*.c")
-ifeq ($(GB),1)
+ifneq ($(GBDIR),)
 # (the Game Boy itself: the CPU and the cartridges shared with the PC's
 # reference, and the plugin's machine)
-SOURCES_C	+= src/ggswan/gb/core/gb_cpu.c src/ggswan/gb/core/gb_cart.c src/ggswan/gb/core/gbf_hw.c
+SOURCES_C	+= $(GBDIR)/core/gb_cpu.c $(GBDIR)/core/gb_cart.c $(GBDIR)/core/gbf_hw.c
 endif
 
 WARNFLAGS	:= -Wall
@@ -128,7 +145,7 @@ $(ROM) $(ELF): $(ELF_STAGE1)
 	@echo "  ROM     $@"
 	@$(MKDIR) -p $(@D)
 	$(_V)$(BUILDROM) -o $(ROM) --output-elf $(ELF) $(BUILDROMFLAGS) $<
-ifneq ($(GB),1)
+ifeq ($(GBDIR),)
 # ggswan, smsswan, sgswan, cvswan, sfswan: the plugin ends the linear area
 # and must start in segment C000h or above (256 KiB): below are the code
 # cache (4000h-9FFFh), the block table (A000h) and the check copy (B000h,
@@ -137,13 +154,13 @@ ifneq ($(GB),1)
 	$(_V)size=$$(stat -c %s $(ROM)); if [ $$size -gt 262144 ]; then \
 		echo "$(ROM): $$size bytes, over 256 KiB"; rm -f $(ROM); exit 1; fi
 endif
-ifeq ($(GB),1)
-# gbswan: the C data must end below 0FC0h (the sound's waves are at 0FC0h,
+ifneq ($(GBDIR),)
+# gbswan (and gbcswan, for now): the C data must end below 0FC0h (the sound's waves are at 0FC0h,
 # two of the picture's maps at 1000h-1FFFh and the Game Boy's video memory
 # starts at 2000h: src/ggswan/GB-MEMORY-MAP.md)
 	$(_V)end=$$($(NM) $(ELF) | awk '$$3 == "__wf_heap_start" && $$1 != "00000000" { print $$1 }' | head -1); \
 	if [ -z "$$end" ] || [ $$((0x$$end)) -gt $$((0x0FC0)) ]; then \
-		echo "gbswan: C data end at $$end, over 0FC0h"; rm -f $(ROM); exit 1; fi
+		echo "$(NAME): C data end at $$end, over 0FC0h"; rm -f $(ROM); exit 1; fi
 # ... and the plugin ends the linear area: it must start at E000:8010h or
 # above (131056 bytes at most), over the cartridge's RAM kept with a state
 # (0000h-7FFFh) and its mark (8000h, gb_main.c ST_MARK)

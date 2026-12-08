@@ -215,7 +215,8 @@ plugin-uxnws:
 # SG-1000 one (dist/NILESWAN/PLUG_SG.BIN) and the SC-3000 + SF-7000 one
 # (dist/NILESWAN/PLUG_SF.BIN) and the ColecoVision one
 # (dist/NILESWAN/PLUG_CV.BIN); and, from sources of its own (src/ggswan/gb),
-# the Game Boy one (dist/NILESWAN/PLUG_GB.BIN); and the ZX Spectrum 48K
+# the Game Boy one (dist/NILESWAN/PLUG_GB.BIN) and the Game Boy Color one
+# (dist/NILESWAN/PLUG_GBC.BIN, src/ggswan/gbc); and the ZX Spectrum 48K
 # one (dist/NILESWAN/PLUG_ZX.BIN), on the SF-7000's build
 plugin-ggswan: libnile-medium
 	$(_V)$(MAKE) -f Makefile.ggswan --no-print-directory
@@ -225,6 +226,7 @@ plugin-ggswan: libnile-medium
 	$(_V)$(MAKE) -f Makefile.ggswan CV=1 --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan MSX=1 --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan GB=1 --no-print-directory
+	$(_V)$(MAKE) -f Makefile.ggswan GBC=1 --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan ZX=1 --no-print-directory
 	@$(MKDIR) -p dist/NILESWAN
 	@cp src/ggswan/cbios/cbios_main_msx1.rom src/ggswan/cbios/cbios_logo_msx1.rom dist/NILESWAN/
@@ -252,6 +254,7 @@ clean:
 	$(_V)$(MAKE) -f Makefile.ggswan CV=1 clean --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan MSX=1 clean --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan GB=1 clean --no-print-directory
+	$(_V)$(MAKE) -f Makefile.ggswan GBC=1 clean --no-print-directory
 	$(_V)$(MAKE) -f Makefile.ggswan ZX=1 clean --no-print-directory
 	$(_V)$(RM) $(ELF_STAGE1) $(ELF) dist/ $(BUILDDIR) compile_commands.json || true
 	$(_V)cd $(LIBNILE_PATH) && $(MAKE) TARGET=wswan/bootfriend clean

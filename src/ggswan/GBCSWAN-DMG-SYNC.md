@@ -1,13 +1,14 @@
 # gbcswan: what of gbswan's CPU and recompiler work it has
 
-gbcswan does not exist yet (Gate 0 only: `GBCSWAN-AUDIT-HEAD.md`). When
-it is forked from gbswan, the patch it is forked at is written here, and
-from then on every gbswan patch that touches `gb_drc.c`, `gb_drc_asm.s`,
+gbcswan was forked from gbswan at patch 395 (gbcswan's first patch, 396:
+`src/ggswan/gbc` = `src/ggswan/gb/ws` and `src/ggswan/gb/core` as they
+were). From then on every gbswan patch that touches `gb_drc.c`, `gb_drc_asm.s`,
 `gb_asm.s`, `core/gbf_hw.c` or the ABI gets a row: taken or not, what had
 to change, the tests, the cycles. A patch that makes gbcswan worse is not
 taken, and the reason is written.
 
-Fork point: none yet.
+Fork point: **gbswan patch 395** (commit d528657). Everything in the table
+below up to 395 is in gbcswan as it is in gbswan.
 
 | gbswan patch | what it does to the CPU side | for gbcswan? | changes needed | tests | cycles | state |
 |---|---|---|---|---|---|---|
