@@ -25,6 +25,10 @@
  * (the columns of the window's map that a Game Boy never shows are there
  * instead), and so is what is to the left of the edge behind the
  * background's color 0.
+ * Since patch 390 not so for the commonest such window, a panel at the
+ * right that is whole cells from the left and the top and stays to the
+ * picture's end (Tobu Tobu Girl's status strip): its cells are copied into
+ * screen 1's own map (make_list, strip_put), and nothing is lost.
  *
  * The background's palette is set at the lines too. Not done yet: the
  * sprites' palettes changed in the middle of the picture (the last ones
@@ -367,7 +371,8 @@ static const uint16_t shades[4] = { 0xFFF, 0xAAA, 0x555, 0x000 };
 #define BASE_BORDER 0x08        // (port 07h's low half: screen 1 at 4000h)
 static uint8_t *out;
 // what: 0 the background, 1 the window from the left edge, 2 the window
-// from further right (the background to its left)
+// from further right (the background to its left), 3 the same with the
+// window's cells put into screen 1's own map (make_list, the strip)
 static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
     uint8_t *o = out;
     // (the same line twice: the later one)
@@ -400,6 +405,8 @@ static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
             o[5] = (uint8_t) (7 - GB_X0) - s->wx;
             o[6] = win_y - line;
             o[7] = GB_X0 + s->wx - 8;
+        } else if (what == 3) {
+            o[7] = GB_X0 + s->wx - 8;
         }
     }
     o[4] = ctrl;
@@ -412,7 +419,39 @@ static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
 }
 
 // the frame's changes as the interrupts' list
+// A window to the right of the background on the same lines, when it is
+// a whole number of cells from the left edge and from the top and stays
+// as it is to the picture's end (a status panel at the side: Tobu Tobu
+// Girl's): its cells are copied into screen 1's own map, where they are
+// on the Game Boy's screen, and the background on screen 2 is cut at the
+// window's edge. Screen 1 stays as it is otherwise: black at the sides,
+// clear to the left of the panel - what == 2 shows the window's whole map
+// there, through the background's color 0 and at the sides.
+// strip_*: the cells now in screen 1's map (strip_n columns from strip_c,
+// from the row strip_r down; strip_n 0: none), strip_ok: this frame's
+// list is being made that way; strip_bad: tried, and the window was not
+// the same all the way.
+static uint8_t strip_c, strip_r, strip_n, strip_ok, strip_bad;
+static uint8_t strip_wx, strip_lcdc, strip_top;
+__attribute__((noinline)) static void strip_clear(void) {
+    for (uint8_t r = strip_r; r < 18; r++)
+        for (uint8_t c = strip_c; c < strip_c + strip_n; c++)
+            SCR1[r * 32 + c] = 0x2000 | 511 | (4 << 9);
+    strip_n = 0;
+}
+__attribute__((noinline)) static void strip_put(void) {
+    uint8_t c0 = 4 + ((strip_wx - 7) >> 3), n = 24 - c0, r0 = strip_top >> 3;
+    if (strip_n && (strip_c != c0 || strip_r != r0)) strip_clear();
+    const uint16_t *m = (strip_lcdc & 0x10 ? MAPS : MAPS_88) + (strip_lcdc & 0x40 ? 0x400 : 0);
+    for (uint8_t r = r0; r < 18; r++)
+        for (uint8_t c = 0; c < n; c++)
+            SCR1[r * 32 + c0 + c] = m[(r - r0) * 32 + c];
+    strip_c = c0; strip_r = r0; strip_n = n;
+}
 static void make_list(void) {
+    strip_ok = 0;
+    strip_bad = 0;
+again:
     out = list_made;
     uint8_t win_at = 0xFF;      // the line WY was met at
     uint8_t win_y = 0;          // the window's own line counter
@@ -423,6 +462,12 @@ static void make_list(void) {
         if (win_at == 0xFF && s->wy >= from && s->wy < to) win_at = s->wy;
         bool shown = (s->lcdc & 0x21) == 0x21 && s->wx < 167 && win_at != 0xFF;
         if (!shown) {
+            if (strip_ok) {
+                // (the window gone before the picture's end: not a strip)
+                strip_bad = 1;
+                strip_ok = 0;
+                goto again;
+            }
             if (plain && s->lcdc == s[-1].lcdc && s->bgp == s[-1].bgp) {
                 // Only the scroll has changed (a wave: ZAS's logo, a
                 // change at every line): a short entry, the line and
@@ -446,11 +491,35 @@ static void make_list(void) {
             plain = false;
             uint8_t w = win_at > from ? win_at : from;
             if (w > from) emit(from, s, 0, 0);
-            emit(w, s, s->wx > 7 ? 2 : 1, win_y);
+            uint8_t what = s->wx > 7 ? 2 : 1;
+            if (what == 2 && !strip_bad) {
+                if (!strip_ok) {
+                    // (the first lines of the window: is it a strip?)
+                    if (!((s->wx - 7) & 7) && !(w & 7) && win_y == 0 && s->wx < 160) {
+                        strip_ok = 1;
+                        strip_wx = s->wx; strip_lcdc = s->lcdc & 0x50; strip_top = w;
+                    } else {
+                        strip_bad = 1;
+                    }
+                } else if (s->wx != strip_wx || (s->lcdc & 0x50) != strip_lcdc) {
+                    strip_bad = 1;
+                    strip_ok = 0;
+                    goto again;
+                }
+                if (strip_ok) what = 3;
+            } else if (strip_ok) {
+                // (the window from the left edge further down: not a strip)
+                strip_bad = 1;
+                strip_ok = 0;
+                goto again;
+            }
+            emit(w, s, what, win_y);
             win_y += to - w;
         }
     }
     out[0] = 0xFF;
+    if (strip_ok) strip_put();
+    else if (strip_n) strip_clear();
 }
 
 // the sprites' palettes (the background's is in the lists: it may change
@@ -749,6 +818,7 @@ void gbv_reset(void) {
     for (uint8_t r = 0; r < 32; r++)
         for (uint8_t c = 0; c < 32; c++)
             SCR1[r * 32 + c] = 0x2000 | 511 | ((c >= 4 && c < 24 ? 4 : 1) << 9);
+    strip_n = 0;
     for (uint8_t i = 0; i < 4; i++) {
         WS_DISPLAY_COLOR_MEM(1)[i] = i == 1 ? 0xFFF : 0x000;    // (color 1: the figures' white)
         WS_DISPLAY_COLOR_MEM(4)[i] = 0xFFF;
