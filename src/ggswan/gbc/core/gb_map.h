@@ -26,4 +26,13 @@
 #define GB_HRAM     (0xFF80 - GB_OFS)       // the high RAM
 #define GB_IE       (0xFFFF - GB_OFS)       // IE
 
+// libnile's disk buffer (512 bytes: a card sector read by general DMA,
+// storage/nile_disk_read_inner.s). libnile links its own, weak, at 4000h -
+// gbswan's screen 1, and the Color's tiles 0-15 - so gbcswan gives it a
+// place of its own (gb_asm.s): the top of DRC_EBUF (8000h-8FFFh,
+// gb_drc.c), free whenever no block is being made, and no file is read or
+// written while one is. Not ST_BUF's 9000h-97FFh: both are in use while a
+// state's file is.
+#define GB_DISKBUF  0x8E00
+
 #endif

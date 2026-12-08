@@ -15,6 +15,10 @@
 
     .section .text, "ax"
 
+// libnile's disk buffer, given its place (gb_map.h; the Makefile checks it)
+    .global nilefs_gdma_scratch_buffer
+    .set nilefs_gdma_scratch_buffer, GB_DISKBUF
+
 /*
  * The Game Boy's video memory is put at 2000h-3FFFh of the internal RAM
  * (the WonderSwan Color's first bank of 2 bpp tiles), where the C library

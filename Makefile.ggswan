@@ -167,6 +167,13 @@ ifneq ($(GBDIR),)
 	$(_V)size=$$(stat -c %s $(ROM)); if [ $$size -gt 131056 ]; then \
 		echo "$(ROM): $$size bytes, over 131056 (it would reach E000:8010h)"; rm -f $(ROM); exit 1; fi
 endif
+ifeq ($(GBC),1)
+# gbcswan: libnile's disk buffer must be the plugin's own (gb_map.h
+# GB_DISKBUF), not libnile's weak one at 4000h, where the Color's tiles are
+	$(_V)buf=$$($(NM) $(ELF) | awk '$$3 == "nilefs_gdma_scratch_buffer" { print $$1 }' | head -1); \
+	if [ -z "$$buf" ] || [ $$((0x$$buf)) -lt $$((0x8000)) ]; then \
+		echo "gbcswan: libnile's disk buffer at $$buf, below 8000h"; rm -f $(ROM); exit 1; fi
+endif
 
 $(ELF_STAGE1): $(OBJS)
 	@echo "  LD      $@"
