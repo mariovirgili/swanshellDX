@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Makes a Game Boy test ROM for the STAT interrupt (patch 385): 28 mixes
-of its sources (mode 0, 1, 2, LYC), of LYC and of the timer, each run for
+"""Makes a Game Boy test ROM for the STAT interrupt (patch 385): 36 mixes
+of its sources (mode 0, 1, 2, LYC), of LYC and of the timer (TAC, TMA), each run for
 three frames twice, the program waiting in HALT and in a loop. The STAT
 handler counts and sums LY and STAT, the timer's counts; five bytes a phase
 are left at C300h. Two builds are compared by the work RAM at the end:
   mkgbstattest.py stattest.gb
-  GBRUN_GBTIME=1 GBRUN_DUMPW=a.bin gbrun.py old.elf stattest.gb 175
-  GBRUN_GBTIME=1 GBRUN_DUMPW=b.bin gbrun.py new.elf stattest.gb 175
+  GBRUN_GBTIME=1 GBRUN_DUMPW=a.bin gbrun.py old.elf stattest.gb 222
+  GBRUN_GBTIME=1 GBRUN_DUMPW=b.bin gbrun.py new.elf stattest.gb 222
 SPDX-License-Identifier: GPL-3.0-or-later"""
 import sys
 rom=bytearray([0xFF])*0x8000
@@ -14,7 +14,9 @@ def put(a,b):
     rom[a:a+len(b)]=bytes(b); return a+len(b)
 phases=[(0x08,0,0),(0x08,20,0),(0x48,20,0),(0x48,0,0),(0x48,0x90,0),(0x48,153,0),(0x48,150,0),(0x48,143,0),(0x48,144,0),(0x48,145,0),
         (0x18,0,0),(0x58,50,0),(0x58,145,0),(0x58,0,0),(0x08,0,5),(0x48,60,5),(0x18,0,4),(0x18,0,7),(0x28,0,0),(0x68,10,0),(0x10,0,0),
-        (0x50,30,0),(0x40,77,0),(0x78,3,5),(0x38,0,0),(0x08,200,6),(0x48,1,0),(0x00,0,5)]
+        (0x50,30,0),(0x40,77,0),(0x78,3,5),(0x38,0,0),(0x08,200,6),(0x48,1,0),(0x00,0,5),
+        # (with TMA: the timer's overflow every few lines, between and at the lines' ends)
+        (0x08,0,5,0xE4),(0x08,0,5,0xC7),(0x18,0,6,0xF9),(0x08,0,7,0xFE),(0x18,0,4,0xFF),(0x08,0,5,0x00),(0x48,30,5,0xE4),(0x08,0,6,0x80)]
 put(0x40,[0xC3,0x80,0x01])   # jp vbl
 put(0x48,[0xC3,0x90,0x01])   # jp stat
 put(0x50,[0xC3,0xB0,0x01])   # jp timer
@@ -42,7 +44,7 @@ e(0x47)                                    # ld b,a (STAT)
 e(0x2A,0xE0,0x45)                          # LYC
 e(0x2A,0xE0,0x07)                          # TAC
 e(0x2A,0x4F)                               # ld c,a (wait mode: 0 halt, 1 busy)
-e(0xAF,0xE0,0x05,0xE0,0x06)                # TIMA = TMA = 0
+e(0x2A,0xE0,0x06,0xE0,0x05)                # TMA, TIMA
 e(0x78,0xE0,0x41)                          # STAT
 e(0xAF,0xEA,0x00,0xC0,0xEA,0x02,0xC0,0xEA,0x04,0xC0,0xEA,0x05,0xC0,0xEA,0x06,0xC0)
 e(0xE0,0x0F)                               # IF = 0
@@ -65,7 +67,7 @@ e(0x18,rel&0xFF)
 put(0x200,c)
 t=[]
 for mode in (0,1):
-    for s,l,tac in phases: t+= [s,l,tac,mode]
+    for ph in phases: t += [ph[0], ph[1], ph[2], mode, ph[3] if len(ph) > 3 else 0]
 t.append(0xFF)
 put(0x3000,t)
 open(sys.argv[1],'wb').write(rom)

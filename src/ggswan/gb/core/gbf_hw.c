@@ -45,7 +45,7 @@ uint8_t gbf_vbl_done;           // this frame's vertical blank was begun
 // is mode 0's interrupt at a line's end and nothing else; cleared here
 // wherever what it rests on changes and sched_any is not come to)
 uint8_t gbf_m0_ev;
-uint16_t gbf_m0_pos;
+uint16_t gbf_m0_pos, gbf_m0_lim;
 #define M0_EV_OFF() (gbf_m0_ev = 0)
 #else
 #define M0_EV_OFF()

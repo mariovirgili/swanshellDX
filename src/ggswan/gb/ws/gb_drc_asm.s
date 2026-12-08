@@ -379,23 +379,22 @@ s_exit_top:
 .Ls_exit_slow_j:
     jmp s_exit_slow
 // An event that is mode 0's interrupt at a line's end and nothing else
-// (gbf_m0_ev and gbf_m0_pos: gb_asm.s, sched_any), not the picture's last
-// line's: done here - the interrupt asked for, the next event a line
+// (gbf_m0_ev, gbf_m0_pos and gbf_m0_lim: gb_asm.s, sched_any), not the
+// picture's last line's: done here - the interrupt asked for, the next event a line
 // later (what gbf_hw.c's event() and schedule() come to: nothing else is
-// on; gbf_tim_last is not brought up, the timer being off - it is set
-// again before the timer is ever turned on). A program with an interrupt
-// at every line (G-ZERO's road) spent half its time between here and C.
+// due before gbf_m0_lim; TIMA and gbf_tim_last are not brought up - they
+// are whenever they are read, written or due, from gbf_tim_last). A
+// program with an interrupt at every line (G-ZERO's road, Cave Noire's
+// screen) spent half its time between here and C.
 // (Here, for the jumps to and from it to be short ones.)
 .Ls_exit_m0:
     mov si, [gbf_ev_pos]
     cmp si, [gbf_m0_pos]
     jne .Ls_exit_evc
-    cmp si, 143 * 114
-    jae .Ls_exit_evc
     mov di, si
     sub di, [gbf_cyc]           // the frame's cycle now
-    cmp di, 144 * 114 + 1
-    jae .Ls_exit_evc            // (the vertical blank has come meanwhile)
+    cmp di, [gbf_m0_lim]
+    jae .Ls_exit_evc            // (the picture's last line, or the timer's overflow near)
     or byte ptr [0x9F0F], 2
     mov [gbf_stat_done], si
     add si, 114

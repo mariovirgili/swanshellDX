@@ -696,10 +696,56 @@ sched_any:
     mov byte ptr [gbf_m0_ev], 0
     test al, 0x60
     jnz sched_m2
-    test byte ptr [0x9F07], 4
-    jnz sched_m2
     cmp byte ptr [gbf_vbl_done], 0
     jne sched_m2
+    // gbf_m0_lim: the routine does the event only while the frame's
+    // cycle is below it - the last line's 63rd (that line's event is
+    // followed by the vertical blank's: C's), or, the timer on, 114
+    // before the cycle TIMA overflows at (the event after would be the
+    // timer's, or the timer's interrupt due at this one: C's then, with
+    // timer_sync; the routine leaves TIMA and gbf_tim_last alone, which
+    // changes nothing: they are brought up from gbf_tim_last whenever
+    // they are read, written or due). That cycle from gbf_tim_last, not
+    // from now: TIMA is as it was then. 8000h cycles or more away, or
+    // behind: taken for due (the routine never does the event).
+    mov word ptr [gbf_m0_lim], 143 * LINE_MC + 63
+    test byte ptr [0x9F07], 4
+    jz 3f
+    push ax
+    push cx
+    push dx
+    mov cl, [0x9F07]
+    and cl, 3
+    shl cl, 1
+    jnz 1f
+    mov cl, 8
+1:
+    mov ax, [gbf_tim_last]
+    shr ax, cl
+    mov dx, 0x100
+    sub dl, [0x9F05]
+    sbb dh, 0
+    add ax, dx                          // TIMA's steps at the overflow
+    shl ax, cl
+    sub ax, [gbf_div_off]
+    sub ax, si                          // cycles from now
+    cmp ax, 0x8000
+    jae 2f
+    sub ax, LINE_MC
+    jb 2f
+    add ax, si
+    cmp ax, 143 * LINE_MC + 63
+    jae 1f
+    mov [gbf_m0_lim], ax
+    jmp 1f
+    nop                                 // (never run: an even number of bytes added here, what follows at the addresses' parity it had)
+2:
+    mov word ptr [gbf_m0_lim], 0
+1:
+    pop dx
+    pop cx
+    pop ax
+3:
     inc byte ptr [gbf_m0_ev]
 sched_m2:
     test al, 0x20
