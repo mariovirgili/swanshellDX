@@ -129,6 +129,10 @@ static void text_init(void) {
     text_row = 1;
 }
 
+// a string literal in the ROM, not in the internal RAM's C data (gbcswan:
+// the C data must end by 0E00h, gb_map.h)
+#define FS(s) ({ static const char __far fs_s_[] = s; fs_s_; })
+
 static void text_put(uint8_t row, uint8_t col, const char __far *s) {
     for (; *s && col < 28; s++, col++) {
         char c = *s;
@@ -252,7 +256,7 @@ static void wait_vblank(void) {
 // the reason, then A: back to the menu
 static void fail(const char __far *what, uint32_t v) {
     text_hex(what, v);
-    text_print("A: BACK TO THE MENU");
+    text_print(FS("A: BACK TO THE MENU"));
     while (ws_keypad_scan() & WS_KEY_A) wait_vblank();
     while (!(ws_keypad_scan() & WS_KEY_A)) wait_vblank();
     leave();
@@ -350,21 +354,21 @@ static void hw_hex2(uint8_t row, const char __far *label, uint16_t a, uint16_t b
 #define BN_TESTS 15
 static void hw_bench(void) {
     struct { const uint8_t __far *body; uint8_t len, copies; const char __far *name; } t[BN_TESTS] = {
-        { bn_mix, sizeof(bn_mix), 16, "MIX" },
-        { bn_jmp8, sizeof(bn_jmp8), 64, "JMP8" },
-        { bn_jmp16, sizeof(bn_jmp16), 64, "JMP16" },
-        { bn_call, sizeof(bn_call), 32, "CALL" },
-        { bn_rd_iram, sizeof(bn_rd_iram), 64, "RD IRAM" },
-        { bn_rd_sram, sizeof(bn_rd_sram), 64, "RD SRAM" },
-        { bn_wr_sram, sizeof(bn_wr_sram), 64, "WR SRAM" },
-        { bn_out, sizeof(bn_out), 64, "OUT D2" },
-        { bn_nop, sizeof(bn_nop), 128, "NOP" },
-        { bn_pushpop, sizeof(bn_pushpop), 64, "PUSHPOP" },
-        { bn_callret, sizeof(bn_callret), 32, "CALLRET" },
-        { bn_in, sizeof(bn_in), 64, "IN D2" },
-        { bn_rdw, sizeof(bn_rdw), 64, "RD WORD" },
-        { bn_rdwo, sizeof(bn_rdwo), 64, "RD W ODD" },
-        { bn_shl4, sizeof(bn_shl4), 64, "SHL 4" },
+        { bn_mix, sizeof(bn_mix), 16, FS("MIX") },
+        { bn_jmp8, sizeof(bn_jmp8), 64, FS("JMP8") },
+        { bn_jmp16, sizeof(bn_jmp16), 64, FS("JMP16") },
+        { bn_call, sizeof(bn_call), 32, FS("CALL") },
+        { bn_rd_iram, sizeof(bn_rd_iram), 64, FS("RD IRAM") },
+        { bn_rd_sram, sizeof(bn_rd_sram), 64, FS("RD SRAM") },
+        { bn_wr_sram, sizeof(bn_wr_sram), 64, FS("WR SRAM") },
+        { bn_out, sizeof(bn_out), 64, FS("OUT D2") },
+        { bn_nop, sizeof(bn_nop), 128, FS("NOP") },
+        { bn_pushpop, sizeof(bn_pushpop), 64, FS("PUSHPOP") },
+        { bn_callret, sizeof(bn_callret), 32, FS("CALLRET") },
+        { bn_in, sizeof(bn_in), 64, FS("IN D2") },
+        { bn_rdw, sizeof(bn_rdw), 64, FS("RD WORD") },
+        { bn_rdwo, sizeof(bn_rdwo), 64, FS("RD W ODD") },
+        { bn_shl4, sizeof(bn_shl4), 64, FS("SHL 4") },
     };
     // the pages: a header and up to seven tests each, on every other row
     // from the second (test | 80h: with the cartridge's waits off, port 60h
@@ -397,9 +401,9 @@ static void hw_bench(void) {
             uint16_t c = bn_time(BENCH_SEG, BENCH_OFF);
             outportb(0x60, m);
             hw_hex2(3 + k * 2, t[i].name, a, c);
-            if (fast) hw_put(3 + k * 2, 10, "F");
+            if (fast) hw_put(3 + k * 2, 10, FS("F"));
         }
-        hw_put(1, 24, "ST");
+        hw_put(1, 24, FS("ST"));
         while (!(ws_keypad_scan() & WS_KEY_START)) wait_vblank();
         while (ws_keypad_scan()) wait_vblank();
     }
@@ -448,35 +452,35 @@ static void hw_test(uint16_t old_mask) {
 
     // (every other row, from the second to the sixteenth: the first row
     // is cut on Gio's console and rows next to each other run together)
-    hw_put(1, 1, "GBSWAN HW TEST 3");
-    hw_hex(3, "BEFORE 60", mode_before);
-    hw_hex(5, "MODE 60", inportb(0x60));
-    hw_hex(7, "EARLY", (uint16_t) early_now << 8 | early_later);
-    hw_put(9, 1, "BANK");
+    hw_put(1, 1, FS("GBSWAN HW TEST 3"));
+    hw_hex(3, FS("BEFORE 60"), mode_before);
+    hw_hex(5, FS("MODE 60"), inportb(0x60));
+    hw_hex(7, FS("EARLY"), (uint16_t) early_now << 8 | early_later);
+    hw_put(9, 1, FS("BANK"));
     {   // 'A' is font_chars[11]
         map[9 * 32 + 14] = 0x2000 | (384 + 11);
     }
-    hw_hex(11, "LIN C0", inportb(0xC0));
-    hw_hex(13, "MASK", old_mask);
+    hw_hex(11, FS("LIN C0"), inportb(0xC0));
+    hw_hex(13, FS("MASK"), old_mask);
     // at least three seconds, then START
-    hw_put(15, 1, "WAIT");
+    hw_put(15, 1, FS("WAIT"));
     for (uint8_t i = 0; i < 225; i++) wait_vblank();
-    hw_put(15, 1, "PRESS START");
+    hw_put(15, 1, FS("PRESS START"));
     while (!(ws_keypad_scan() & WS_KEY_START)) wait_vblank();
     while (ws_keypad_scan()) wait_vblank();
 
     for (uint16_t i = 0; i < 32 * 32; i++) map[i] = 384;
-    hw_put(1, 1, "GBSWAN HW TEST 3B");
+    hw_put(1, 1, FS("GBSWAN HW TEST 3B"));
     // a place read through the linear area (segment 4000h), as the
     // recompiler's (written there, it read back unchanged on the console,
     // test 2; not written any more: gbrun.py stops at such a write)
     volatile uint8_t __far *p = MK_FP(0x4000, 0x0123);
     uint8_t a0 = *p;
-    hw_hex(3, "LIN READ", a0);
+    hw_hex(3, FS("LIN READ"), a0);
     // the same place written through the RAM window (flash on), bank as
     // ggswan works it out, and read through the linear area
     uint16_t bank = (((uint16_t) inportb(0xC0) << 4) | 4) & (old_mask & NILE_SEG_MASK_ROM_MASK);
-    hw_hex(5, "BANK OF 4000", bank);
+    hw_hex(5, FS("BANK OF 4000"), bank);
     uint8_t b0 = *p;
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, bank);
@@ -484,12 +488,12 @@ static void hw_test(uint16_t old_mask) {
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, 0);
     uint8_t b1 = *p;
-    hw_hex(7, "RAM WRITE", (uint16_t) b0 << 8 | b1);        // works: they differ by 5Ah
+    hw_hex(7, FS("RAM WRITE"), (uint16_t) b0 << 8 | b1);        // works: they differ by 5Ah
     // the internal RAM above 4000h
     volatile uint8_t *q = (volatile uint8_t*) 0x9000;
     *q = 0xA5;
-    hw_hex(9, "IRAM 9000", *q);
-    hw_put(15, 1, "PRESS START");
+    hw_hex(9, FS("IRAM 9000"), *q);
+    hw_put(15, 1, FS("PRESS START"));
     while (!(ws_keypad_scan() & WS_KEY_START)) wait_vblank();
     while (ws_keypad_scan()) wait_vblank();
     hw_bench();
@@ -538,9 +542,9 @@ static uint16_t lin_move(uint16_t mask_now) {
 
 static void load_rom(void) {
     int16_t result = f_open(&fp, rom_path, FA_READ | FA_OPEN_EXISTING);
-    if (result != FR_OK) fail("OPEN", result);
+    if (result != FR_OK) fail(FS("OPEN"), result);
     uint32_t size = f_size(&fp);
-    text_kb("SIZE", size);
+    text_kb(FS("SIZE"), size);
 
     // FatFs must run with the RAM window on SRAM (it uses the IPC bank):
     // 8 KiB at a time into the internal RAM (6000h, the Game Boy's work
@@ -551,19 +555,19 @@ static void load_rom(void) {
         unsigned int br = 0;
         if (done < size) {
             result = f_read(&fp, buf, 0x2000, &br);
-            if (result != FR_OK) fail("READ", result);
+            if (result != FR_OK) fail(FS("READ"), result);
         }
         if (br < 0x2000) memset(buf + br, 0xFF, 0x2000 - br);
         if (done == 0) {
             // the header: what cartridge it is
             uint8_t err = gb_cart_header(buf, size);
-            if (err == 1) fail("ROM SIZE", size);
-            if (err == 2) fail("CARTRIDGE TYPE", buf[0x147]);
-            if (err == 3) fail("GAME BOY COLOR ONLY", buf[0x143]);
-            if (gb.rom_banks > rom_max_banks) fail("ROM TOO BIG", size);
-            if (gb.ram_banks > 4) fail("RAM OVER 32 KB", gb.ram_banks);
+            if (err == 1) fail(FS("ROM SIZE"), size);
+            if (err == 2) fail(FS("CARTRIDGE TYPE"), buf[0x147]);
+            if (err == 3) fail(FS("GAME BOY COLOR ONLY"), buf[0x143]);
+            if (gb.rom_banks > rom_max_banks) fail(FS("ROM TOO BIG"), size);
+            if (gb.ram_banks > 4) fail(FS("RAM OVER 32 KB"), gb.ram_banks);
             total = (uint32_t) gb.rom_banks << 14;
-            text_hex("CARTRIDGE", buf[0x147]);
+            text_hex(FS("CARTRIDGE"), buf[0x147]);
         }
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
         outportw(WS_CART_EXTBANK_RAM_PORT, done >> 16);
@@ -578,7 +582,7 @@ static void load_rom(void) {
     outportw(WS_CART_EXTBANK_ROM0_PORT, (done - 0x2000) >> 16);
     const uint8_t __far *chk = MK_FP(0x2000, (uint16_t) (done - 0x2000));
     for (uint16_t i = 0; i < 0x2000; i++)
-        if (chk[i] != buf[i]) fail("PSRAM MAP", done);
+        if (chk[i] != buf[i]) fail(FS("PSRAM MAP"), done);
 }
 
 /* ---- the keys ---- */
@@ -589,18 +593,21 @@ static uint8_t exit_held;
  * START + A held half a second keeps the machine as it is, START + B
  * brings it back. What is kept: the whole internal RAM but the vectors
  * (the Game Boy's registers, memory, video memory and what the plugin
- * keeps of them: GB-MEMORY-MAP.md), in the PSRAM bank behind segment
- * D000h, and the cartridge's RAM (32 KiB) in the one behind E000h - two
- * banks of the linear area the recompiler does not use. Not the SRAM:
+ * keeps of them: GB-MEMORY-MAP.md), in PSRAM bank GB_ST_BANK, and the
+ * cartridge's RAM (32 KiB) in GB_ST_BANK2 (gb_map.h): outside the linear
+ * area since gbcswan's patch 399 (its segment D000h holds the picture's
+ * lists), so read and written through the RAM window only. Not the SRAM:
  * that is the cartridge's RAM, which the menu writes to the .sav file.
  * Kept and brought back between two frames, in gb_emulate, where
  * nothing translated is being run; what was translated is then
  * forgotten (it is made again as the game goes on). */
-#define ST_SEG  0xD000u
-#define ST_SEG2 0xE000u
-#define ST_MARK ((const uint32_t __far*) MK_FP(ST_SEG2, 0x8000))   // (read here, written by st_mark)
 static void st_mark(uint32_t v) {
-    gbd_lin_put(ST_SEG2, 0x8000, &v, 4);
+    gbd_ps_put(GB_ST_BANK2, 0x8000, &v, 4);
+}
+static uint32_t st_mark_get(void) {
+    uint32_t v;
+    gbd_ps_get(GB_ST_BANK2, 0x8000, &v, 4);
+    return v;
 }
 #define ST_MAGIC 0x54534247ul           // "GBST"
 // FatFs's volume while a state is brought back: in the PSRAM bank 73h,
@@ -641,11 +648,11 @@ static uint8_t state_file_write(void) {
     if (f_write(&fp, ST_BUF, 16, &bw) != FR_OK || bw != 16) bad = 1;
     for (uint8_t part = 0; part < 2 && !bad; part++) {
         uint16_t off = part ? 0 : 0x0040;
-        uint16_t seg = part ? ST_SEG2 : ST_SEG;
+        uint8_t bank = part ? GB_ST_BANK2 : GB_ST_BANK;
         uint32_t left = part ? 0x8000ul : 0xFFC0ul;
         while (left && !bad) {
             uint16_t n = left > 0x800 ? 0x800 : (uint16_t) left;
-            _fmemcpy(ST_BUF, MK_FP(seg, off), n);
+            gbd_ps_get(bank, off, ST_BUF, n);
             if (f_write(&fp, ST_BUF, n, &bw) != FR_OK || bw != n) bad = 1;
             off += n;
             left -= n;
@@ -667,12 +674,12 @@ static void state_file_read(void) {
         if (buf[i] != h[i]) bad = 1;
     for (uint8_t part = 0; part < 2 && !bad; part++) {
         uint16_t off = part ? 0 : 0x0040;
-        uint16_t seg = part ? ST_SEG2 : ST_SEG;
+        uint8_t bank = part ? GB_ST_BANK2 : GB_ST_BANK;
         uint32_t left = part ? 0x8000ul : 0xFFC0ul;
         while (left && !bad) {
             uint16_t n = left > 0x2000 ? 0x2000 : (uint16_t) left;
             if (f_read(&fp, buf, n, &br) != FR_OK || br != n) bad = 1;
-            gbd_lin_put(seg, off, buf, n);
+            gbd_ps_put(bank, off, buf, n);
             off += n;
             left -= n;
         }
@@ -697,7 +704,7 @@ static void state_path(void) {
 static void cfg_io_end(void);
 static void state_save(void) {
     ia16_disable_irq();
-    gbd_lin_put(ST_SEG, 0x0040, MK_FP(0x0000, 0x0040), 0xFFC0);
+    gbd_ps_put(GB_ST_BANK, 0x0040, MK_FP(0x0000, 0x0040), 0xFFC0);
     // the cartridge's RAM and the PSRAM are both reached through the RAM
     // window: 2 KiB at a time through the internal RAM (ST_BUF: as it was,
     // it is in the copy just made)
@@ -705,17 +712,17 @@ static void state_save(void) {
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
         outportw(WS_CART_EXTBANK_RAM_PORT, 0);
         _fmemcpy(ST_BUF, MK_FP(0x1000, off), 0x800);
-        gbd_lin_put(ST_SEG2, off, ST_BUF, 0x800);
+        gbd_ps_put(GB_ST_BANK2, off, ST_BUF, 0x800);
     }
-    _fmemcpy(ST_BUF, MK_FP(ST_SEG, (uint16_t) ST_BUF), 0x800);
+    gbd_ps_get(GB_ST_BANK, (uint16_t) ST_BUF, ST_BUF, 0x800);
     gbf_plat_ram();
     st_mark(ST_MAGIC);
     ia16_enable_irq();
-    gbv_note("SAVE");
+    gbv_note(FS("SAVE"));
     // the file (a second or so: the WonderSwan's sound off meanwhile)
     uint8_t snd = inportb(WS_SOUND_CH_CTRL_PORT);
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
-    if (state_file_write()) gbv_note("FILE");       // (kept in memory, not on the card)
+    if (state_file_write()) gbv_note(FS("FILE"));       // (kept in memory, not on the card)
     dyn_save();
     cfg_io_end();       // (the card's driver moved the cartridge's windows: patch 342)
     outportb(WS_SOUND_CH_CTRL_PORT, snd);
@@ -723,8 +730,8 @@ static void state_save(void) {
 }
 
 static void state_load(void) {
-    if (*ST_MARK != ST_MAGIC) {
-        gbv_note("NONE");
+    if (st_mark_get() != ST_MAGIC) {
+        gbv_note(FS("NONE"));
         return;
     }
     ia16_disable_irq();
@@ -732,15 +739,25 @@ static void state_load(void) {
     gbd_lin_put(DYN_LSEG, ST_KEEP_OFF, &fs, sizeof(fs));
     uint16_t dyn_n = gbd_dyn_n;     // (the .dyn's list goes on: it is not the state's)
     // (the stack, D000h-D7FFh, is this function's)
-    _fmemcpy(MK_FP(0x0000, 0x0040), MK_FP(ST_SEG, 0x0040), 0xD000 - 0x0040);
-    _fmemcpy(MK_FP(0x0000, 0xD800), MK_FP(ST_SEG, 0xD800), 0x2800);
+    // (the copy brings back the C data too, lin_prev among them: the
+    // windows are set again below, gbf_plat_map)
+    gbd_ps_open(GB_ST_BANK);
+    _fmemcpy(MK_FP(0x0000, 0x0040), MK_FP(0x1000, 0x0040), 0xD000 - 0x0040);
+    _fmemcpy(MK_FP(0x0000, 0xD800), MK_FP(0x1000, 0xD800), 0x2800);
+    gbd_lin_close();
     gbd_lin_open(DYN_LSEG);
     _fmemcpy(&fs, MK_FP(0x1000, ST_KEEP_OFF), sizeof(fs));
     gbd_lin_close();
     gbd_dyn_n = dyn_n;
-    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-    outportw(WS_CART_EXTBANK_RAM_PORT, 0);
-    _fmemcpy(MK_FP(0x1000, 0), MK_FP(ST_SEG2, 0), 0x8000);
+    // the cartridge's RAM: PSRAM and SRAM are both behind the RAM window,
+    // so 2 KiB at a time through ST_BUF, then ST_BUF itself again
+    for (uint16_t off = 0; off < 0x8000; off += 0x800) {
+        gbd_ps_get(GB_ST_BANK2, off, ST_BUF, 0x800);
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+        outportw(WS_CART_EXTBANK_RAM_PORT, 0);
+        _fmemcpy(MK_FP(0x1000, off), ST_BUF, 0x800);
+    }
+    gbd_ps_get(GB_ST_BANK, (uint16_t) ST_BUF, ST_BUF, 0x800);
     gbf_plat_map();
     gbd_flush();
     gb_sound_resync();          // (its record of the sound ports is the saved one: write them all again)
@@ -752,7 +769,7 @@ static void state_load(void) {
     exit_held = 0;
     ia16_enable_irq();
     gbv_resync();
-    gbv_note("LOAD");
+    gbv_note(FS("LOAD"));
 }
 
 void gb_frame_keys(void) {
@@ -857,11 +874,11 @@ enum { MI_PAGE_VIDEO = 1, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAG
        MI_REFRESH, MI_PROF_SAVE, MI_BORDER, MI_PALETTE };
 static const char __far *palette_name(uint8_t n) {
     switch (n) {
-    case 1: return "GREEN";
-    case 2: return "POCKET";
-    case 3: return "LIGHT";
-    case 4: return "SOFT";
-    default: return "GREY";
+    case 1: return FS("GREEN");
+    case 2: return FS("POCKET");
+    case 3: return FS("LIGHT");
+    case 4: return FS("SOFT");
+    default: return FS("GREY");
     }
 }
 static uint8_t cfg_game;
@@ -897,25 +914,25 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
 }
 static const char __far *menu_label(uint8_t item) {
     switch (item) {
-    case MI_PAGE_VIDEO: return "VIDEO";
-    case MI_PAGE_AUDIO: return "AUDIO";
-    case MI_PAGE_STATES: return "STATES";
-    case MI_PAGE_OPTIONS: return "OPTIONS";
-    case MI_PAGE_ABOUT: return "ABOUT";
-    case MI_FRAMESKIP: return "FRAMESKIP";
-    case MI_REFRESH: return "REFRESH";
-    case MI_PROFILER: return "PROFILER";
-    case MI_PROF_SAVE: return "PROFILER SAVE";
-    case MI_BORDER: return "BORDER";
-    case MI_PALETTE: return "PALETTE";
-    case MI_VOLUME: return "VOLUME";
-    case MI_SOUND: return "SOUND";
-    case MI_SAVE: return "SAVE";
-    case MI_LOAD: return "LOAD";
-    case MI_SCOPE: return "SETTINGS FOR";
-    case MI_DEFAULTS: return "RESET TO DEFAULTS";
+    case MI_PAGE_VIDEO: return FS("VIDEO");
+    case MI_PAGE_AUDIO: return FS("AUDIO");
+    case MI_PAGE_STATES: return FS("STATES");
+    case MI_PAGE_OPTIONS: return FS("OPTIONS");
+    case MI_PAGE_ABOUT: return FS("ABOUT");
+    case MI_FRAMESKIP: return FS("FRAMESKIP");
+    case MI_REFRESH: return FS("REFRESH");
+    case MI_PROFILER: return FS("PROFILER");
+    case MI_PROF_SAVE: return FS("PROFILER SAVE");
+    case MI_BORDER: return FS("BORDER");
+    case MI_PALETTE: return FS("PALETTE");
+    case MI_VOLUME: return FS("VOLUME");
+    case MI_SOUND: return FS("SOUND");
+    case MI_SAVE: return FS("SAVE");
+    case MI_LOAD: return FS("LOAD");
+    case MI_SCOPE: return FS("SETTINGS FOR");
+    case MI_DEFAULTS: return FS("RESET TO DEFAULTS");
     }
-    return "";
+    return FS("");
 }
 // the profiler: 0 off, 1 on (all of it), 2 the FPS only
 static uint8_t prof_level(void) {
@@ -1139,10 +1156,10 @@ static void cfg_store(void) {
 static void menu_draw(uint8_t page, uint8_t sel) {
     uint8_t it[8];
     menu_clear();
-    menu_put(1, 2, page == MP_VIDEO ? "VIDEO" : page == MP_AUDIO ? "AUDIO" : page == MP_STATES ? "STATES"
-        : page == MP_OPTIONS ? "OPTIONS" : page == MP_ABOUT ? "ABOUT" : "MENU");
+    menu_put(1, 2, page == MP_VIDEO ? FS("VIDEO") : page == MP_AUDIO ? FS("AUDIO") : page == MP_STATES ? FS("STATES")
+        : page == MP_OPTIONS ? FS("OPTIONS") : page == MP_ABOUT ? FS("ABOUT") : FS("MENU"));
     if (page == MP_ABOUT) {
-        menu_put(4, 2, "GBSWAN - GAME BOY");
+        menu_put(4, 2, FS("GBSWAN - GAME BOY"));
         char pb[10] = "PATCH ";
         uint16_t v = GGSWAN_PATCH;
         uint8_t k = 6;
@@ -1151,16 +1168,16 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         pb[k++] = '0' + v % 10;
         pb[k] = 0;
         menu_put(6, 2, pb);
-        menu_put(8, 2, "CREATED BY CLAUDE");
-        menu_put(10, 2, "WITH GIO-74");
-        menu_put(14, 2, "A: QUIT TO THE MENU");
-        menu_put(16, 2, "B: BACK");
+        menu_put(8, 2, FS("CREATED BY CLAUDE"));
+        menu_put(10, 2, FS("WITH GIO-74"));
+        menu_put(14, 2, FS("A: QUIT TO THE MENU"));
+        menu_put(16, 2, FS("B: BACK"));
         return;
     }
     uint8_t n = menu_items(page, it);
     for (uint8_t i = 0; i < n; i++) {
         uint8_t row = 4 + i * 2;
-        if (i == sel) menu_put(row, 1, ">");
+        if (i == sel) menu_put(row, 1, FS(">"));
         menu_put(row, 3, menu_label(it[i]));
         switch (it[i]) {
         case MI_FRAMESKIP: {
@@ -1173,7 +1190,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         }
         case MI_PROFILER: {
             uint8_t l = prof_level();
-            menu_put(row, 22, l == 0 ? "OFF" : l == 2 ? "FPS" : "ON");
+            menu_put(row, 22, l == 0 ? FS("OFF") : l == 2 ? FS("FPS") : FS("ON"));
             break;
         }
         case MI_VOLUME: {
@@ -1181,16 +1198,16 @@ static void menu_draw(uint8_t page, uint8_t sel) {
             menu_put(row, 22, t);
             break;
         }
-        case MI_SOUND: menu_put(row, 22, gb_snd_mute ? "OFF" : "ON"); break;
-        case MI_PROF_SAVE: menu_put(row, 22, pf_save_en ? "ON" : "OFF"); break;
+        case MI_SOUND: menu_put(row, 22, gb_snd_mute ? FS("OFF") : FS("ON")); break;
+        case MI_PROF_SAVE: menu_put(row, 22, pf_save_en ? FS("ON") : FS("OFF")); break;
         case MI_REFRESH: menu_put(row, 22, refresh_name()); break;
         case MI_PALETTE: menu_put(row, 22, palette_name(gbv_palette)); break;
-        case MI_BORDER: menu_put(row, 22, !gbv_bezel_n ? "NONE" : gbv_border_black ? "BLACK" : "BEZEL"); break;
+        case MI_BORDER: menu_put(row, 22, !gbv_bezel_n ? FS("NONE") : gbv_border_black ? FS("BLACK") : FS("BEZEL")); break;
         // (on the same row: on the next one it touched the item below)
-        case MI_SCOPE: menu_put(row, 17, cfg_game ? "THIS GAME" : "ALL GAMES"); break;
+        case MI_SCOPE: menu_put(row, 17, cfg_game ? FS("THIS GAME") : FS("ALL GAMES")); break;
         }
     }
-    menu_put(16, 2, page == MP_MAIN ? "A: OPEN  B: CLOSE" : "A: CHANGE  B: BACK");
+    menu_put(16, 2, page == MP_MAIN ? FS("A: OPEN  B: CLOSE") : FS("A: CHANGE  B: BACK"));
 }
 
 static void menu_change(uint8_t item, uint8_t back) {
@@ -1341,7 +1358,7 @@ static void pf_write(void) {
             if (i == -1) {
                 while (rom_path[len] && len < PATH_SIZE) { line[len] = rom_path[len]; len++; }
             } else {
-                const char __far *t = i == -2 ? "patch " : nm;
+                const char __far *t = i == -2 ? FS("patch ") : nm;
                 while (*t && *t != ' ') line[len++] = *t++;
                 if (i >= 0) nm = t + 1;
                 line[len++] = ' ';
@@ -1463,8 +1480,8 @@ int main(void) {
     hw_test(old_mask);
 #endif
     text_init();
-    text_print("GBSWAN");
-    text_dec("PATCH", GGSWAN_PATCH);
+    text_print(FS("GBSWAN"));
+    text_dec(FS("PATCH"), GGSWAN_PATCH);
 
     // the path of the .gb file, left by the menu in the IPC area
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
@@ -1478,14 +1495,14 @@ int main(void) {
         }
         rom_path[i] = 0;
     }
-    if (!rom_path[0]) fail("NO PATH", 0);
+    if (!rom_path[0]) fail(FS("NO PATH"), 0);
     text_title(rom_path);
     // The card at the fast SPI clock: swanshell starts the plugin with the
     // cartridge clock (slow: about 40 KB/s, 6.5 s for a 256 KB ROM).
     // disk_initialize keeps the clock it finds once the card is set up.
     outportw(IO_NILE_SPI_CNT, NILE_SPI_CLOCK_FAST | NILE_SPI_DEV_NONE);
     int16_t result = f_mount(&fs, "", 1);
-    if (result != FR_OK) fail("MOUNT", result);
+    if (result != FR_OK) fail(FS("MOUNT"), result);
     load_rom();
     state_path();
     state_file_read();

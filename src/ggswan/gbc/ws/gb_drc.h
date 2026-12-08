@@ -31,6 +31,9 @@ void gbd_init(void);
 void gbd_lin_open(uint16_t seg);    // writes to a segment of the linear area: through the RAM window
 void gbd_lin_close(void);
 void gbd_lin_put(uint16_t seg, uint16_t off, const void __far *src, uint16_t n);
+void gbd_ps_open(uint8_t bank);     // a PSRAM bank at 1000h (the RAM window), any bank; gbd_lin_close after
+void gbd_ps_put(uint8_t bank, uint16_t off, const void __far *src, uint16_t n);     // (src, dst: not in the window)
+void gbd_ps_get(uint8_t bank, uint16_t off, void __far *dst, uint16_t n);
 extern uint16_t drc_lin_hi, drc_lin_mask;
 void gbd_flush(void);           // everything translated forgotten
 // .dyn (patch 382, gb_drc.c / gb_main.c): the blocks translated, kept

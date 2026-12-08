@@ -103,6 +103,22 @@ void gbd_lin_put(uint16_t seg, uint16_t off, const void __far *src, uint16_t n) 
     gbd_lin_close();
 }
 
+void gbd_ps_open(uint8_t bank) {
+    lin_prev = inportw(WS_CART_EXTBANK_RAM_PORT);
+    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
+    outportw(WS_CART_EXTBANK_RAM_PORT, bank & drc_lin_mask);
+}
+void gbd_ps_put(uint8_t bank, uint16_t off, const void __far *src, uint16_t n) {
+    gbd_ps_open(bank);
+    _fmemcpy(MK_FP(0x1000, off), src, n);
+    gbd_lin_close();
+}
+void gbd_ps_get(uint8_t bank, uint16_t off, void __far *dst, uint16_t n) {
+    gbd_ps_open(bank);
+    _fmemcpy(dst, MK_FP(0x1000, off), n);
+    gbd_lin_close();
+}
+
 static void code_bank(uint16_t seg) {
     code_seg = seg;
     gbd_lin_put(seg, 0, drc_stubs, drc_stubs_size);

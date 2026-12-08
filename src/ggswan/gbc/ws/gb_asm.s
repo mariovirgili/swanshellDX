@@ -62,38 +62,42 @@ gb_vblank_entry:
 gb_line_entry:
     push ax
     push bx
+    push ds
+    push GB_LIST_SEG            // (the lists: gb_map.h)
+    pop ds
     mov bx, ss:[gbv_split_ptr]
-    mov al, ss:[bx + 1]
+    mov al, [bx + 1]
     out 0x12, al
-    mov al, ss:[bx + 2]
+    mov al, [bx + 2]
     out 0x13, al
-    cmp byte ptr ss:[bx + 9], 0xFF      // (a short entry: only the scroll. gb_video.c, make_list)
+    cmp byte ptr [bx + 9], 0xFF         // (a short entry: only the scroll. gb_video.c, make_list)
     je 1f
-    mov al, ss:[bx + 3]
+    mov al, [bx + 3]
     out 0x07, al
-    mov al, ss:[bx + 4]
+    mov al, [bx + 4]
     out 0x00, al
-    mov al, ss:[bx + 5]
+    mov al, [bx + 5]
     out 0x10, al
-    mov al, ss:[bx + 6]
+    mov al, [bx + 6]
     out 0x11, al
-    mov al, ss:[bx + 7]
+    mov al, [bx + 7]
     out 0x0A, al
-    mov ax, ss:[bx + 8]
+    mov ax, [bx + 8]
     mov ss:[0xFE00], ax
-    mov ax, ss:[bx + 10]
+    mov ax, [bx + 10]
     mov ss:[0xFE82], ax
-    mov ax, ss:[bx + 12]
+    mov ax, [bx + 12]
     mov ss:[0xFE84], ax
-    mov ax, ss:[bx + 14]
+    mov ax, [bx + 14]
     mov ss:[0xFE86], ax
 1:
     add bx, 16
     mov ss:[gbv_split_ptr], bx
-    mov al, ss:[bx]
+    mov al, [bx]
     out 0x03, al
     mov al, 0x10
     out 0xB6, al
+    pop ds
     pop bx
     pop ax
     iret

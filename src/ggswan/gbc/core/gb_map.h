@@ -35,4 +35,19 @@
 // state's file is.
 #define GB_DISKBUF  0x8E00
 
+// Out of the internal RAM (GBCSWAN-PLAN-REVIEW.md, 1.4; patch 399):
+// - the picture's two lists of changes by line (294 entries of 16 bytes,
+//   gb_video.c), in the linear area's segment D000h (PSRAM bank 7Dh):
+//   the line interrupt reads them through DS, make_list writes them
+//   through the RAM window (gbd_lin_open);
+// - the state kept (gb_main.c), in PSRAM banks of their own, outside the
+//   linear area, reached through the RAM window only (gbd_ps_*): the
+//   internal RAM in the first, the cartridge's RAM and the mark (8000h)
+//   in the second.
+#define GB_LIST_SEG 0xD000
+#define GB_LIST_A   0x0000
+#define GB_LIST_B   0x1400
+#define GB_ST_BANK  0x40
+#define GB_ST_BANK2 0x41
+
 #endif

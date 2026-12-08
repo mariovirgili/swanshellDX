@@ -77,12 +77,15 @@ uint8_t gbv_raw_n;      // (gb_drc_asm.s, s_vreg, adds to the list too)
 /* What the interrupts do: 16 bytes a change (gb_asm.s). Two lists: the one
    being shown and the one being made. */
 #define OUT_MAX (RAW_MAX * 2 + 2)
-#define list_a ((uint8_t*) 0xA500)     // (294 of 16 bytes: to B75Fh; the other to CA5Fh)
-#define list_b ((uint8_t*) 0xB800)
-static uint8_t *volatile list_shown = list_a;
-static uint8_t *list_made = list_b;
+// (in the linear area's segment GB_LIST_SEG, by offset: gb_map.h. Read
+// there; written through the RAM window by make_list)
+#define list_a GB_LIST_A
+#define list_b GB_LIST_B
+#define LIST_W(o) ((uint8_t __far*) MK_FP(0x1000, o))      // (make_list: the window open)
+static volatile uint16_t list_shown = list_a;
+static uint16_t list_made = list_b;
 static volatile uint8_t list_ready;
-uint8_t *gbv_split_ptr;
+uint16_t gbv_split_ptr;
 
 volatile uint16_t gbv_vblanks;
 
@@ -277,7 +280,7 @@ void gb_vblank_irq(void) {
         return;
     }
     if (list_ready) {
-        uint8_t *t = list_shown;
+        uint16_t t = list_shown;
         list_shown = list_made;
         list_made = t;
         list_ready = 0;
@@ -286,7 +289,7 @@ void gb_vblank_irq(void) {
             tq_mark = 0;
         }
     }
-    const uint8_t *l = list_shown;
+    const uint8_t __far *l = MK_FP(GB_LIST_SEG, list_shown);
     outportb(0x12, l[1]);
     outportb(0x13, l[2]);
     outportb(0x07, l[3]);
@@ -294,11 +297,11 @@ void gb_vblank_irq(void) {
     outportb(0x10, l[5]);
     outportb(0x11, l[6]);
     outportb(0x0A, l[7]);
-    WS_DISPLAY_COLOR_MEM(0)[0] = *(const uint16_t*) (l + 8);
-    WS_DISPLAY_COLOR_MEM(4)[1] = *(const uint16_t*) (l + 10);
-    WS_DISPLAY_COLOR_MEM(4)[2] = *(const uint16_t*) (l + 12);
-    WS_DISPLAY_COLOR_MEM(4)[3] = *(const uint16_t*) (l + 14);
-    gbv_split_ptr = (uint8_t*) l + 16;
+    WS_DISPLAY_COLOR_MEM(0)[0] = *(const uint16_t __far*) (l + 8);
+    WS_DISPLAY_COLOR_MEM(4)[1] = *(const uint16_t __far*) (l + 10);
+    WS_DISPLAY_COLOR_MEM(4)[2] = *(const uint16_t __far*) (l + 12);
+    WS_DISPLAY_COLOR_MEM(4)[3] = *(const uint16_t __far*) (l + 14);
+    gbv_split_ptr = list_shown + 16;
     outportb(WS_DISPLAY_LINE_IRQ_PORT, l[16]);
     ws_int_ack(WS_INT_ACK_VBLANK | WS_INT_ACK_LINE_MATCH);
 }
@@ -388,14 +391,14 @@ void gbv_palette_set(uint8_t n) {
 }
 
 #define BASE_BORDER 0x08        // (port 07h's low half: screen 1 at 4000h)
-static uint8_t *out;
+static uint16_t out;
 // what: 0 the background, 1 the window from the left edge, 2 the window
 // from further right (the background to its left), 3 the same with the
 // window's cells put into screen 1's own map (make_list, the strip)
 static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
-    uint8_t *o = out;
+    uint8_t __far *o = LIST_W(out);
     // (the same line twice: the later one)
-    if (o != list_made && o[-16] == (uint8_t) (line - 1)) o -= 16;
+    if (out != list_made && o[-16] == (uint8_t) (line - 1)) o -= 16;
     uint8_t ctrl = CTRL_BASE;
     if (s->lcdc & 0x80) {
         if (s->lcdc & 1) ctrl |= WS_DISPLAY_CTRL_SCR2_ENABLE;
@@ -431,10 +434,10 @@ static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
     o[4] = ctrl;
     // the background's palette from this line: color 0's shade (the
     // backdrop's), then colors 1-3
-    uint16_t *c = (uint16_t*) (o + 8);
+    uint16_t __far *c = (uint16_t __far*) (o + 8);
     for (uint8_t i = 0; i < 4; i++)
         c[i] = shades[(s->bgp >> (i * 2)) & 3];
-    out = o + 16;
+    out = FP_OFF(o) + 16;
 }
 
 // the frame's changes as the interrupts' list
@@ -470,6 +473,7 @@ __attribute__((noinline)) static void strip_put(void) {
 static void make_list(void) {
     strip_ok = 0;
     strip_bad = 0;
+    gbd_lin_open(GB_LIST_SEG);
 again:
     out = list_made;
     uint8_t win_at = 0xFF;      // the line WY was met at
@@ -496,12 +500,12 @@ again:
                 // patch 168 every entry was a whole one: 144 of them
                 // made each frame, eleven ports and colors set at each
                 // line of every WonderSwan frame.)
-                uint8_t *o = out;
+                uint8_t __far *o = LIST_W(out);
                 o[0] = from - 1;
                 o[1] = s->scx - GB_X0;
                 o[2] = s->scy;
                 o[9] = 0xFF;
-                out = o + 16;
+                out += 16;
                 continue;
             }
             emit(from, s, 0, 0);
@@ -536,7 +540,8 @@ again:
             win_y += to - w;
         }
     }
-    out[0] = 0xFF;
+    LIST_W(out)[0] = 0xFF;
+    gbd_lin_close();
     if (strip_ok) strip_put();
     else if (strip_n) strip_clear();
 }
