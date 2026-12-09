@@ -458,6 +458,7 @@ static inline uint8_t __far *wram_at(uint16_t a) {
 // bytes on); anything else by gbf_read and gbv_vram_put, byte by byte, as
 // until patch 404 everything was (Toki Tori: a third of a frame)
 extern uint16_t drc_segtab[4];
+extern uint8_t gbv_map88[2];
 static const uint8_t __far *dma_src(uint16_t a) {
     if (a < 0x4000) return MK_FP(drc_segtab[0], a);
     if (a < 0x8000) return MK_FP(drc_segtab[1], a);
@@ -478,8 +479,24 @@ static void gbc_dma(uint8_t v) {
             continue;
         }
         if (p) {
-            // (to the maps: each byte converted, gbv_vram_put)
-            for (uint8_t k = 0; k < 16; k++) gbv_vram_put((o + k) & 0x1FFF, p[k]);
+            // (to the maps: 16 entries of one map - 16 bytes never cross
+            // from 9800h's to 9C00h's - each byte converted as
+            // gbv_vram_put does, the map, the bank and the numbering
+            // taken once)
+            uint8_t m = o >= 0x1C00;
+            uint16_t *e = (uint16_t*) (m ? GB_MAP2B : GB_MAP2) + ((o - 0x1800) & 0x3FF);
+            if (gbc_vbk) {
+                for (uint8_t k = 0; k < 16; k++) {
+                    uint8_t v = p[k];
+                    e[k] = (e[k] & 0x01FF) | (uint16_t) ((v & 0x67) << 1 | (v & 0x08) << 2) << 8;
+                }
+            } else {
+                uint16_t f = gbv_map88[m] ? 0x100 : 0;
+                for (uint8_t k = 0; k < 16; k++) {
+                    uint8_t v = p[k];
+                    e[k] = (e[k] & 0xFE00) | v | (v < 128 ? f : 0);
+                }
+            }
             continue;
         }
         for (uint8_t k = 0; k < 16; k++) {
