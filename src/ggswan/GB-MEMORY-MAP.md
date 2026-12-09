@@ -105,9 +105,12 @@ RAM's differ by 6000h in 8000h-9FFFh and from C000h up (the echo apart).
 
 The PSRAM banks behind segments D000h and E000h of the linear area
 (7Dh, 7Eh; 1Dh, 1Eh until patch 383). D000h: the internal RAM from 0040h, at the same offsets.
-E000h: the cartridge's RAM at 0000h-7FFFh, `GBST` at 8000h when a
-state has been kept, the plugin's own code from 8010h at the lowest up
-(it ends the linear area; `Makefile.ggswan` checks its size). FatFs's
+E000h-F000h: the plugin's own code (it ends the linear area, from
+E000:0010h at the lowest; `Makefile.ggswan` checks its size). The
+cartridge's RAM kept with a state (0000h-7FFFh) and `GBST` at 8000h:
+the PSRAM bank 72h (segment 2000h through `gbd_lin_open`, not in the
+linear area) since patch 410; at E000h until then, where they wrote over
+the plugin's code once it was over 98,288 bytes. FatFs's
 volume while a state is brought back: bank 73h, F000h (E000:9000h until
 patch 382, where the plugin's code had come down to).
 `gb_main.c`. Internal RAM 9000h-97FFh: the buffer the state's

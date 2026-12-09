@@ -165,9 +165,11 @@ ifneq ($(GBDIR),)
 	$(_V)end=$$($(NM) $(ELF) | awk '$$3 == "__wf_heap_start" && $$1 != "00000000" { print $$1 }' | head -1); \
 	if [ -z "$$end" ] || [ $$((0x$$end)) -gt $$(($(GB_DATA_END))) ]; then \
 		echo "$(NAME): C data end at $$end, over $(GB_DATA_END)"; rm -f $(ROM); exit 1; fi
-# ... and the plugin ends the linear area: it must start at E000:8010h or
-# above (131056 bytes at most), over the cartridge's RAM kept with a state
-# (0000h-7FFFh) and its mark (8000h, gb_main.c ST_MARK)
+# ... and the plugin ends the linear area: segments E000h-F000h, 131056
+# bytes at most (from E000:0010h). The cartridge's RAM kept with a state
+# and its mark are in the PSRAM bank 72h since patch 410 (gb_main.c
+# ST_SEG2): at E000:0000h-8003h they were written over the plugin's code
+# once it was over 98,288 bytes
 	$(_V)size=$$(stat -c %s $(ROM)); if [ $$size -gt 131056 ]; then \
 		echo "$(ROM): $$size bytes, over 131056 (it would reach E000:8010h)"; rm -f $(ROM); exit 1; fi
 endif

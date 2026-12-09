@@ -597,10 +597,24 @@ static uint8_t exit_held;
  * nothing translated is being run; what was translated is then
  * forgotten (it is made again as the game goes on). */
 #define ST_SEG  0xD000u
-#define ST_SEG2 0xE000u
-#define ST_MARK ((const uint32_t __far*) MK_FP(ST_SEG2, 0x8000))   // (read here, written by st_mark)
+// The cartridge's RAM kept and the mark: the PSRAM bank 72h (segment
+// 2000h through gbd_lin_open, not in the linear area), until patch 410
+// E000h - where the plugin's own code begins since it is over 98,288 bytes
+// (it ends the linear area): keeping a state wrote over that code
+#define ST_SEG2 0x2000u
 static void st_mark(uint32_t v) {
     gbd_lin_put(ST_SEG2, 0x8000, &v, 4);
+}
+// n bytes of a segment (gbd_lin_open's: any bank) to dst, not in the RAM window
+static void st_get(uint16_t seg, uint16_t off, void __far *dst, uint16_t n) {
+    gbd_lin_open(seg);
+    _fmemcpy(dst, MK_FP(0x1000, off), n);
+    gbd_lin_close();
+}
+static uint32_t st_marked(void) {
+    uint32_t v;
+    st_get(ST_SEG2, 0x8000, &v, 4);
+    return v;
 }
 #define ST_MAGIC 0x54534247ul           // "GBST"
 // FatFs's volume while a state is brought back: in the PSRAM bank 73h,
@@ -645,7 +659,7 @@ static uint8_t state_file_write(void) {
         uint32_t left = part ? 0x8000ul : 0xFFC0ul;
         while (left && !bad) {
             uint16_t n = left > 0x800 ? 0x800 : (uint16_t) left;
-            _fmemcpy(ST_BUF, MK_FP(seg, off), n);
+            st_get(seg, off, ST_BUF, n);
             if (f_write(&fp, ST_BUF, n, &bw) != FR_OK || bw != n) bad = 1;
             off += n;
             left -= n;
@@ -723,11 +737,19 @@ static void state_save(void) {
 }
 
 static void state_load(void) {
-    if (*ST_MARK != ST_MAGIC) {
+    if (st_marked() != ST_MAGIC) {
         gbv_note("NONE");
         return;
     }
     ia16_disable_irq();
+    // the cartridge's RAM first, 2 KiB at a time through the internal RAM
+    // (ST_BUF: written over by the internal RAM's copy just after)
+    for (uint16_t off = 0; off < 0x8000; off += 0x800) {
+        st_get(ST_SEG2, off, ST_BUF, 0x800);
+        outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
+        outportw(WS_CART_EXTBANK_RAM_PORT, 0);
+        _fmemcpy(MK_FP(0x1000, off), ST_BUF, 0x800);
+    }
     // (FatFs's volume is the card's as it is now, not as it was)
     gbd_lin_put(DYN_LSEG, ST_KEEP_OFF, &fs, sizeof(fs));
     uint16_t dyn_n = gbd_dyn_n;     // (the .dyn's list goes on: it is not the state's)
@@ -738,9 +760,6 @@ static void state_load(void) {
     _fmemcpy(&fs, MK_FP(0x1000, ST_KEEP_OFF), sizeof(fs));
     gbd_lin_close();
     gbd_dyn_n = dyn_n;
-    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
-    outportw(WS_CART_EXTBANK_RAM_PORT, 0);
-    _fmemcpy(MK_FP(0x1000, 0), MK_FP(ST_SEG2, 0), 0x8000);
     gbf_plat_map();
     gbd_flush();
     gb_sound_resync();          // (its record of the sound ports is the saved one: write them all again)
