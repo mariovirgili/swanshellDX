@@ -152,6 +152,10 @@ drc_stubs:
     .word s_copy5 - . - 2
     .byte 0xE9
     .word s_cpd - . - 2
+    .byte 0xE9
+    .word s_unr_de - . - 2
+    .byte 0xE9
+    .word s_unr_bc - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -1642,6 +1646,10 @@ copy_k:
     mov ax, [gbf_cyc]
     dec ax
     jle 1f
+    cmp byte ptr [gb_dbl], 0
+    je 3f
+    shl ax, 1
+3:
     push dx
     xor dx, dx
     div di
@@ -1655,6 +1663,34 @@ copy_k:
 1:
     xor ax, ax
     ret
+// AX cycles (at the normal speed) off the time: half of them, rounded up,
+// at double speed (gb_dbl); AX lost
+cyc_off:
+    cmp byte ptr [gb_dbl], 0
+    je 1f
+    inc ax
+    shr ax, 1
+1:
+    sub [gbf_cyc], ax
+    ret
+// CX bytes from DS:SI to ES:DI: as they are, or (copy_pat) into the WS
+// tiles' planes 0 and 1, a pair of bytes then 2 bytes skipped
+copy_movs:
+    ss cmp byte ptr [copy_pat], 0
+    jne 1f
+    rep movsb
+    jmp 3f
+1:
+    movsb
+    test di, 1
+    jnz 2f
+    add di, 2
+2:
+    loop 1b
+3:
+    mov al, [si - 1]            // (the last byte: s_unr_*'s A)
+    ss mov [copy_last], al
+    ret
 // AX bytes from SI to DI (the Game Boy's addresses); CF if they are not
 // all where this can be done (nothing copied then). BX, CX, DX, AX kept
 copy_do:
@@ -1664,8 +1700,25 @@ copy_do:
     mov ax, di
     add ax, cx                  // (the end)
     jc 8f
-    // (not to the video memory: gbcswan's patterns and maps are not
-    // as the Game Boy writes them, gb_map.h)
+    mov byte ptr [copy_pat], 0
+    // (to the patterns, 8000h-97FFh: GB byte N at GB_TILES + 2N - (N & 1)
+    // and the VRAM's bank, gb_map.h - copy_movs; not to the maps)
+    cmp di, 0x8000
+    jb 6f
+    cmp ax, 0x9800
+    ja 6f
+    mov ax, di
+    sub ax, 0x8000
+    mov di, ax
+    shl di, 1
+    test al, 1
+    jz 0f
+    dec di
+0:
+    add di, GB_TILES
+    add di, [gbc_vofs]
+    mov byte ptr [copy_pat], 1
+    jmp 9f
 6:
     cmp di, 0xC000
     jb 8f
@@ -1677,6 +1730,7 @@ copy_do:
     ja 8f
 1:
     sub di, GB_OFS
+9:
     mov ax, si
     add ax, cx
     jc 8f
@@ -1695,7 +1749,7 @@ copy_do:
     push ss
     pop es
     cld
-    rep movsb
+    call copy_movs
     jmp 7f
 3:
     // from the ROM: one of its two areas, through its segment
@@ -1715,7 +1769,7 @@ copy_do:
     push ds
     mov ds, ax
     cld
-    rep movsb
+    call copy_movs
     pop ds
 7:
     pop ax
@@ -1759,7 +1813,7 @@ copy_do:
     mov di, \cyc
     mul di
     pop dx
-    sub [gbf_cyc], ax
+    call cyc_off
 9:
     pop ax
     ret
@@ -1832,7 +1886,7 @@ s_copy4:    // LD A, (BC) / INC BC / LD (HL+), A / DEC D / JR NZ
     shl ax, 1
     add ax, si
     shl ax, 1                   // 6 cycles a turn
-    sub [gbf_cyc], ax
+    call cyc_off
 9:
     pop ax
     ret
@@ -1853,6 +1907,10 @@ s_delay_bc:
     mov ax, [gbf_cyc]
     dec ax
     jle 9f
+    cmp byte ptr [gb_dbl], 0
+    je 2f
+    shl ax, 1
+2:
     xor dx, dx
     mov si, 7
     div si                      // AX = the turns there is time for
@@ -1866,7 +1924,7 @@ s_delay_bc:
     mov si, ax
     shl ax, 3
     sub ax, si
-    sub [gbf_cyc], ax
+    call cyc_off
 9:
     pop dx
     pop ax
@@ -2251,6 +2309,66 @@ wrt_lyc:
     add sp, 2
     mov [gb + GB_PC], di
     jmp s_exit
+// A run of n (the word after the call) LD A, (HL+) / LD (DE), A / INC E
+// (s_unr_de) or LD A, (HL+) / LD (BC), A / INC C (s_unr_bc) at once, by
+// copy_do: Toki Tori's VRAM copies are written out so. CF: not done (the
+// page would wrap, or copy_do cannot) - the block runs them one by one.
+// Done: HL and E (C) on by n, A the last byte, the flags the last INC's
+// (C kept); N is the block's to store
+.macro UNR_RUN reg, lo
+    push ax
+    push si
+    push di
+    mov si, sp
+    mov si, ss:[si + 6]
+    mov si, cs:[si]             // n
+    mov al, \lo
+    xor ah, ah
+    add ax, si
+    cmp ax, 0x100
+    ja .Lunr9_\@
+    mov ax, si
+    mov di, \reg
+    mov si, bx
+    call copy_do
+    jc .Lunr9_\@
+    add bx, ax
+    add \lo, al
+    pop di
+    pop si
+    pop ax
+    mov al, [copy_last]
+    and ah, 0x01
+    test \lo, \lo
+    jnz .Lunr1_\@
+    or ah, 0x40
+.Lunr1_\@:
+    test \lo, 0x0F
+    jnz .Lunr2_\@
+    or ah, 0x10
+.Lunr2_\@:
+    push si
+    mov si, sp
+    add word ptr ss:[si + 2], 2
+    pop si
+    clc
+    ret
+.Lunr9_\@:
+    pop di
+    pop si
+    pop ax
+    push si
+    mov si, sp
+    add word ptr ss:[si + 2], 2
+    pop si
+    stc
+    ret
+.endm
+s_unr_de:
+    UNR_RUN dx, dl
+s_unr_bc:
+    UNR_RUN cx, cl
+
 // The Color's palette data (BCPD at FF69h, OCPD at FF6Bh: SI) = AL, from
 // the block (gb_drc.c: LDH (69h), A and LD (C), A when C was 69h or 6Bh as
 // it was translated): the color's byte, and the index's increment. All
@@ -2972,3 +3090,5 @@ drc_stub_offs:
     .word s_fill2 - drc_stubs
     .word s_copy5 - drc_stubs
     .word s_cpd - drc_stubs
+    .word s_unr_de - drc_stubs
+    .word s_unr_bc - drc_stubs

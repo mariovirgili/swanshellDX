@@ -117,6 +117,8 @@ extern const uint16_t __far drc_stub_offs[];
 #define ST_FILL2     117    /* s_fill0 with C for the count */
 #define ST_COPY5     120    /* LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ */
 #define ST_CPD       123    /* the Color's palette data (SI FF69h or FF6Bh) = AL */
-#define ST_COUNT     42
+#define ST_UNR_DE    126    /* n x (LD A, (HL+) / LD (DE), A / INC E), n the word after; CF not done */
+#define ST_UNR_BC    129    /* the same with LD (BC), A / INC C */
+#define ST_COUNT     44
 
 #endif

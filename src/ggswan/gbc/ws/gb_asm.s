@@ -1030,3 +1030,105 @@ ev_m0:
     cmp al, 144
     jne 7b
     jmp 5b
+
+/*
+ * The Color's DMA (gbf_hw.c, gbc_dma), its loops: from a far source to the
+ * internal RAM (ES = SS). DX:AX the source, CX the destination, the count
+ * on the stack. gbc_dma_pat: words, the next 4 bytes on (a pattern's pair
+ * of bytes into the WS tile's planes 0 and 1); gbc_dma_m0: bytes as the
+ * tile numbers of map entries (bit 8 kept but set from the count's high
+ * byte for a tile below 128: the 8800h numbering); gbc_dma_m1: bytes as
+ * the attributes (the entry's high byte, its bit 0 kept)
+ */
+    .global gbc_dma_pat
+gbc_dma_pat:
+    mov bx, sp
+    push ds
+    push si
+    push es
+    push di
+    ss mov bx, [bx + IA16_CALL_STACK_OFFSET(0)]
+    mov si, ax
+    mov ds, dx
+    mov di, cx
+    mov cx, bx
+    push ss
+    pop es
+    cld
+1:
+    movsw
+    add di, 2
+    loop 1b
+    pop di
+    pop es
+    pop si
+    pop ds
+    IA16_RET 0x2
+
+    .global gbc_dma_m0
+gbc_dma_m0:
+    mov bx, sp
+    push ds
+    push si
+    push es
+    push di
+    ss mov bx, [bx + IA16_CALL_STACK_OFFSET(0)]
+    mov si, ax
+    mov ds, dx
+    mov di, cx
+    xor cx, cx
+    mov cl, bl                  // the count; BH the 8800h bit
+    push ss
+    pop es
+    cld
+1:
+    lodsb
+    mov ah, es:[di + 1]
+    and ah, 0xFE
+    cmp al, 0x80
+    jae 2f
+    or ah, bh
+2:
+    stosw
+    loop 1b
+    pop di
+    pop es
+    pop si
+    pop ds
+    IA16_RET 0x2
+
+    .global gbc_dma_m1
+gbc_dma_m1:
+    mov bx, sp
+    push ds
+    push si
+    push es
+    push di
+    ss mov bx, [bx + IA16_CALL_STACK_OFFSET(0)]
+    mov si, ax
+    mov ds, dx
+    mov di, cx
+    mov cx, bx                  // the count
+    push ss
+    pop es
+    cld
+1:
+    lodsb
+    mov ah, al
+    and al, 0x67
+    shl al, 1                   // palette, flips
+    and ah, 0x08
+    shl ah, 1
+    shl ah, 1                   // the bank: bit 5
+    or al, ah
+    mov ah, es:[di + 1]
+    and ah, 1                   // (the tile's bit 8 kept)
+    or al, ah
+    mov es:[di + 1], al
+    add di, 2
+    loop 1b
+    pop di
+    pop es
+    pop si
+    pop ds
+    IA16_RET 0x2

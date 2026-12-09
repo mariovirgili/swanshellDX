@@ -586,6 +586,12 @@ if 'gbv_note' in syms:
     uc.hook_add(UC_HOOK_CODE, h_note, None, syms['gbv_note'], syms['gbv_note'])
 # GBRUN_TRAIL=1: the last 48 instructions' addresses, printed if the run stops
 TRAIL = None
+# GBRUN_PATLOG=1: copy_do's copies into the patterns (gb_drc_asm.s): frame, bytes, the cycles left
+if os.environ.get('GBRUN_PATLOG') and 'copy_pat' in syms:
+    def h_pat(uc, access, addr, size, value, _):
+        if value == 1:
+            print('PAT gb %d: %d bytes to %04X, cyc %d' % (st['gbframes'], uc.reg_read(UC_X86_REG_CX), uc.reg_read(UC_X86_REG_DI), int.from_bytes(uc.mem_read(syms['gbf_cyc'] & 0xFFFF, 2), 'little', signed=True)))
+    uc.hook_add(UC_HOOK_MEM_WRITE, h_pat, None, syms['copy_pat'] & 0xFFFF, syms['copy_pat'] & 0xFFFF)
 if os.environ.get('GBRUN_TRAIL'):
     import collections as _ct
     TRAIL = _ct.deque(maxlen=int(os.environ["GBRUN_TRAIL"]))
@@ -876,7 +882,10 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
         except UcError as x:
             cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
             print('stopped: %s at %04X:%04X' % (x, cs, ip))
-            if TRAIL is not None: print('last: ' + ' '.join('%05X' % a for a in TRAIL))
+            if TRAIL is not None:
+                print('last: ' + ' '.join('%05X' % a for a in TRAIL))
+                for a in sorted(set(a & ~0xF for a in TRAIL)):
+                    print('%05X: %s' % (a, uc.mem_read(a, 16).hex(' ')))
             break
         st['work'] = cyc[0] if CYCLES else st['work'] + LINE_INSNS
         cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)

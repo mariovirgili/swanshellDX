@@ -585,10 +585,10 @@ static void cold_flush(uint8_t jump) {
 static void cyc_store(void) { E(0x89); E(0x3E); EW(ADDR(gbf_cyc)); }    // mov [gbf_cyc], di
 static void cyc_load(void) { E(0x8B); E(0x3E); EW(ADDR(gbf_cyc)); }     // mov di, [gbf_cyc]
 #define STUB_DATA(st) ((st) == ST_WRT || (st) == ST_WAIT_STAT || (st) == ST_VREG || (st) == ST_FAR \
-    || (st) == ST_BANKX)
+    || (st) == ST_BANKX || (st) == ST_UNR_DE || (st) == ST_UNR_BC)
 #define STUB_KEEP(st) ((st) == ST_RD || (st) == ST_RDT || (st) == ST_WRT || (st) == ST_WRV || (st) == ST_POP \
     || (st) == ST_INC_HL || (st) == ST_DEC_HL || (st) == ST_DAA || (st) == ST_P1 || (st) == ST_BANK0 \
-    || (st) == ST_STAT || (st) == ST_LY || (st) == ST_WAIT_STAT || (st) == ST_WAIT_STAT2 || (st) == ST_EXIT_DYN || (st) == ST_EXIT_DYN_F || (st) == ST_CPD)
+    || (st) == ST_STAT || (st) == ST_LY || (st) == ST_WAIT_STAT || (st) == ST_WAIT_STAT2 || (st) == ST_EXIT_DYN || (st) == ST_EXIT_DYN_F || (st) == ST_CPD || (st) == ST_UNR_DE || (st) == ST_UNR_BC)
 static void call_stub(uint8_t st) {
     es_ram = 0;
     if (!STUB_KEEP(st)) cyc_store();
@@ -842,6 +842,12 @@ static uint16_t pat_j1, pat_j2;
 // read_to and write_from - a block whose slow way is then too far from its
 // test even without the pieces put apart is translated again so)
 static uint8_t drc_slim;
+// (a run done at once by s_unr_*: the instruction after it, and where the
+// jump over its one-by-one code is to be written)
+static uint8_t unr_end;
+static uint16_t unr_patch;
+// (gb_drc_asm.s, copy_do: the copy goes to the patterns, as WS tiles)
+uint8_t copy_pat, copy_last;
 static void pat_write(uint8_t r, uint8_t imm, uint8_t hl, uint8_t lo) {
     pat_j1 = 0;
     if (lo) {
@@ -1736,6 +1742,7 @@ __attribute__((noinline)) static void translate_block(void) {
     uint16_t tl2 = tlen > 2 ? tlen - 2 : 0;
     cur_dir = cur_cart = 0;
     cur_cls = 0;
+    unr_end = 0;
     for (uint8_t i = 0; i < n_ins && !ended; i++) {
         // (the slow ways not yet placed: here, with a jump over them, when
         // the first test that goes to them would be more than a short
@@ -1753,6 +1760,15 @@ __attribute__((noinline)) static void translate_block(void) {
                 op = t[0];
                 b1 = t[1]; b2 = t[2];
             } else { op = rb(pc); b1 = rb(pc + 1); b2 = rb(pc + 2); }
+        }
+        if (unr_end && i == unr_end) {
+            // (the run done one by one: as the routine leaves things)
+            mat();
+            nflush();
+            sub_cyc();
+            uint16_t d = code_top - unr_patch;
+            code[unr_patch - 2] = d; code[unr_patch - 1] = d >> 8;
+            unr_end = 0;
         }
         // (has an instruction before this one put HL somewhere else: predicted)
         if (i) hl_moved |= hl_moves(prev_op, prev_b1);
@@ -1832,6 +1848,35 @@ __attribute__((noinline)) static void translate_block(void) {
             exit_interp(pc);
             ended = 1;
             break;
+        }
+        if (!unr_end && !in_ram && op == 0x2A && i + 12 <= n_ins) {
+            // a run of LD A, (HL+) / LD (DE), A / INC E (or (BC) / INC C):
+            // at once by s_unr_*, else one by one (Toki Tori writes its
+            // copies to the video memory out so)
+            uint8_t o2 = rb(i_pc[i + 1]), o3 = rb(i_pc[i + 2]);
+            if ((o2 == 0x12 && o3 == 0x1C) || (o2 == 0x02 && o3 == 0x0C)) {
+                uint8_t r = 0;
+                while (i + 3 * r + 2 < n_ins && r < 200 && rb(i_pc[i + 3 * r]) == 0x2A
+                       && rb(i_pc[i + 3 * r + 1]) == o2 && rb(i_pc[i + 3 * r + 2]) == o3) r++;
+                if (i + 3 * r >= n_ins) r--;    // (an instruction after it: where the two ways meet)
+                if (r >= 4) {
+                    mat();
+                    nflush();
+                    sub_cyc();
+                    uint8_t f = ds_frac;
+                    uint16_t t = 0;
+                    for (uint16_t k = 0; k < 3u * r; k++) t += ds_cyc((i_inf[i + k] >> 2) & 7);
+                    ds_frac = f;
+                    call_stub(o2 == 0x12 ? ST_UNR_DE : ST_UNR_BC);
+                    EW(r);
+                    E(0x72); E(12);                                 // jc: one by one
+                    E(0xC6); E(0x06); EW(ADDR(drc_n)); E(0);        // N = 0
+                    E(0x81); E(0xEF); EW(t);                        // sub di, cycles
+                    E(0xE9); EW(0);
+                    unr_patch = code_top;
+                    unr_end = i + 3 * r;
+                }
+            }
         }
         // (the instruction's cycles are counted before it: an exit inside
         // it has them)

@@ -623,9 +623,33 @@ static void cgb_palettes(void) {
     gbc_pal_dirty = 0;
 }
 
+// The backdrop (what the WS shows where a background's pixel is color 0:
+// in its 4 bits a pixel mode color 0 is clear in every palette) as the
+// color 0 of the palette most cells on the screen use, looked at every 8
+// frames: the Game Boy Color's color 0 is each palette's own. Toki Tori's
+// credits, all in palette 7: shown with palette 0's color 0, black,
+// around every letter. Still NOT FAITHFUL with several palettes whose
+// colors 0 differ (the solid layer to come)
+static void cgb_backdrop(void) {
+    static uint8_t n;
+    if (++n & 7) return;
+    uint8_t lcdc = gb_io[GB_LCDC];
+    const uint16_t *m = map2(lcdc & 0x08 ? 1 : 0);
+    uint8_t r0 = gb_io[GB_SCY] >> 3, c0 = gb_io[GB_SCX] >> 3;
+    uint8_t cnt[8];
+    memset(cnt, 0, sizeof(cnt));
+    for (uint8_t r = 0; r < 18; r++) {
+        const uint16_t *row = m + ((r0 + r) & 31) * 32;
+        for (uint8_t c = 0; c < 20; c += 2) cnt[(row[(c0 + c) & 31] >> 9) & 7]++;
+    }
+    uint8_t best = 0;
+    for (uint8_t p = 1; p < 8; p++) if (cnt[p] > cnt[best]) best = p;
+    outportb(0x01, best << 4);
+}
 static void palettes(void) {
     if (gb_cgb) {
         cgb_palettes();
+        cgb_backdrop();
         return;
     }
     uint8_t p;
@@ -986,7 +1010,7 @@ void gbv_reset(void) {
             SCR1[r * 32 + c] = c >= 4 && c < 24 ? GB_CLEAR_TILE | (4 << 9) : side_cell(r, c);
     strip_n = 0;
     for (uint8_t i = 0; i < 16; i++) {
-        WS_DISPLAY_COLOR_MEM(1)[i] = i == 1 ? 0xFFF : 0x000;    // (color 1: the figures' white; 4 black)
+        WS_DISPLAY_COLOR_MEM(1)[i] = i == 5 ? 0xFFF : 0x000;    // (color 5: the figures' white; 4 black)
         WS_DISPLAY_COLOR_MEM(4)[i] = 0xFFF;
     }
     memset(SPR_TABLE, 0, 0x200);

@@ -118,14 +118,15 @@ static void text_init(void) {
             uint8_t g = font_data[i * 8 + r];
             t[r * 4] = g;
             t[r * 4 + 1] = 0;
-            t[r * 4 + 2] = (uint8_t) ~g;
+            t[r * 4 + 2] = 0xFF;        // (the glyph color 5, the rest 4: gbcswan's
+                                        // game palettes take colors 0-3 of every palette)
             t[r * 4 + 3] = 0;
         }
     }
     for (uint16_t i = 0; i < 32 * 32; i++)
         TEXT_MAP[i] = FONT_TILE;
     WS_DISPLAY_COLOR_MEM(0)[4] = 0xFFF;
-    WS_DISPLAY_COLOR_MEM(0)[1] = 0x000;
+    WS_DISPLAY_COLOR_MEM(0)[5] = 0x000;
     outportb(WS_SCR_BASE_PORT, (GB_TEXTMAP >> 11) << 4 | (GB_TEXTMAP >> 11));
     outportb(0x12, 0);
     outportb(0x13, 0);
@@ -449,6 +450,8 @@ static void hw_test(uint16_t old_mask) {
     for (uint16_t i = 0; i < 32 * 32; i++) map[i] = 384;
     WS_DISPLAY_COLOR_MEM(0)[0] = 0xFFF;
     WS_DISPLAY_COLOR_MEM(0)[1] = 0x000;
+    WS_DISPLAY_COLOR_MEM(0)[4] = 0xFFF;
+    WS_DISPLAY_COLOR_MEM(0)[5] = 0x000;
     outportb(0x1C, 0x00); outportb(0x1D, 0x00); outportb(0x1E, 0xF0); outportb(0x1F, 0xFF);
     outportw(0x20, 0x0070);     // mono palette 0: color 0 white, color 1 black
     outportb(WS_SCR_BASE_PORT, (0x4800 >> 11) << 4 | (0x4800 >> 11));

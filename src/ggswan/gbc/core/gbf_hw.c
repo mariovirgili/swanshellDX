@@ -459,6 +459,9 @@ static inline uint8_t __far *wram_at(uint16_t a) {
 // until patch 404 everything was (Toki Tori: a third of a frame)
 extern uint16_t drc_segtab[4];
 extern uint8_t gbv_map88[2];
+void gbc_dma_pat(const void __far *src, uint16_t dst, uint16_t words);
+void gbc_dma_m0(const void __far *src, uint16_t dst, uint16_t n_88);
+void gbc_dma_m1(const void __far *src, uint16_t dst, uint16_t n);
 static const uint8_t __far *dma_src(uint16_t a) {
     if (a < 0x4000) return MK_FP(drc_segtab[0], a);
     if (a < 0x8000) return MK_FP(drc_segtab[1], a);
@@ -473,30 +476,27 @@ static void gbc_dma(uint8_t v) {
         uint16_t o = (dst + i) & 0x1FFF, a = src + i;
         const uint8_t __far *p = dma_src(a);
         if (p && o < 0x1800) {
-            const uint16_t __far *w = (const uint16_t __far*) p;
-            uint16_t *t = (uint16_t*) (GB_TILES + gbc_vofs + o * 2);
-            for (uint8_t k = 0; k < 8; k++, t += 2) *t = w[k];
+            // (all the chunks to the patterns from the same source area
+            // at once: to its end - 4000h or, the work RAM, 1000h - or
+            // the patterns' end, or the DMA's)
+            uint16_t m = n - i, k;
+            k = (a < 0x8000 ? 0x4000 : 0x1000) - (a & (a < 0x8000 ? 0x3FFF : 0x0FFF));
+            if (k < m) m = k;
+            k = 0x1800 - o;
+            if (k < m) m = k;
+            gbc_dma_pat(p, GB_TILES + gbc_vofs + o * 2, m >> 1);
+            i += m - 16;
             continue;
         }
         if (p) {
             // (to the maps: 16 entries of one map - 16 bytes never cross
             // from 9800h's to 9C00h's - each byte converted as
             // gbv_vram_put does, the map, the bank and the numbering
-            // taken once)
+            // taken once; gb_asm.s)
             uint8_t m = o >= 0x1C00;
-            uint16_t *e = (uint16_t*) (m ? GB_MAP2B : GB_MAP2) + ((o - 0x1800) & 0x3FF);
-            if (gbc_vbk) {
-                for (uint8_t k = 0; k < 16; k++) {
-                    uint8_t v = p[k];
-                    e[k] = (e[k] & 0x01FF) | (uint16_t) ((v & 0x67) << 1 | (v & 0x08) << 2) << 8;
-                }
-            } else {
-                uint16_t f = gbv_map88[m] ? 0x100 : 0;
-                for (uint8_t k = 0; k < 16; k++) {
-                    uint8_t v = p[k];
-                    e[k] = (e[k] & 0xFE00) | v | (v < 128 ? f : 0);
-                }
-            }
+            uint16_t e = (m ? GB_MAP2B : GB_MAP2) + ((o - 0x1800) & 0x3FF) * 2;
+            if (gbc_vbk) gbc_dma_m1(p, e, 16);
+            else gbc_dma_m0(p, e, 16 | (gbv_map88[m] ? 0x100 : 0));
             continue;
         }
         for (uint8_t k = 0; k < 16; k++) {
