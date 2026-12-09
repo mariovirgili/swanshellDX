@@ -1701,6 +1701,7 @@ copy_do:
     add ax, cx                  // (the end)
     jc 8f
     mov byte ptr [copy_pat], 0
+    mov [copy_dseg], ss
     // (to the patterns, 8000h-97FFh: GB byte N at GB_TILES + 2N - (N & 1)
     // and the VRAM's bank, gb_map.h - copy_movs; not to the maps)
     cmp di, 0x8000
@@ -1718,6 +1719,18 @@ copy_do:
     add di, GB_TILES
     add di, [gbc_vofs]
     mov byte ptr [copy_pat], 1
+    jmp 9f
+6:
+    // (to D000h-DFFFh with the work RAM's banks mapped: gbc_wseg, the
+    // address as the offset)
+    cmp byte ptr [gbc_wmap], 0
+    je 6f
+    cmp di, 0xD000
+    jb 6f
+    cmp ax, 0xE000
+    ja 6f
+    mov ax, [gbc_wseg]
+    mov [copy_dseg], ax
     jmp 9f
 6:
     cmp di, 0xC000
@@ -1746,8 +1759,7 @@ copy_do:
     ja 8f
 2:
     sub si, GB_OFS
-    push ss
-    pop es
+    mov es, [copy_dseg]
     cld
     call copy_movs
     jmp 7f
@@ -1764,8 +1776,7 @@ copy_do:
     ja 8f
     mov ax, [drc_segtab + 2]
 5:
-    push ss
-    pop es
+    mov es, [copy_dseg]
     push ds
     mov ds, ax
     cld

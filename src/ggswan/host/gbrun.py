@@ -592,6 +592,27 @@ if os.environ.get('GBRUN_PATLOG') and 'copy_pat' in syms:
         if value == 1:
             print('PAT gb %d: %d bytes to %04X, cyc %d' % (st['gbframes'], uc.reg_read(UC_X86_REG_CX), uc.reg_read(UC_X86_REG_DI), int.from_bytes(uc.mem_read(syms['gbf_cyc'] & 0xFFFF, 2), 'little', signed=True)))
     uc.hook_add(UC_HOOK_MEM_WRITE, h_pat, None, syms['copy_pat'] & 0xFFFF, syms['copy_pat'] & 0xFFFF)
+# GBRUN_UNRLOG=1: the s_unr_de / s_unr_bc calls (stub table entries 42, 43: 5000:007E, 5000:0081): HL, DE or BC, n
+UNRLOG = collections.Counter() if os.environ.get('GBRUN_UNRLOG') else None
+if UNRLOG is not None:
+    def h_unr(uc, addr, size, _):
+        sp = uc.reg_read(UC_X86_REG_SP); ss = uc.reg_read(UC_X86_REG_SS); cs = uc.reg_read(UC_X86_REG_CS)
+        ret = int.from_bytes(uc.mem_read((ss << 4) + sp, 2), 'little')
+        n = int.from_bytes(uc.mem_read((cs << 4) + ret, 2), 'little')
+        de = _ == 0x7E
+        r = uc.reg_read(UC_X86_REG_DX if de else UC_X86_REG_CX)
+        UNRLOG[('de' if de else 'bc', uc.reg_read(UC_X86_REG_BX) >> 8, r >> 8, (r & 0xFF) + n > 256, n)] += 1
+    _unr_set = [False]
+    def unr_arm():
+        # (the jump table's entries 42 and 43 to their stubs, in every code segment)
+        for _sg in range(0x50000, 0xD0000, 0x10000):
+            for e in (0x7E, 0x81):
+                b = uc.mem_read(_sg + e, 3)
+                if b[0] != 0xE9: continue
+                t = _sg + ((e + 3 + int.from_bytes(b[1:], 'little')) & 0xFFFF)
+                uc.hook_add(UC_HOOK_CODE, h_unr, e, t, t)
+        _unr_set[0] = True
+        print('UNRARM', [hex(x) for x in uc.mem_read(0x5007E, 6)])
 if os.environ.get('GBRUN_TRAIL'):
     import collections as _ct
     TRAIL = _ct.deque(maxlen=int(os.environ["GBRUN_TRAIL"]))
@@ -856,6 +877,7 @@ last_pic = [None]
 snd_frames = []
 work_frame = 0; last_gb = 0; last_work = 0
 while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop'):
+    if UNRLOG is not None and not _unr_set[0] and st['frame'] == 500: unr_arm()
     # one line. It is drawn as the ports and the palettes are when it
     # starts: the line interrupt of line K is served while K is being
     # drawn and what it changes shows from K + 1 (the other plugins set
@@ -924,6 +946,16 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
                     print('RAW %s' % ' | '.join(bytes(iram.raw[0xF800 + i * 8:0xF807 + i * 8]).hex() for i in range(5)))
             if os.environ.get('GBRUN_SHOTPORTS'):
                 for i in (0, 72, 143): print('SHOT %d line %d ports %s 60=%02X pal0 %s' % (st['frame'], i, bytes(line_ports[i][0:0x14]).hex(), line_ports[i][0x60], ' '.join('%03X' % c for c in line_pals[i][0:16])))
+            if os.environ.get('GBRUN_SHOTSPR'):
+                # GBRUN_SHOTSPR=x0,x1: the WS sprites with X in that range at the shot: tile, flips, palette, Y, X
+                _x0, _x1 = (int(v) for v in os.environ['GBRUN_SHOTSPR'].split(','))
+                _t = bytes(iram.raw[0x3800:0x3A00]); _sp = []
+                for i_ in range(128):
+                    w_ = _t[i_ * 4] | _t[i_ * 4 + 1] << 8
+                    if _x0 <= _t[i_ * 4 + 3] < _x1 and _t[i_ * 4 + 2] < 150:
+                        _tc = zlib.crc32(bytes(iram.raw[0x4000 + (w_ & 0x1FF) * 32:0x4020 + (w_ & 0x1FF) * 32])) & 0xFFFF
+                        _sp.append('%d:t%03d/%04X%s%s p%d y%d x%d' % (i_, w_ & 0x1FF, _tc, 'H' if w_ & 0x4000 else '-', 'V' if w_ & 0x8000 else '-', (w_ >> 9) & 7, _t[i_ * 4 + 2], _t[i_ * 4 + 3]))
+                print('SPR %d %s' % (_sf, ' '.join(_sp)))
             open('%s-%04d.ppm' % (OUT, _sf), 'wb').write(b'P6\n224 144\n255\n' + img)
             if truth['cur'] and truth['cur'][1]:
                 m2 = mem[:0x2000] + truth['cur'][1] + mem[0x3800:]
@@ -1009,6 +1041,8 @@ if vlines is not None:
         print('tile %3d: %5d writes, %5d in lines 0-143 (lines %s)' % (t, sum(c.values()), vis, ' '.join(str(l) for l in sorted(c)[:16])))
 if st['fail']: print('fail: ' + st['fail'])
 print('WS frames %d, Game Boy frames %d' % (st['frame'], st['gbframes']))
+if UNRLOG:
+    for k, v in UNRLOG.most_common(30): print('UNR %s H=%02X dst=%02Xxx wraps=%d n=%d: %d' % (k + (v,)))
 if CYCLES and FUNC and fhot:
     tot = sum(fhot.values())
     if os.environ.get('GBRUN_FUNCDUMP'):

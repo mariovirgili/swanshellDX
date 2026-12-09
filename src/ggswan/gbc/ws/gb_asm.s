@@ -1132,3 +1132,24 @@ gbc_dma_m1:
     pop si
     pop ds
     IA16_RET 0x2
+
+/*
+ * void gbv_copy32(uint16_t *dst, const uint16_t *src): a tile's 32 bytes
+ * in the internal RAM (gb_video.c, sprites: the sprites' copies)
+ */
+    .global gbv_copy32
+gbv_copy32:
+    push si
+    push di
+    push es
+    push ds
+    pop es
+    mov di, ax
+    mov si, dx
+    mov cx, 16
+    cld
+    rep movsw
+    pop es
+    pop di
+    pop si
+    IA16_RET

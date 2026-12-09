@@ -848,6 +848,7 @@ static uint8_t unr_end;
 static uint16_t unr_patch;
 // (gb_drc_asm.s, copy_do: the copy goes to the patterns, as WS tiles)
 uint8_t copy_pat, copy_last;
+uint16_t copy_dseg;      // (copy_do: the destination's segment)
 static void pat_write(uint8_t r, uint8_t imm, uint8_t hl, uint8_t lo) {
     pat_j1 = 0;
     if (lo) {

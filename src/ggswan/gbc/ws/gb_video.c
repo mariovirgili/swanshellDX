@@ -608,13 +608,14 @@ static uint16_t cgb_col(const uint8_t *p) {
     uint16_t c = p[0] | (uint16_t) p[1] << 8;
     return ((c >> 1) & 0xF) << 8 | ((c >> 6) & 0xF) << 4 | ((c >> 11) & 0xF);
 }
+static uint8_t cgb_bd;          // the background's palette whose color 0 is the backdrop (cgb_backdrop)
 static void cgb_palettes(void) {
     if (gbc_pal_dirty & 1) {
         for (uint8_t p = 0; p < 8; p++)
             for (uint8_t i = 1; i < 4; i++)
                 WS_DISPLAY_COLOR_MEM(p)[i] = cgb_col(gbc_bcp + p * 8 + i * 2);
         for (uint8_t i = 0; i < 4; i++)
-            cgb_p4[i] = cgb_col(gbc_bcp + (i ? 4 * 8 + i * 2 : 0));
+            cgb_p4[i] = cgb_col(gbc_bcp + (i ? 4 * 8 + i * 2 : cgb_bd * 8));
     }
     if (gbc_pal_dirty & 2)
         for (uint8_t p = 0; p < 8; p++)
@@ -625,8 +626,9 @@ static void cgb_palettes(void) {
 
 // The backdrop (what the WS shows where a background's pixel is color 0:
 // in its 4 bits a pixel mode color 0 is clear in every palette) as the
-// color 0 of the palette most cells on the screen use, looked at every 8
-// frames: the Game Boy Color's color 0 is each palette's own. Toki Tori's
+// color 0 of the palette nine tenths of the cells on the screen use, or
+// palette 0's, looked at every 8 frames: the Game Boy Color's color 0 is
+// each palette's own. Toki Tori's
 // credits, all in palette 7: shown with palette 0's color 0, black,
 // around every letter. Still NOT FAITHFUL with several palettes whose
 // colors 0 differ (the solid layer to come)
@@ -644,7 +646,16 @@ static void cgb_backdrop(void) {
     }
     uint8_t best = 0;
     for (uint8_t p = 1; p < 8; p++) if (cnt[p] > cnt[best]) best = p;
-    outportb(0x01, best << 4);
+    // (only a screen nearly all in one palette: with several, palette 0's
+    // as before - Toki Tori's title, its letters in one palette's color 0
+    // and its language box's text in another's)
+    if (cnt[best] < 18 * 10 * 9 / 10) best = 0;
+    // (the WS's backdrop stays palette 0's color 0, which the lists set
+    // from cgb_p4[0]: the other palettes' colors 0 are never written)
+    if (best != cgb_bd) {
+        cgb_bd = best;
+        cgb_p4[0] = cgb_col(gbc_bcp + best * 8);
+    }
 }
 static void palettes(void) {
     if (gb_cgb) {
@@ -676,7 +687,9 @@ static void palettes(void) {
 // a table by its Y (the line + 16), made from the frame's changes
 #define SPR_TALL ((uint8_t*) GB_SPR_TALL)
 static uint8_t tall_made = 0xFF;
-static uint8_t spr_owner[GB_SPR_COPIES];    // (the bank 1 tile in each copy's place)    // what the table is all filled with, FEh: not one value
+// (gb_asm.s) a tile's 32 bytes
+void gbv_copy32(uint16_t *dst, const uint16_t *src);
+static uint16_t spr_owner[GB_SPR_COPIES];   // (the tile in each copy's place: bank 1's 100h up)    // what the table is all filled with, FEh: not one value
 static void sprites(void) {
     uint8_t t = raw[raw_n - 1].lcdc & 4, mixed = 0;
     for (uint8_t i = 0; i + 1 < raw_n; i++)
@@ -697,31 +710,41 @@ static void sprites(void) {
     gbv_oam_hi = oam_kept ? GB_OAM_KEPT_HI : 0;
     oam_kept = 0;
     uint8_t n = gbv_sprites_asm();
-    if (gb_cgb) {
-        // the Color's sprites from video bank 1 (marked by tile bit 8,
-        // gb_asm.s): sprites reach WS tiles 0-511 only, bank 1's are
-        // 512 up. Each frame, each tile they use is copied to a place of
-        // its own among tiles GB_SPR_COPY up: the place is the tile's
-        // number modulo their count (the next one free if taken), the same
-        // from frame to frame - a copy is made while the WS may be showing
-        // the picture, and a sprite whose tile changed place showed the
-        // old place's tile for a frame (Link's Awakening DX: Link
-        // flickering and torn as he walks)
+    {
+        // the sprites' tiles copied: the Color's from video bank 1 (marked
+        // by tile bit 8, gb_asm.s) since sprites reach WS tiles 0-511
+        // only and bank 1's are 512 up; and bank 0's too, so that the
+        // sprites keep the patterns of the OAM they are set from - a
+        // program changes its figure's patterns in the vertical blank,
+        // after this, and the sprites' flips at the next frame's end
+        // (Link's Awakening DX: Link walking up or down, his halves'
+        // patterns swapped and their flips a frame later, in pieces at
+        // every step). Each frame, each tile they use is copied to a
+        // place of its own among tiles GB_SPR_COPY up: the place is the
+        // tile's number modulo their count (the next one free if taken),
+        // the same from frame to frame - a copy is made while the WS may
+        // be showing the picture, and a sprite whose tile changed place
+        // showed the old place's tile for a frame (patch 404). No room
+        // left: bank 0's tile as it is, bank 1's tile 0
         uint8_t taken[(GB_SPR_COPIES + 7) / 8];
         memset(taken, 0, sizeof(taken));
         uint16_t *s = (uint16_t*) SPR_TABLE;
         for (uint8_t i = 0; i < n; i++, s += 2) {
-            if (!(*s & 0x100)) continue;
-            uint8_t t = (uint8_t) *s, j = t % GB_SPR_COPIES, c = 0;
+            uint16_t t = *s & 0x1FF;
+            if (!gb_cgb && !(t & 0x100)) continue;     // (the Color's only: DMG games, 10% more for Donkey Kong Land)
+            uint8_t j = t % GB_SPR_COPIES, c = 0;
             while ((taken[j >> 3] & (1 << (j & 7))) && spr_owner[j] != t && c < GB_SPR_COPIES) {
                 if (++j == GB_SPR_COPIES) j = 0;
                 c++;
             }
-            if (c == GB_SPR_COPIES) { *s &= ~0x1FF; continue; }    // (no room: tile 0)
+            if (c == GB_SPR_COPIES) {
+                if (t & 0x100) *s &= ~0x1FF;
+                continue;
+            }
             if (!(taken[j >> 3] & (1 << (j & 7)))) {
                 taken[j >> 3] |= 1 << (j & 7);
                 spr_owner[j] = t;
-                memcpy((uint8_t*) GB_TILE(GB_SPR_COPY + j), (const uint8_t*) GB_TILE(512 + t), 32);
+                gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), (const uint16_t*) GB_TILE(t & 0x100 ? 512 + (t & 0xFF) : t));
             }
             *s = (*s & ~0x1FF) | (GB_SPR_COPY + j);
         }
@@ -1025,6 +1048,7 @@ void gbv_reset(void) {
     outportb(0x10, 0);
     outportb(0x11, 0);
     outportb(0x01, 0);      // the backdrop: palette 0's color 0
+    cgb_bd = 0;
     outportb(WS_SCR2_WIN_X1_PORT, GB_X0); outportb(WS_SCR2_WIN_Y1_PORT, 0);
     outportb(WS_SCR2_WIN_X2_PORT, GB_X0 + 159); outportb(WS_SCR2_WIN_Y2_PORT, 143);
     outportb(WS_SPR_WIN_X1_PORT, GB_X0); outportb(WS_SPR_WIN_Y1_PORT, 0);
