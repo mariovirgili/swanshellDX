@@ -301,6 +301,7 @@ if 'gbv_frame' in syms:
 # pixels unlike with all the patterns put back and with the sprites' only.
 # GBRUN_NOTQ=1: gb_video.c never keeps the patterns late
 truth = {'fifo': [], 'cur': None, 'line0': None, 'shown': None}
+def _w(n): return iram.raw[syms[n] & 0xFFFF] | iram.raw[(syms[n] & 0xFFFF) + 1] << 8
 def _b(n): return iram.raw[syms[n] & 0xFFFF] if not isinstance(iram.raw[syms[n] & 0xFFFF], bytes) else iram.raw[syms[n] & 0xFFFF][0]
 def h_line0(uc, addr, size, _):
     m = bytearray(bytes(iram.raw[0x2000:0x3800]))
@@ -323,6 +324,20 @@ def h_truth_frame(uc, addr, size, _):
         sp = bytes(iram.raw[0x5800:0x5A00])
         tl = sorted(set((sp[i] | sp[i + 1] << 8) & 0x1FF for i in range(0, 160, 4) if sp[i + 2] < 144))
         print('Q ws %d line %d gb %d pw %04X tile %d on %d left %d spr %s' % (st['frame'], st['line'], st['gbframes'], pw, (pw - 0x8000) >> 4 if pw else -1, _b('gbv_tq_on'), _b('tq_left'), tl))
+if os.environ.get('GBRUN_EMITLOG'):
+    _ef = int(os.environ['GBRUN_EMITLOG'])
+    def h_emit(uc, addr, size, _):
+        if st['gbframes'] >= _ef and st['gbframes'] < _ef + 2:
+            dx = uc.reg_read(UC_X86_REG_DX)
+            print('WIN ram %X ce %X LB %X lo %X' % (bank['ram'], ports[0xCE], LB(0xD), _w('list_made')))
+            print('EMIT %d line %d what %d s %s' % (st['gbframes'], uc.reg_read(UC_X86_REG_AX) & 0xFF, uc.reg_read(UC_X86_REG_CX) & 0xFF, bytes(iram.raw[dx:dx + 7]).hex()))
+    def h_ml(uc, addr, size, _):
+        if st['gbframes'] >= _ef and st['gbframes'] < _ef + 2:
+            n = _b('gbv_raw_n')
+            for o_ in (0, 0x1400): print('MEM %X %s' % (o_, ' | '.join(bytes(psram[LB(0xD)].raw[o_ + i:o_ + i + 8]).hex() for i in range(0, 64, 16))))
+            print('MKLIST %d n %d %s' % (st['gbframes'], n, ' | '.join(bytes(iram.raw[0xF800 + i * 8:0xF807 + i * 8]).hex() for i in range(n))))
+    uc.hook_add(UC_HOOK_CODE, h_emit, None, syms['emit'], syms['emit'])
+    uc.hook_add(UC_HOOK_CODE, h_ml, None, syms['make_list'], syms['make_list'])
 if os.environ.get('GBRUN_TRUTH') and 'gbv_line0' in syms:
     uc.hook_add(UC_HOOK_CODE, h_line0, None, syms['gbv_line0'], syms['gbv_line0'])
     uc.hook_add(UC_HOOK_CODE, h_truth_frame, None, syms['gbv_frame'], syms['gbv_frame'])
@@ -826,7 +841,8 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
         t = (ports[4] & 0x3F) << 9
         print('S %d gb %d scroll %d spr0 %d,%d top %d' % (st['frame'], st['gbframes'], ports[0x12], iram.raw[t + 3][0] if isinstance(iram.raw[t + 3], bytes) else iram.raw[t + 3], iram.raw[t + 2][0] if isinstance(iram.raw[t + 2], bytes) else iram.raw[t + 2], st.get('scroll8', -1)) + ((' list %04X lines %d %d %d ready %d raw_n %d' % ((lambda lp: (lp, iram.raw[lp][0] if isinstance(iram.raw[lp], bytes) else iram.raw[lp], iram.raw[lp + 16][0] if isinstance(iram.raw[lp + 16], bytes) else iram.raw[lp + 16], iram.raw[lp + 32][0] if isinstance(iram.raw[lp + 32], bytes) else iram.raw[lp + 32]))(int.from_bytes(iram.raw[syms['list_shown'] & 0xFFFF:(syms['list_shown'] & 0xFFFF) + 2], 'little')) + (iram.raw[syms['list_ready'] & 0xFFFF][0] if isinstance(iram.raw[syms['list_ready'] & 0xFFFF], bytes) else iram.raw[syms['list_ready'] & 0xFFFF], iram.raw[syms.get('raw_n', syms.get('gbv_raw_n')) & 0xFFFF][0] if isinstance(iram.raw[syms.get('raw_n', syms.get('gbv_raw_n')) & 0xFFFF], bytes) else iram.raw[syms.get('raw_n', syms.get('gbv_raw_n')) & 0xFFFF]))) if 'list_shown' in syms else ''))
     y = st['line']
-    if y < 144 and (st['frame'] in SHOTS or END_SHOT):
+    _sf = st['gbframes'] if GBTIME and os.environ.get('GBRUN_SHOTS_GB') else st['frame']
+    if y < 144 and (_sf in SHOTS or END_SHOT):
         line_ports[y] = bytes(ports)
         line_pals[y] = [int.from_bytes(iram.raw[0xFE00 + i * 2:0xFE02 + i * 2], 'little') for i in range(256)]
     if not st['halted']:
@@ -860,7 +876,8 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
         b = (ports[4] & 0x3F) << 9
         SPRLATCH[0] = SPRLATCH[1]; SPRLATCH[1] = (b, bytes(iram.raw[b:b + 512]), ports[5], ports[6])
     if y == 144:
-        if st['frame'] in SHOTS and OUT and line_ports[0] is not None:
+        if _sf in SHOTS and OUT and line_ports[0] is not None:
+            SHOTS.discard(_sf)
             mem = bytes(iram.raw)
             if SPRLATCH is not None and SPRLATCH[0]:
                 b, tb, f5, f6 = SPRLATCH[0]
@@ -869,9 +886,16 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
                     lp = bytearray(line_ports[i]); lp[4] = b >> 9; lp[5] = f5; lp[6] = f6; line_ports[i] = bytes(lp)
             assert line_ports[0][0x60] & 0xE0 in (0x80, 0xC0), 'not a color mode'
             img = b''.join(render_line(mem, line_ports[i], i, line_pals[i]) for i in range(144))
+            if os.environ.get('GBRUN_SHOTSYMS'):
+                print('SYMS %d %s' % (st['frame'], ' '.join('%s=%04X' % (k, _w(k)) for k in os.environ['GBRUN_SHOTSYMS'].split(','))))
+                if os.environ.get('GBRUN_SHOTLIST'):
+                    for nm_ in ('list_shown', 'list_made'):
+                        b_ = bytes(psram[LB(0xD)].raw[_w(nm_):_w(nm_) + 16 * 5])
+                        print('LIST %s %s' % (nm_, ' | '.join(b_[i:i + 8].hex() for i in range(0, len(b_), 16))))
+                    print('RAW %s' % ' | '.join(bytes(iram.raw[0xF800 + i * 8:0xF807 + i * 8]).hex() for i in range(5)))
             if os.environ.get('GBRUN_SHOTPORTS'):
                 for i in (0, 72, 143): print('SHOT %d line %d ports %s 60=%02X pal0 %s' % (st['frame'], i, bytes(line_ports[i][0:0x14]).hex(), line_ports[i][0x60], ' '.join('%03X' % c for c in line_pals[i][0:16])))
-            open('%s-%04d.ppm' % (OUT, st['frame']), 'wb').write(b'P6\n224 144\n255\n' + img)
+            open('%s-%04d.ppm' % (OUT, _sf), 'wb').write(b'P6\n224 144\n255\n' + img)
             if truth['cur'] and truth['cur'][1]:
                 m2 = mem[:0x2000] + truth['cur'][1] + mem[0x3800:]
                 img2 = b''.join(render_line(m2, line_ports[i], i, line_pals[i]) for i in range(144))

@@ -528,7 +528,11 @@ again:
         const raw_t *s = &raw[i];
         uint8_t from = s->line, to = i + 1 < raw_n ? raw[i + 1].line : 144;
         if (win_at == 0xFF && s->wy >= from && s->wy < to) win_at = s->wy;
-        bool shown = (s->lcdc & 0x21) == 0x21 && s->wx < 167 && win_at != 0xFF;
+        // (the Color: LCDC bit 0 is the background's priority, the window
+        // is shown without it - Toki Tori's story, the window at the top)
+        bool shown = (s->lcdc & 0x21) == (gb_cgb ? 0x20 : 0x21) ? 1
+                     : (s->lcdc & 0x21) == 0x21;
+        shown = shown && s->wx < 167 && win_at != 0xFF;
         if (!shown) {
             if (strip_ok) {
                 // (the window gone before the picture's end: not a strip)
@@ -647,7 +651,8 @@ static void palettes(void) {
 // (dmg-acid2's mouth): each sprite has the size set at its top line, from
 // a table by its Y (the line + 16), made from the frame's changes
 #define SPR_TALL ((uint8_t*) GB_SPR_TALL)
-static uint8_t tall_made = 0xFF;    // what the table is all filled with, FEh: not one value
+static uint8_t tall_made = 0xFF;
+static uint8_t spr_owner[GB_SPR_COPIES];    // (the bank 1 tile in each copy's place)    // what the table is all filled with, FEh: not one value
 static void sprites(void) {
     uint8_t t = raw[raw_n - 1].lcdc & 4, mixed = 0;
     for (uint8_t i = 0; i + 1 < raw_n; i++)
@@ -672,17 +677,26 @@ static void sprites(void) {
         // the Color's sprites from video bank 1 (marked by tile bit 8,
         // gb_asm.s): sprites reach WS tiles 0-511 only, bank 1's are
         // 512 up. Each frame, each tile they use is copied to a place of
-        // its own among tiles GB_SPR_COPY up (as many as there are)
-        uint8_t used[GB_SPR_COPIES];
-        uint8_t k = 0;
+        // its own among tiles GB_SPR_COPY up: the place is the tile's
+        // number modulo their count (the next one free if taken), the same
+        // from frame to frame - a copy is made while the WS may be showing
+        // the picture, and a sprite whose tile changed place showed the
+        // old place's tile for a frame (Link's Awakening DX: Link
+        // flickering and torn as he walks)
+        uint8_t taken[(GB_SPR_COPIES + 7) / 8];
+        memset(taken, 0, sizeof(taken));
         uint16_t *s = (uint16_t*) SPR_TABLE;
         for (uint8_t i = 0; i < n; i++, s += 2) {
             if (!(*s & 0x100)) continue;
-            uint8_t t = (uint8_t) *s, j = 0;
-            while (j < k && used[j] != t) j++;
-            if (j == k) {
-                if (k == GB_SPR_COPIES) { *s &= ~0x1FF; continue; }    // (no room: tile 0, counted nowhere)
-                used[k++] = t;
+            uint8_t t = (uint8_t) *s, j = t % GB_SPR_COPIES, c = 0;
+            while ((taken[j >> 3] & (1 << (j & 7))) && spr_owner[j] != t && c < GB_SPR_COPIES) {
+                if (++j == GB_SPR_COPIES) j = 0;
+                c++;
+            }
+            if (c == GB_SPR_COPIES) { *s &= ~0x1FF; continue; }    // (no room: tile 0)
+            if (!(taken[j >> 3] & (1 << (j & 7)))) {
+                taken[j >> 3] |= 1 << (j & 7);
+                spr_owner[j] = t;
                 memcpy((uint8_t*) GB_TILE(GB_SPR_COPY + j), (const uint8_t*) GB_TILE(512 + t), 32);
             }
             *s = (*s & ~0x1FF) | (GB_SPR_COPY + j);

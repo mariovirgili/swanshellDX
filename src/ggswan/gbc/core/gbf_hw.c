@@ -438,15 +438,42 @@ static inline uint8_t __far *wram_at(uint16_t a) {
     if (gbc_wmap && a >= 0xD000) return MK_FP(gbc_wseg, a);
     return gb_wram + (a & 0x1FFF);
 }
-// the general DMA and the horizontal blank's (both done at once, here)
+// the general DMA and the horizontal blank's (both done at once, here).
+// From the ROM or the work RAM to the patterns, 16 bytes at a time by far
+// pointers, two bytes at a time into the WS tiles' first two planes (GB
+// byte N at GB_TILES + 2N - (N & 1): a pair is a word, the next pair four
+// bytes on); anything else by gbf_read and gbv_vram_put, byte by byte, as
+// until patch 404 everything was (Toki Tori: a third of a frame)
+extern uint16_t drc_segtab[4];
+static const uint8_t __far *dma_src(uint16_t a) {
+    if (a < 0x4000) return MK_FP(drc_segtab[0], a);
+    if (a < 0x8000) return MK_FP(drc_segtab[1], a);
+    if (a >= 0xC000 && a < 0xE000) return wram_at(a);
+    return 0;
+}
 static void gbc_dma(uint8_t v) {
     uint16_t src = ((uint16_t) gb_io[GB_HDMA1] << 8 | gb_io[GB_HDMA1 + 1]) & 0xFFF0;
     uint16_t dst = ((uint16_t) gb_io[GB_HDMA1 + 2] << 8 | gb_io[GB_HDMA1 + 3]) & 0x1FF0;
     uint16_t n = ((uint16_t) (v & 0x7F) + 1) << 4;
-    for (uint16_t i = 0; i < n; i++) {
-        uint16_t o = (dst + i) & 0x1FFF;
-        uint8_t b = gbf_read(src + i);
-        if (gbv_vram_get(o) != b) gbv_vram_put(o, b);
+    for (uint16_t i = 0; i < n; i += 16) {
+        uint16_t o = (dst + i) & 0x1FFF, a = src + i;
+        const uint8_t __far *p = dma_src(a);
+        if (p && o < 0x1800) {
+            const uint16_t __far *w = (const uint16_t __far*) p;
+            uint16_t *t = (uint16_t*) (GB_TILES + gbc_vofs + o * 2);
+            for (uint8_t k = 0; k < 8; k++, t += 2) *t = w[k];
+            continue;
+        }
+        if (p) {
+            // (to the maps: each byte converted, gbv_vram_put)
+            for (uint8_t k = 0; k < 16; k++) gbv_vram_put((o + k) & 0x1FFF, p[k]);
+            continue;
+        }
+        for (uint8_t k = 0; k < 16; k++) {
+            uint8_t b = gbf_read(a + k);
+            uint16_t ok = (o + k) & 0x1FFF;
+            if (gbv_vram_get(ok) != b) gbv_vram_put(ok, b);
+        }
     }
     src += n;
     dst += n;
