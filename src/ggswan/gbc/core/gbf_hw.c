@@ -394,7 +394,7 @@ uint8_t gbc_wmap, gbc_svbk_n;
 uint16_t gbc_wtop = 0xE000, gbc_wtop2 = 0xDFFE, gbc_wseg;
 // (the VRAM's bank as the patterns' offset, 0 or 4000h: gb_drc.c, pat_write)
 uint16_t gbc_vofs;
-#define GBC_WMAP_AFTER 4
+#define GBC_WMAP_AFTER 1
 #define WMAP_SEG(n) (0x0B00 + ((n) - 1) * 0x100)    // (D000h + offset = SRAM 8000h + (n - 1) x 1000h)
 static void svbk_set(uint8_t n) {
     if (!n) n = 1;

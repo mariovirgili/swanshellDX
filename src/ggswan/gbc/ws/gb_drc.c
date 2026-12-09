@@ -378,6 +378,9 @@ uint16_t i_dir[3][MAXI];
 // L, A / LD r, (HL): 54 bytes of code and six instructions a read came to
 // 4 and one.
 uint8_t i_cls[3][MAXI];
+// (class 5: D000h-DFFFh for sure, the work RAM's banks mapped: es:[address]
+// with ES = gbc_wseg)
+#define CLS_WMAP(lo, hi) (gbc_wmap && (lo) >= 0xD0 && (hi) <= 0xDF ? 5 : 0)
 uint8_t n_ins;
 
 // the translator's state
@@ -917,9 +920,15 @@ static uint8_t cart_sure;
 // this one in the block's line loaded it and nothing since has called a
 // routine, loaded ES or been a place other code comes to: four accesses
 // in a row, as Super Mario Land 2 has them, load it once)
+// (es_ram 2: ES is the work RAM's bank in view, mapped - gbc_wseg - for
+// sure: wseg_es, for a class 5 access)
+static void wseg_es(void) {
+    if (es_ram != 2 || in_cold) { E(0x8E); E(0x06); EW(ADDR(gbc_wseg)); }    // mov es, [gbc_wseg]
+    es_ram = in_cold ? 0 : 2;
+}
 static void sure_es(void) {
     drc_cart_assumed = 1;
-    if (!es_ram || in_cold) { E(0x8E); E(0x06); EW(ADDR(drc_ram_seg)); }    // mov es, [drc_ram_seg]
+    if (es_ram != 1 || in_cold) { E(0x8E); E(0x06); EW(ADDR(drc_ram_seg)); }    // mov es, [drc_ram_seg]
     es_ram = !in_cold;
     E(0x26);                                        // es:
 }
@@ -1031,6 +1040,23 @@ static uint16_t predicted(uint8_t r, uint8_t imm, uint8_t wr) {
     if (hl_moved || in_ram || cold_off || in_cold) return 0;
     uint8_t h = gb.h;
     pr_r = r; pr_imm = imm; pr_wr = wr;
+    if (gbc_wmap && h >= 0xD0 && h < 0xE0) {
+        // (the work RAM's bank mapped, where HL is now: D000h-DFFFh)
+        E(0x80); E(0xFF); E(0xD0);                  // cmp bh, D0h
+        E(0x72); E(0);
+        uint16_t j1 = code_top;
+        E(0x80); E(0xFF); E(0xE0);                  // cmp bh, E0h
+        E(0x73); E(0);
+        uint16_t j2 = code_top;
+        if (es_ram != 2) { E(0x8E); E(0x06); EW(ADDR(gbc_wseg)); }
+        es_ram = 0;
+        pr_access();
+        E(0xEB); E(0);
+        uint16_t done = code_top;
+        code[j1 - 1] = code_top - j1;
+        code[j2 - 1] = code_top - j2;
+        return done;
+    }
     if (h >= 0xA0 && h < 0xC0 && drc_cartp && cart_sure) {
         drc_cart_assumed = 1;
         E(0x80); E(0xFF); E(0xA0);                  // cmp bh, A0h
@@ -1057,7 +1083,10 @@ static void read_to(uint8_t r, uint8_t hl) {
         return;
     }
     if (cur_cls && !cur_cart) {
-        if (cur_cls >= 3) {
+        if (cur_cls == 5) {
+            wseg_es();
+            E(0x26); E(0x8A); E(r << 3 | (hl ? 7 : 4));                         // mov r, es:[bx or si]
+        } else if (cur_cls >= 3) {
             es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (cur_cls == 4 ? 2 : 0));    // mov es, [..]
             E(0x26); E(0x8A); E(r << 3 | (hl ? 7 : 4));                         // mov r, es:[bx or si]
         } else {
@@ -1156,6 +1185,13 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
     if (cur_cls == 1 && !cur_cart) {
         if (r != 0xFF) { E(0x88); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW); }
         else { E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(GB_DW); E(imm); }
+        return;
+    }
+    if (cur_cls == 5 && !cur_cart) {
+        wseg_es();
+        E(0x26);
+        if (r != 0xFF) { E(0x88); E(r << 3 | (hl ? 7 : 4)); }    // mov es:[bx or si], r
+        else { E(0xC6); E(hl ? 7 : 4); E(imm); }
         return;
     }
     if (cur_cls == 2 && !cur_cart) {
@@ -1357,6 +1393,7 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
         // its segment, (0Ah + n) x 100h (gbf_hw.c, WMAP_SEG), here and
         // not through gbd_write: Link's Awakening DX, some 130 a frame)
         clob();
+        E(0xA2); EW(GB_IO(GB_SVBK));            // mov [..], al (as written)
         E(0x89); E(0xC6);                       // mov si, ax
         E(0x24); E(7);                          // and al, 7
         E(0x75); E(2);                          // jnz +2
@@ -1791,7 +1828,8 @@ __attribute__((noinline)) static void translate_block(void) {
                 if (y == 1 || y == 3) carry_in();
                 E(alu_x86[y] | 2); E(0x06); EW(cur_dir);        // op al, [..]
             } else if (z == 6 && cur_cls && !cur_cart) {
-                if (cur_cls >= 3) { es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (cur_cls == 4 ? 2 : 0)); }
+                if (cur_cls == 5) wseg_es();
+                else if (cur_cls >= 3) { es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (cur_cls == 4 ? 2 : 0)); }
                 if (y == 1 || y == 3) carry_in();
                 if (cur_cls >= 3) { E(0x26); E(alu_x86[y] | 2); E(0x07); }      // op al, es:[bx]
                 else { E(alu_x86[y] | 2); E(0x87); EW(GB_DW); }                // op al, [bx - 6000h]
@@ -1994,6 +2032,12 @@ __attribute__((noinline)) static void translate_block(void) {
                 } else if (y == 6 && cur_cls == 1 && !cur_cart) {
                     if (nl & FC) carry_in();
                     E(0xFE); E(z == 4 ? 0x87 : 0x8F); EW(GB_DW);       // inc / dec byte [bx - 6000h]
+                    fl = 1;
+                    hfix = 0;
+                } else if (y == 6 && cur_cls == 5 && !cur_cart) {
+                    wseg_es();
+                    if (nl & FC) carry_in();
+                    E(0x26); E(0xFE); E(z == 4 ? 0x07 : 0x0F);         // inc / dec byte es:[bx]
                     fl = 1;
                     hfix = 0;
                 } else if (y == 6) {
@@ -2534,7 +2578,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                         : kv[k] >= 0xA000 && kv[k] < 0xC000 ? kv[k] : 0;
                     uint8_t lo = clo[k], hi = chi[k];
                     scan_ccls[k] = !(anyc && ckn[k]) ? 0 : lo >= 0xC0 && hi < (gbc_wtop >> 8) ? 1
-                        : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : 0;
+                        : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : CLS_WMAP(lo, hi);
                 }
                 scan_cok = 1;
                 continue;
@@ -2562,7 +2606,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                 if (ckn[k]) {
                     uint8_t lo = clo[k], hi = chi[k];
                     i_cls[k][n_ins] = lo >= 0xC0 && hi < (gbc_wtop >> 8) ? 1
-                        : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : 0;
+                        : hi <= 0x3F ? 3 : lo >= 0x40 && hi <= 0x7F ? 4 : CLS_WMAP(lo, hi);
                 }
         }
         if ((m & 0x20) && op < 0x30) {

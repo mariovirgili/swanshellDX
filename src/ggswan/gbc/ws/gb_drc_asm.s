@@ -2250,6 +2250,83 @@ wrt_lyc:
     mov [gb + GB_PC], di
     jmp s_exit
 wrt_vsame:
+    // (the Color's registers written most, here and not through C:
+    // the palettes' data with the index's increment, their indexes, the
+    // video memory's bank, the work RAM's bank when mapped. Link's
+    // Awakening DX: some 130 a frame, 200 cycles each through gbd_write)
+    cmp byte ptr [gb_cgb], 0
+    je .Lwrt_vs00
+    cmp si, 0xFF68
+    jb .Lwrt_cgb_vbk
+    cmp si, 0xFF6C
+    jae .Lwrt_cgb_svbk
+    push ax
+    push bx
+    mov al, [drc_tmp]
+    test si, 1
+    jz .Lwrt_cgb_ps             // (BCPS, OCPS: as written)
+    mov bl, [si - GB_OFS - 1]   // (the index)
+    mov ah, bl
+    and bx, 63
+    cmp si, 0xFF69
+    jne 1f
+    cmp [gbc_bcp + bx], al
+    je 2f
+    mov [gbc_bcp + bx], al
+    or byte ptr [gbc_pal_dirty], 1
+    jmp 2f
+1:
+    cmp [gbc_ocp + bx], al
+    je 2f
+    mov [gbc_ocp + bx], al
+    or byte ptr [gbc_pal_dirty], 2
+2:
+    test ah, 0x80
+    jz 3f
+    inc bl
+    and bl, 63
+    or bl, 0x80
+    mov [si - GB_OFS - 1], bl
+3:
+    pop bx
+    pop ax
+    jmp .Lwrt_ret_di
+.Lwrt_cgb_ps:
+    mov [si - GB_OFS], al
+    pop bx
+    pop ax
+    jmp .Lwrt_ret_di
+.Lwrt_cgb_vbk:
+    cmp si, 0xFF4F
+    jne .Lwrt_vs00
+    push ax
+    mov al, [drc_tmp]
+    mov [si - GB_OFS], al
+    and al, 1
+    mov [gbc_vbk], al
+    neg al
+    and al, 0x40
+    mov byte ptr [gbc_vofs + 1], al     // (0 or 4000h)
+    pop ax
+    jmp .Lwrt_ret_di
+.Lwrt_cgb_svbk:
+    cmp si, 0xFF70
+    jne .Lwrt_vs00
+    cmp byte ptr [gbc_wmap], 0
+    je .Lwrt_vs00
+    push ax
+    mov al, [drc_tmp]
+    mov [si - GB_OFS], al
+    and al, 7
+    jnz 1f
+    inc al
+1:
+    mov [gbc_svbk], al
+    add al, 0x0A                // (the segment: gbf_hw.c, WMAP_SEG)
+    mov byte ptr [gbc_wseg + 1], al
+    pop ax
+    jmp .Lwrt_ret_di
+.Lwrt_vs00:
     cmp si, 0xFF45
     jne .Lwrt_vs0
     mov [gbf_cyc], di
