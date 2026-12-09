@@ -150,6 +150,8 @@ drc_stubs:
     .word s_fill2 - . - 2
     .byte 0xE9
     .word s_copy5 - . - 2
+    .byte 0xE9
+    .word s_cpd - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -2249,6 +2251,40 @@ wrt_lyc:
     add sp, 2
     mov [gb + GB_PC], di
     jmp s_exit
+// The Color's palette data (BCPD at FF69h, OCPD at FF6Bh: SI) = AL, from
+// the block (gb_drc.c: LDH (69h), A and LD (C), A when C was 69h or 6Bh as
+// it was translated): the color's byte, and the index's increment. All
+// kept but the V30MZ's flags
+s_cpd:
+    push ax
+    push bx
+    mov bl, [si - GB_OFS - 1]   // (the index: BCPS, OCPS)
+    mov ah, bl
+    and bx, 63
+    cmp si, 0xFF69
+    jne 1f
+    cmp [gbc_bcp + bx], al
+    je 2f
+    mov [gbc_bcp + bx], al
+    or byte ptr [gbc_pal_dirty], 1
+    jmp 2f
+1:
+    cmp [gbc_ocp + bx], al
+    je 2f
+    mov [gbc_ocp + bx], al
+    or byte ptr [gbc_pal_dirty], 2
+2:
+    test ah, 0x80
+    jz 3f
+    inc bl
+    and bl, 63
+    or bl, 0x80
+    mov [si - GB_OFS - 1], bl
+3:
+    pop bx
+    pop ax
+    ret
+
 wrt_vsame:
     // (the Color's registers written most, here and not through C:
     // the palettes' data with the index's increment, their indexes, the
@@ -2935,3 +2971,4 @@ drc_stub_offs:
     .word s_wait_stat2 - drc_stubs
     .word s_fill2 - drc_stubs
     .word s_copy5 - drc_stubs
+    .word s_cpd - drc_stubs

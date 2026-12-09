@@ -116,6 +116,7 @@ extern const uint16_t __far drc_stub_offs[];
 #define ST_WAIT_STAT2 114  /* two STAT waits one after the other, at once: CF clear and AL = the second's STAT, or CF set and nothing done */
 #define ST_FILL2     117    /* s_fill0 with C for the count */
 #define ST_COPY5     120    /* LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ */
-#define ST_COUNT     41
+#define ST_CPD       123    /* the Color's palette data (SI FF69h or FF6Bh) = AL */
+#define ST_COUNT     42
 
 #endif

@@ -38,7 +38,7 @@ from unicorn.x86_const import *
 
 ELF, ROM, FRAMES = sys.argv[1], sys.argv[2], int(sys.argv[3])
 OUT = sys.argv[4] if len(sys.argv) > 4 else None
-import zlib
+import zlib, collections
 FHASH = open(os.environ['GBRUN_FHASH'], 'w') if os.environ.get('GBRUN_FHASH') else None
 KEYS = dict((int(k.split(':')[0]), int(k.split(':')[1], 16)) for k in sys.argv[5].split(',')) if len(sys.argv) > 5 and sys.argv[5] else {}
 SHOTS = set(int(x) for x in os.environ.get('GBRUN_SHOTS', str(FRAMES - 1)).split(',') if x)
@@ -338,6 +338,19 @@ if os.environ.get('GBRUN_EMITLOG'):
             print('MKLIST %d n %d %s' % (st['gbframes'], n, ' | '.join(bytes(iram.raw[0xF800 + i * 8:0xF807 + i * 8]).hex() for i in range(n))))
     uc.hook_add(UC_HOOK_CODE, h_emit, None, syms['emit'], syms['emit'])
     uc.hook_add(UC_HOOK_CODE, h_ml, None, syms['make_list'], syms['make_list'])
+if os.environ.get('GBRUN_TRLOG'):
+    _trf = int(os.environ['GBRUN_TRLOG']); trc = collections.Counter(); trn = [0]
+    def h_tr_blk(uc, addr, size, _):
+        if st['gbframes'] >= _trf:
+            g = syms['gb'] & 0xFFFF
+            pc = iram.raw[g + 10] | iram.raw[g + 11] << 8; bk = iram.raw[g + 16] | iram.raw[g + 17] << 8
+            trc[(pc, bk if 0x4000 <= pc < 0x8000 else 0)] += 1; trn[0] += 1
+    def h_flush_(uc, addr, size, _):
+        if st['gbframes'] >= _trf: trc[('flush', 0)] += 1
+    uc.hook_add(UC_HOOK_CODE, h_tr_blk, None, syms['translate_block'], syms['translate_block'])
+    if 'flush' in syms: uc.hook_add(UC_HOOK_CODE, h_flush_, None, syms['flush'], syms['flush'])
+    import atexit
+    atexit.register(lambda: print('TRLOG total %d distinct %d top %s' % (trn[0], len(trc), ' '.join('%s/%s:%d' % (('%04X' % k[0]) if isinstance(k[0], int) else k[0], k[1], v) for k, v in trc.most_common(30)))))
 if os.environ.get('GBRUN_TRUTH') and 'gbv_line0' in syms:
     uc.hook_add(UC_HOOK_CODE, h_line0, None, syms['gbv_line0'], syms['gbv_line0'])
     uc.hook_add(UC_HOOK_CODE, h_truth_frame, None, syms['gbv_frame'], syms['gbv_frame'])
@@ -372,6 +385,10 @@ if CYCLES:
         j = bisect.bisect_right(lab_at, addr) - 1
         return lab_names[j] if j >= 0 and addr - lab_at[j] < 0x200 else '?%05X' % (addr & 0xFFF00)
     prof = collections.Counter()
+    wrthist = collections.Counter()
+    if os.environ.get('GBRUN_WRTHIST'):
+        import atexit
+        atexit.register(lambda: print('WRTHIST', ' '.join('%04X:%d' % kv for kv in wrthist.most_common(24))))
     HOT = bool(os.environ.get('GBRUN_HOT'))     # GBRUN_HOT=1: the blocks most cycles are spent in
     hot = collections.Counter(); hcnt = collections.Counter()
     FUNC = os.environ.get('GBRUN_FUNC')     # GBRUN_FUNC=name: that function's instructions by cycles
@@ -392,7 +409,10 @@ if CYCLES:
             import traceback; traceback.print_exc()
             print('at %05X size %d cs %04X ip %04X' % (addr, size, uc.reg_read(UC_X86_REG_CS), uc.reg_read(UC_X86_REG_IP)))
             os._exit(1)
+    _wrt_off = (syms['s_wrt'] - syms['drc_stubs']) if os.environ.get('GBRUN_WRTHIST') and 'drc_stubs' in syms else -1
     def h_cyc2(uc, addr, size):
+        if _wrt_off >= 0 and 0x50000 <= addr < 0xD0000 and (addr & 0xFFFF) == _wrt_off and st.get('prof_on', True):
+            _si = uc.reg_read(UC_X86_REG_SI); wrthist[_si if (_si >> 8) in (0xFF, 0x00, 0x40, 0x20, 0x21) else (_si >> 8) << 8] += 1
         code = bytes(uc.mem_read(addr, size))
         k = ccache.get(code)
         if k is None or code[0] in (0xF2, 0xF3):

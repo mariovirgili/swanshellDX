@@ -588,7 +588,7 @@ static void cyc_load(void) { E(0x8B); E(0x3E); EW(ADDR(gbf_cyc)); }     // mov d
     || (st) == ST_BANKX)
 #define STUB_KEEP(st) ((st) == ST_RD || (st) == ST_RDT || (st) == ST_WRT || (st) == ST_WRV || (st) == ST_POP \
     || (st) == ST_INC_HL || (st) == ST_DEC_HL || (st) == ST_DAA || (st) == ST_P1 || (st) == ST_BANK0 \
-    || (st) == ST_STAT || (st) == ST_LY || (st) == ST_WAIT_STAT || (st) == ST_WAIT_STAT2 || (st) == ST_EXIT_DYN || (st) == ST_EXIT_DYN_F)
+    || (st) == ST_STAT || (st) == ST_LY || (st) == ST_WAIT_STAT || (st) == ST_WAIT_STAT2 || (st) == ST_EXIT_DYN || (st) == ST_EXIT_DYN_F || (st) == ST_CPD)
 static void call_stub(uint8_t st) {
     es_ram = 0;
     if (!STUB_KEEP(st)) cyc_store();
@@ -1388,6 +1388,13 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
         // marcbla, 512 bytes to BCPD a frame. KEY1 is kept: gb_cpu.c, STOP)
         return 0;
     }
+    if (gb_cgb && (n == 0x69 || n == 0x6B)) {
+        // (the palette data: s_cpd, not s_wrt)
+        clob();
+        E(0xBE); EW(0xFF00 | n);                // mov si, FF69h / FF6Bh
+        call_stub(ST_CPD);
+        return 0;
+    }
     if (gb_cgb && n == GB_SVBK && gbc_wmap) {
         // (the work RAM's banks mapped: a change is the bank's number and
         // its segment, (0Ah + n) x 100h (gbf_hw.c, WMAP_SEG), here and
@@ -1459,6 +1466,9 @@ static uint8_t sp_cart, sp_sure;
 // (the stack in a mapped bank of the work RAM, D000h-DFFFh, as the block
 // is translated: Link's Awakening DX keeps it there)
 static uint8_t sp_wmap;
+// (the stack in the ROM as the block is translated, 1 the first area, 2 the
+// second: Donkey Kong Land draws with POPs from tables there)
+static uint8_t sp_rom;
 static uint16_t cart_sp_check(uint16_t lo, uint16_t hi) {
     E(0x81); E(0xFD); EW(lo);                   // cmp bp, lo
     E(0x72); E(0);                              // jb slow
@@ -1557,6 +1567,26 @@ static void pop16(uint8_t r) {
         E(0x26); E(0x8B); E(0x46 | r << 3); E(0x00);    // mov r, es:[bp]
         E(0x8D); E(0x6E); E(0x02);              // lea bp, [bp + 2]
         uint16_t done = cart_sp_slow(j);
+        call_stub(ST_POP);
+        if (r != 6) { E(0x89); E(0xF0 | r); }
+        SLOW_ENDS(done);
+        return;
+    }
+    if (sp_rom) {
+        // (the word from its area's segment, as s_pop)
+        uint16_t lo = sp_rom == 2 ? 0x4000 : 0;
+        uint16_t jl = 0;
+        if (lo) { E(0x81); E(0xFD); EW(lo); E(0x72); E(0); jl = code_top; }    // cmp bp, 4000h / jb slow
+        E(0x81); E(0xFD); EW(lo + 0x3FFE);      // cmp bp, ..FEh
+        E(0x77); E(0);                          // ja slow
+        uint16_t jh = code_top;
+        es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (lo ? 2 : 0));  // mov es, [segment]
+        E(0x26); E(0x8B); E(0x46 | r << 3); E(0x00);    // mov r, es:[bp]
+        E(0x8D); E(0x6E); E(0x02);              // lea bp, [bp + 2]
+        E(0xEB); E(0);
+        uint16_t done = code_top;
+        if (jl) code[jl - 1] = code_top - jl;
+        code[jh - 1] = code_top - jh;
         call_stub(ST_POP);
         if (r != 6) { E(0x89); E(0xF0 | r); }
         SLOW_ENDS(done);
@@ -2213,6 +2243,23 @@ __attribute__((noinline)) static void translate_block(void) {
                 E(0x81); E(0xCE); EW(0xFF00);                   // or si, FF00h
                 if (y == 6) {
                     call_stub(ST_RD);
+                } else if (gb_cgb && (gb.c == 0x69 || gb.c == 0x6B)) {
+                    // (C as the block is translated: the palette data,
+                    // loops of LD A, (HL+) / LD (C), A - Link's Awakening
+                    // DX, some 220 a frame. Else s_wrt)
+                    mat();
+                    nflush();
+                    E(0x80); E(0xF9); E(gb.c);                  // cmp cl, 69h / 6Bh
+                    E(0x75); E(0);
+                    uint16_t j = code_top;
+                    call_stub(ST_CPD);
+                    E(0xEB); E(0);
+                    uint16_t done = code_top;
+                    code[j - 1] = code_top - j;
+                    E(0xA2); EW(ADDR(drc_tmp));
+                    call_stub(ST_WRT);
+                    EW(next);
+                    code[done - 1] = code_top - done;
                 } else {
                     mat();
                     nflush();
@@ -2904,6 +2951,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         in_ram = key >= 0x8000;
         sp_cart = gb.sp >= 0xA000 && gb.sp < 0xC000;
         sp_wmap = gbc_wmap && gb.sp >= 0xD000 && gb.sp <= 0xE000;
+        sp_rom = gb.sp < 0x3FFF ? 1 : gb.sp >= 0x4000 && gb.sp < 0x7FFF ? 2 : 0;
         cart_sure = drc_ram_ok == 1 && !drc_cart_unsure;
         es_ram = 0;
         tfill(pc);
