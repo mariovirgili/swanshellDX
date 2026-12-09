@@ -187,6 +187,7 @@ extern uint8_t gbc_bcp[64], gbc_ocp[64];
 extern uint8_t gbc_wmap;            // the work RAM's banks mapped, not copied (gbf_hw.c, svbk_set)
 extern uint16_t gbc_wtop, gbc_wtop2, gbc_wseg, gbc_vofs;
 uint8_t gbc_wmap_check(void);
+void gbc_wmap_go(void);
 extern uint8_t gbc_pal_dirty;       // bit 0: the background's palettes written since the frame's end, bit 1: the sprites'
 void gb_cart_write(uint16_t a, uint8_t v);  // a write to 0000h-7FFFh
 void gb_cart_map(void);                     // rom0_bank, romx_bank, ram_bank from the registers

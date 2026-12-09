@@ -1060,7 +1060,10 @@ static uint8_t cfg_write_file(const char *path, const struct cfg *c) {
 }
 // .dyn (patch 382; gb_drc.c): rom_path is the state's (.st0): its
 // extension made "dyn" and back again. 4 bytes "GDY1", then 4 a block: its
-// address and key (the bank + 1), in the order they were first translated
+// address and key (the bank + 1), in the order they were first translated.
+// gbcswan: "GDYM" for a game that had the work RAM's banks mapped (patch
+// 402): mapped from the start, before the blocks are translated - mapping
+// them later throws all the translated code away
 static void dyn_ext(uint8_t on) {
     cfg_ext(0);         // (cfg_dot found)
     if (!cfg_dot) return;
@@ -1085,7 +1088,9 @@ static void dyn_load(void) {
         return;
     }
     uint8_t go = 1;
-    if (f_read(&fp, b, 4, &br) == FR_OK && br == 4 && !memcmp(b, dyn_magic, 4)) {
+    if (f_read(&fp, b, 4, &br) == FR_OK && br == 4 && !memcmp(b, dyn_magic, 3)
+        && (b[3] == dyn_magic[3] || (b[3] == 'M' && gb_cgb))) {
+        if (b[3] == 'M') gbc_wmap_go();
         while (f_read(&fp, b, sizeof(b), &br) == FR_OK && br >= 4) {
             // (the card's driver moves the windows: the translator reads
             // the game's code through them)
@@ -1106,7 +1111,7 @@ static void dyn_load(void) {
 static void dyn_save(void) {
     unsigned int bw;
     uint8_t b[256];
-    if (!gbd_dyn_n) return;
+    if (!gbd_dyn_n && !gbc_wmap) return;     // (mapped: the mark, even with no new block)
     dyn_ext(1);
     if (!cfg_dot || f_open(&fp, rom_path, FA_READ | FA_WRITE | FA_OPEN_ALWAYS) != FR_OK) {
         dyn_ext(0);
@@ -1114,10 +1119,19 @@ static void dyn_save(void) {
         return;
     }
     uint8_t bad = 0;
-    if (f_read(&fp, b, 4, &bw) != FR_OK || bw != 4 || memcmp(b, dyn_magic, 4)) {
+    uint8_t magic[4];
+    memcpy(magic, dyn_magic, 4);
+    if (gbc_wmap) magic[3] = 'M';
+    if (f_read(&fp, b, 4, &bw) != FR_OK || bw != 4 || memcmp(b, dyn_magic, 3)
+        || (b[3] != dyn_magic[3] && b[3] != 'M')) {
         if (f_lseek(&fp, 0) != FR_OK || f_truncate(&fp) != FR_OK
-            || f_write(&fp, dyn_magic, 4, &bw) != FR_OK || bw != 4) bad = 1;
-    } else if (f_lseek(&fp, f_size(&fp)) != FR_OK) bad = 1;
+            || f_write(&fp, magic, 4, &bw) != FR_OK || bw != 4) bad = 1;
+    } else {
+        // (mapped now, not before: the mark set)
+        if (b[3] != magic[3] && magic[3] == 'M'
+            && (f_lseek(&fp, 0) != FR_OK || f_write(&fp, magic, 4, &bw) != FR_OK || bw != 4)) bad = 1;
+        if (!bad && f_lseek(&fp, f_size(&fp)) != FR_OK) bad = 1;
+    }
     for (uint16_t i = 0; i < gbd_dyn_n && !bad; ) {
         uint16_t k = gbd_dyn_n - i > sizeof(b) / 4 ? sizeof(b) / 4 : gbd_dyn_n - i;
         gbd_lin_open(DYN_LSEG);

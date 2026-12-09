@@ -394,7 +394,13 @@ uint8_t gbc_wmap, gbc_svbk_n;
 uint16_t gbc_wtop = 0xE000, gbc_wtop2 = 0xDFFE, gbc_wseg;
 // (the VRAM's bank as the patterns' offset, 0 or 4000h: gb_drc.c, pat_write)
 uint16_t gbc_vofs;
-#define GBC_WMAP_AFTER 1
+#define GBC_WMAP_AFTER 4
+// ... or that changed them in GBC_WMAP_FRAMES frames in a row (patch 403
+// mapped them at the first change: a game that changes them now and then
+// paid the mapped banks' slower D000h-DFFFh for good - Tetris DX mapped,
+// 59,005 V30MZ cycles a frame for 46,677)
+#define GBC_WMAP_FRAMES 8
+static uint8_t wmap_run;
 #define WMAP_SEG(n) (0x0B00 + ((n) - 1) * 0x100)    // (D000h + offset = SRAM 8000h + (n - 1) x 1000h)
 static void svbk_set(uint8_t n) {
     if (!n) n = 1;
@@ -417,7 +423,15 @@ static void svbk_set(uint8_t n) {
 uint8_t gbc_wmap_check(void) {
     uint8_t n = gbc_svbk_n;
     gbc_svbk_n = 0;
-    if (gbc_wmap || n < GBC_WMAP_AFTER) return 0;
+    if (gbc_wmap) return 0;
+    wmap_run = n ? wmap_run + 1 : 0;
+    if (n < GBC_WMAP_AFTER && wmap_run < GBC_WMAP_FRAMES) return 0;
+    gbc_wmap_go();
+    return 1;
+}
+// the banks mapped now (and from the start: gb_main.c, dyn_load, a .dyn
+// that says the game had them mapped)
+void gbc_wmap_go(void) {
     // the bank in view out, then all seven from PSRAM to the SRAM, 2 KiB
     // at a time through DRC_EBUF (both are behind the RAM window)
     gbd_ps_put(GB_WRAMX_BANK, (uint16_t) (gbc_svbk - 1) << 12, gb_wram + 0x1000, 0x1000);
@@ -431,7 +445,6 @@ uint8_t gbc_wmap_check(void) {
     gbc_wtop = 0xD000;
     gbc_wtop2 = 0xCFFE;
     gbc_wseg = WMAP_SEG(gbc_svbk);
-    return 1;
 }
 // a work RAM byte's place (C000h-DFFFh, the echo folded)
 static inline uint8_t __far *wram_at(uint16_t a) {
@@ -783,7 +796,7 @@ void gbf_reset(void) {
     gb.d = 0x00; gb.e = 0xD8; gb.h = 0x01; gb.l = 0x4D;
 #ifdef GGSWAN_GBC
     gb_dbl = 0; gbc_vbk = 0; gbc_vofs = 0; gbc_svbk = 1; gbc_pal_dirty = 3;
-    gbc_wmap = 0; gbc_svbk_n = 0; gbc_wtop = 0xE000; gbc_wtop2 = 0xDFFE;
+    gbc_wmap = 0; gbc_svbk_n = 0; wmap_run = 0; gbc_wtop = 0xE000; gbc_wtop2 = 0xDFFE;
     if (gb_cgb) {
         // (what the Color's boot ROM leaves: A = 11h tells a program it is on a Color)
         gb.a = 0x11; gb.f = 0x80; gb.b = 0x00; gb.c = 0x00;
