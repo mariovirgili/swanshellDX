@@ -689,7 +689,13 @@ static void palettes(void) {
 static uint8_t tall_made = 0xFF;
 // (gb_asm.s) a tile's 32 bytes
 void gbv_copy32(uint16_t *dst, const uint16_t *src);
-static uint16_t spr_owner[GB_SPR_COPIES];   // (the tile in each copy's place: bank 1's 100h up)    // what the table is all filled with, FEh: not one value
+static uint16_t spr_owner[GB_SPR_COPIES];
+// the places the table of the last frame uses: the WS may be showing them
+// now (it takes the sprite table at its vertical blank, the patterns as it
+// draws)
+static uint8_t spr_shown[(GB_SPR_COPIES + 7) / 8];
+#define SLOT_IN(m, j) ((m)[(j) >> 3] & (1 << ((j) & 7)))
+#define SLOT_SET(m, j) ((m)[(j) >> 3] |= 1 << ((j) & 7))   // (the tile in each copy's place: bank 1's 100h up)    // what the table is all filled with, FEh: not one value
 static void sprites(void) {
     uint8_t t = raw[raw_n - 1].lcdc & 4, mixed = 0;
     for (uint8_t i = 0; i + 1 < raw_n; i++)
@@ -732,22 +738,48 @@ static void sprites(void) {
         for (uint8_t i = 0; i < n; i++, s += 2) {
             uint16_t t = *s & 0x1FF;
             if (!gb_cgb && !(t & 0x100)) continue;     // (the Color's only: DMG games, 10% more for Donkey Kong Land)
+            const uint16_t *src = (const uint16_t*) GB_TILE(t & 0x100 ? 512 + (t & 0xFF) : t);
+            // its place: the one it had (the tile's number modulo their
+            // count, or the next ones) ...
             uint8_t j = t % GB_SPR_COPIES, c = 0;
-            while ((taken[j >> 3] & (1 << (j & 7))) && spr_owner[j] != t && c < GB_SPR_COPIES) {
+            while (spr_owner[j] != t && c < GB_SPR_COPIES) {
                 if (++j == GB_SPR_COPIES) j = 0;
                 c++;
             }
-            if (c == GB_SPR_COPIES) {
-                if (t & 0x100) *s &= ~0x1FF;
-                continue;
+            if (c < GB_SPR_COPIES && !SLOT_IN(taken, j)) {
+                // ... the same pattern there: nothing to copy; another one,
+                // and the place may be on the WS's screen now (in the
+                // table it shows, last frame's): a place of its own
+                if (!memcmp((const void*) GB_TILE(GB_SPR_COPY + j), src, 32)) {
+                    SLOT_SET(taken, j);
+                } else if (!SLOT_IN(spr_shown, j)) {
+                    SLOT_SET(taken, j);
+                    gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), src);
+                } else {
+                    spr_owner[j] = 0xFFFF;
+                    c = GB_SPR_COPIES;
+                }
             }
-            if (!(taken[j >> 3] & (1 << (j & 7)))) {
-                taken[j >> 3] |= 1 << (j & 7);
+            if (c == GB_SPR_COPIES) {
+                // a free place, not on the screen either; failing that, one
+                // not taken this frame (it may show in pieces for a frame)
+                j = t % GB_SPR_COPIES;
+                for (c = 0; c < GB_SPR_COPIES && (SLOT_IN(taken, j) || SLOT_IN(spr_shown, j)); c++)
+                    if (++j == GB_SPR_COPIES) j = 0;
+                if (c == GB_SPR_COPIES)
+                    for (c = 0; c < GB_SPR_COPIES && SLOT_IN(taken, j); c++)
+                        if (++j == GB_SPR_COPIES) j = 0;
+                if (c == GB_SPR_COPIES) {
+                    if (t & 0x100) *s &= ~0x1FF;
+                    continue;
+                }
+                SLOT_SET(taken, j);
                 spr_owner[j] = t;
-                gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), (const uint16_t*) GB_TILE(t & 0x100 ? 512 + (t & 0xFF) : t));
+                gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), src);
             }
             *s = (*s & ~0x1FF) | (GB_SPR_COPY + j);
         }
+        memcpy(spr_shown, taken, sizeof(taken));
     }
     outportb(WS_SPR_COUNT_PORT, n);
 }
