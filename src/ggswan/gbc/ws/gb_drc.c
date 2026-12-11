@@ -1415,6 +1415,10 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
         E(0xA2); EW(ADDR(gbc_svbk));            // mov [gbc_svbk], al
         E(0x04); E(0x0A);                       // add al, 0Ah
         E(0xA2); EW(ADDR(gbc_wseg) + 1);        // mov [gbc_wseg + 1], al
+        // (ES, if it held the bank in view, holds the old one: loaded
+        // again at the next D000h-DFFFh access, wseg_es. ES on the
+        // cartridge's RAM, es_ram 1, stays right)
+        if (es_ram == 2) es_ram = 0;
         E(0x89); E(0xF0);                       // mov ax, si
         return 0;
     }
