@@ -468,7 +468,35 @@ static const uint8_t __far *dma_src(uint16_t a) {
     if (a >= 0xC000 && a < 0xE000) return wram_at(a);
     return 0;
 }
+// An HBlank DMA (HDMA5 bit 7) is done at once too, but on the Color it
+// would still be going for a line a block: a write of HDMA5 with bit 7
+// clear meanwhile stops it, it does not start a general DMA. Pokemon
+// Crystal starts one of two blocks and writes 7Fh just after: taken as a
+// DMA of 128 blocks, it wrote 2 KiB over the patterns (its text box's
+// frame and font). hdma_end: when the HBlank DMA would end, in M-cycles
+// from the last vertical blank's start (gb.frames: that blank's).
+static uint32_t hdma_frame;
+static uint16_t hdma_end;
+static uint8_t hdma_on;
+static uint16_t since_vbl(void) {
+    uint16_t pos = POS();
+    return pos >= VBL_MC ? pos - VBL_MC : pos + (FRAME_MC - VBL_MC);
+}
 static void gbc_dma(uint8_t v) {
+    if (!(v & 0x80) && hdma_on) {
+        hdma_on = 0;
+        if (gb.lcd_on && gb.frames == hdma_frame && since_vbl() < hdma_end) return;     // (a stop)
+    }
+    if ((v & 0x80) && gb.lcd_on) {
+        // (from the next line's horizontal blank: line 0's when in the vertical blank)
+        uint16_t t = since_vbl();
+        if (t < FRAME_MC - VBL_MC) t = FRAME_MC - VBL_MC;
+        hdma_end = t + (uint16_t) ((v & 0x7F) + 1) * LINE_MC + LINE_MC;
+        hdma_frame = gb.frames;
+        hdma_on = 1;
+    } else {
+        hdma_on = 0;
+    }
     uint16_t src = ((uint16_t) gb_io[GB_HDMA1] << 8 | gb_io[GB_HDMA1 + 1]) & 0xFFF0;
     uint16_t dst = ((uint16_t) gb_io[GB_HDMA1 + 2] << 8 | gb_io[GB_HDMA1 + 3]) & 0x1FF0;
     uint16_t n = ((uint16_t) (v & 0x7F) + 1) << 4;
@@ -812,7 +840,7 @@ void gbf_reset(void) {
     gb.a = 0x01; gb.f = 0xB0; gb.b = 0x00; gb.c = 0x13;
     gb.d = 0x00; gb.e = 0xD8; gb.h = 0x01; gb.l = 0x4D;
 #ifdef GGSWAN_GBC
-    gb_dbl = 0; gbc_vbk = 0; gbc_vofs = 0; gbc_svbk = 1; gbc_pal_dirty = 3;
+    gb_dbl = 0; gbc_vbk = 0; hdma_on = 0; gbc_vofs = 0; gbc_svbk = 1; gbc_pal_dirty = 3;
     gbc_wmap = 0; gbc_svbk_n = 0; wmap_run = 0; gbc_wtop = 0xE000; gbc_wtop2 = 0xDFFE;
     if (gb_cgb) {
         // (what the Color's boot ROM leaves: A = 11h tells a program it is on a Color)

@@ -1783,6 +1783,11 @@ copy_do:
     call copy_movs
     pop ds
 7:
+    // (ES = SS again, as before patch 411: a copy to the mapped banks left
+    // gbc_wseg in it, and the blocks around the copy stubs count on SS -
+    // Tetris DX stopped at its copyright screen from patch 409)
+    push ss
+    pop es
     pop ax
     pop cx
     clc
