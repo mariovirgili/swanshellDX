@@ -689,6 +689,7 @@ static void palettes(void) {
 static uint8_t tall_made = 0xFF;
 // (gb_asm.s) a tile's 32 bytes
 void gbv_copy32(uint16_t *dst, const uint16_t *src);
+uint8_t gbv_same32(const uint16_t *a, const uint16_t *b);
 static uint16_t spr_owner[GB_SPR_COPIES];
 // the places the table of the last frame uses: the WS may be showing them
 // now (it takes the sprite table at its vertical blank, the patterns as it
@@ -750,7 +751,7 @@ static void sprites(void) {
                 // ... the same pattern there: nothing to copy; another one,
                 // and the place may be on the WS's screen now (in the
                 // table it shows, last frame's): a place of its own
-                if (!memcmp((const void*) GB_TILE(GB_SPR_COPY + j), src, 32)) {
+                if (gbv_same32((const uint16_t*) GB_TILE(GB_SPR_COPY + j), src)) {
                     SLOT_SET(taken, j);
                 } else if (!SLOT_IN(spr_shown, j)) {
                     SLOT_SET(taken, j);

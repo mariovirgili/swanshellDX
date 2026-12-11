@@ -1137,6 +1137,32 @@ gbc_dma_m1:
  * void gbv_copy32(uint16_t *dst, const uint16_t *src): a tile's 32 bytes
  * in the internal RAM (gb_video.c, sprites: the sprites' copies)
  */
+    .global gbv_same32
+/*
+ * uint8_t gbv_same32(const uint16_t *a, const uint16_t *b): 1 if two tiles'
+ * 32 bytes are the same (sprites(), patch 413: _fmemcmp took 4.8% of
+ * Link's Awakening DX's time)
+ */
+gbv_same32:
+    push si
+    push di
+    push es
+    push ds
+    pop es
+    mov di, ax
+    mov si, dx
+    mov cx, 16
+    cld
+    repe cmpsw
+    mov al, 0
+    jne 1f
+    inc al
+1:
+    pop es
+    pop di
+    pop si
+    IA16_RET
+
     .global gbv_copy32
 gbv_copy32:
     push si
