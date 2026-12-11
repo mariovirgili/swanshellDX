@@ -10,7 +10,10 @@ usage: gbrun.py build/gbswan.elf rom.gb frames [out-prefix] [keys "frame:hex,...
   out-prefix: PREFIX-NNNN.ppm of the frames in GBRUN_SHOTS (default: the last)
   keys: what ws_keypad_scan returns (Y1-Y4 001 002 004 008, X1-X4 010 020
         040 080, START 200, A 400, B 800), held from that frame on
-Environment: GBRUN_GBTIME=1 (frames, the keys' frames and GBRUN_PROF_FROM
+Environment: GBRUN_FHASH_CGB=1 with GBRUN_FHASH=file on gbcswan appends
+  CRCs of bank 1 (patterns + represented attributes), BG and OBJ palettes,
+  all WRAM banks in order (0..7), and I/O. Default columns are unchanged.
+GBRUN_GBTIME=1 (frames, the keys' frames and GBRUN_PROF_FROM
 are Game Boy frames: the same game at any speed of the plugin, for
 comparing builds)  GBRUN_SOUND=file.wav (what the WonderSwan's sound registers
 would play, as they are at each frame's end: squares from the wave tables,
@@ -99,6 +102,30 @@ def gbmem(m):
         w = bytes(m[0xD000:0xE000]) + sram[0].raw[0x8000 + (n - 1) * 0x1000:0x9000 + (n - 1) * 0x1000]
     return bytes(v), w, m[0x0E00:0x0EA0], m[0x0F80:0x0FFF], m[0x0F00:0x0F80]
 
+def gbc_extra(m, g):
+    # The map high bytes only retain bits 0..3, 5 and 6 of CGB attributes.
+    v1 = bytearray(0x2000)
+    v1[:0x1800:2] = m[0x8000:0xB000:4]
+    v1[1:0x1800:2] = m[0x8001:0xB000:4]
+    hi = m[0x1801:0x2000:2] + m[0x2801:0x3000:2]
+    v1[0x1800:] = bytes(((b >> 1) & 0x67) | ((b >> 2) & 8) for b in hi)
+    def sym(name, length=1):
+        a = syms[name] & 0xFFFF
+        return m[a:a+length]
+    if sym('gbc_wmap')[0]:
+        banks = sram[0].raw[0x8000:0xF000]
+    else:
+        banks = bytearray(psram[0x42].raw[:0x7000])
+        i = ((sym('gbc_svbk')[0] or 1) - 1) * 0x1000
+        banks[i:i+0x1000] = g[1][0x1000:]
+    return v1, sym('gbc_bcp', 64), sym('gbc_ocp', 64), bytes(g[1][:0x1000]) + bytes(banks), g[4]
+
+def sprite_oam_base(m):
+    # gbv_sprites_asm can read the OAM snapshot from mid-frame.
+    base = 0x0E00 if GBC else 0x9E00
+    hi = m[syms['gbv_oam_hi'] & 0xFFFF] if 'gbv_oam_hi' in syms else 0
+    return (base + (hi << 8)) & 0xFFFF
+
 # where the plugin's HLT instructions are (Unicorn stops after one, and
 # stops elsewhere too: a byte F4h before the stop is not enough to tell)
 import capstone
@@ -162,7 +189,7 @@ uc.hook_add(UC_HOOK_INSN, h_in, None, 1, 0, UC_X86_INS_IN)
 # GBRUN_DUMPW=file: the Game Boy's work RAM (C000h-DFFFh) at the end
 if os.environ.get('GBRUN_DUMPW'):
     import atexit
-    atexit.register(lambda: open(os.environ['GBRUN_DUMPW'], 'wb').write(bytes(uc.mem_read(0x6000, 0x2000))))
+    atexit.register(lambda: open(os.environ['GBRUN_DUMPW'], 'wb').write(gbmem(iram.raw)[1]))
 # GBRUN_STEPPC=1: the Game Boy PCs the interpreter (gb_step) ran, at the end
 STEPPC = {}
 if os.environ.get('GBRUN_STEPPC'):
@@ -263,11 +290,15 @@ def h_sd(uc, addr, size, name):
         if not st.get('gbv_armed', True): return
         st['gbv_armed'] = False
         st['gbframes'] += 1
-        if os.environ.get('GBRUN_SCROLL'): print('G %d scx %d ws %d line %d' % (st['gbframes'], iram.raw[0x9F43], st['frame'], st['line']))
+        if os.environ.get('GBRUN_SCROLL'): print('G %d scx %d ws %d line %d' % (st['gbframes'], iram.raw[0x0F43 if GBC else 0x9F43], st['frame'], st['line']))
         if FHASH:
             # GBRUN_FHASH=file: the Game Boy's memory at each of its frames' ends (to find where two runs part)
-            g = gbmem(bytes(iram.raw))
-            FHASH.write('%d %08X %08X %08X %08X\n' % (st['gbframes'], zlib.crc32(g[0]), zlib.crc32(g[1]), zlib.crc32(g[2]), zlib.crc32(g[3])))
+            m = iram.raw
+            g = gbmem(m)
+            fields = g[:4]
+            if GBC and os.environ.get('GBRUN_FHASH_CGB'):
+                fields += gbc_extra(m, g)
+            FHASH.write('%d %s\n' % (st['gbframes'], ' '.join('%08X' % zlib.crc32(x) for x in fields)))
         if os.environ.get('GBRUN_DUMPAT') and st['gbframes'] == int(os.environ['GBRUN_DUMPAT'].split(':')[0]):
             # GBRUN_DUMPAT=frame:file: the internal RAM at that Game Boy frame's end
             open(os.environ['GBRUN_DUMPAT'].split(':')[1], 'wb').write(bytes(iram.raw))
@@ -751,7 +782,7 @@ if os.environ.get('GBRUN_OAMSAME') and 'gbv_sprites_asm' in syms:
     oam_st = [None, 0, 0]
     def h_oam(uc, addr, size, _):
         if (st['gbframes'] if GBTIME else st['frame']) < PROF_FROM: return
-        o = bytes(uc.mem_read(0x9E00, 160))
+        o = bytes(uc.mem_read(sprite_oam_base(iram.raw), 160))
         oam_st[2] += 1
         if o == oam_st[0]: oam_st[1] += 1
         oam_st[0] = o
@@ -986,8 +1017,8 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
             irq(n); break
 if os.environ.get('GBRUN_TEXT'):
     # the Game Boy's background map as text (test ROMs with a font at its ASCII places)
-    mem = bytes(iram.raw)
-    base = 0x3C00 if mem[0x9F40] & 8 else 0x3800
+    mem, _, _, _, io = gbmem(iram.raw)
+    base = 0x1C00 if io[0x40] & 8 else 0x1800
     for r in range(18):
         t = ''.join(chr(c) if 32 <= c < 127 else ' ' for c in mem[base + r * 32:base + r * 32 + 20]).rstrip()
         if t: print(t)
