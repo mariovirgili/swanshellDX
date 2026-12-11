@@ -2318,6 +2318,14 @@ __attribute__((noinline)) static void translate_block(void) {
                 else io_read(nn & 0xFF);
             } else if (nn >= 0xC000 && nn < 0xFE00 && WRAM_DIRECT(nn >= 0xE000 ? nn - 0x2000 : nn)) {
                 E(y == 5 ? 0xA2 : 0xA0); EW((nn >= 0xE000 ? nn - 0x2000 : nn) - GB_OFS);
+            } else if (gbc_wmap && nn >= 0xD000 && nn < 0xE000) {
+                // the work RAM's bank in view, mapped (D000h-DFFFh):
+                // through gbc_wseg here - until patch 414 the
+                // routine (Link's Awakening DX, its variables at D3xxh and
+                // DBxxh: some 75 a frame)
+                if (y == 5) mat(); else clob();
+                wseg_es();
+                E(0x26); E(y == 5 ? 0xA2 : 0xA0); EW(nn);    // mov es:[nn], al / mov al, es:[nn]
             } else if (nn >= 0xA000 && nn < 0xC000) {
                 // the cartridge's RAM (some programs keep their variables
                 // there): when it is plain RAM and enabled, through its
