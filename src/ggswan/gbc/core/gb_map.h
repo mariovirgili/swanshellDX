@@ -43,6 +43,7 @@
 #define GB_MAP2     0x1800      // screen 2's map for 9800h
 #define GB_MAP2B    0x2800      // ... for 9C00h (GB_MAP2 + 1000h)
 #define GB_SPR_TABLE 0x3800     // the WS sprite table (128 sprites)
+#define GB_SPR_TABLE2 0x2200    // the second one (gb_video.c: one shown, one made; 2200h-23FFh after GB_SPR_SLOT, the startup text's place)
 #define GB_TILES    0x4000      // WS tile 0 (4 bpp)
 #define GB_TILE(n)  (GB_TILES + (n) * 32u)
 #define GB_SOLID_TILE 384       // every pixel color 4 (the black sides: palette 1)

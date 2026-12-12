@@ -199,7 +199,7 @@ gbv_sprites_asm:
     cmp si, bp
     jb 8b
 
-    mov di, GB_SPR_TABLE
+    mov di, [gbv_spr_back]      // (gb_video.c: the table being made)
     xor dx, dx                  // WS sprites written
     xor si, si
     test bp, bp

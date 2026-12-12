@@ -56,6 +56,14 @@
 // (map_number: 1,024 entries, at a change of scene); the same map shown
 // both ways in one frame shows one of them (gbv_renumbers counts).
 #define SPR_TABLE   ((uint8_t*) GB_SPR_TABLE)
+// two WS sprite tables: the WS shows spr_front while gbv_sprites_asm and
+// sprites() make the next one in gbv_spr_back; the vertical blank after
+// it is made swaps them (gb_vblank_irq). Made in the table shown, a table
+// the WS took at its line 142 half made showed the raw tiles (bank 1's as
+// bank 0's 256 up) in pieces every other frame (Shantae's title, patch 420)
+uint16_t gbv_spr_back = GB_SPR_TABLE2;  // (gb_asm.s)
+static uint16_t spr_front = GB_SPR_TABLE;
+static uint8_t spr_front_n, spr_made_n, spr_made;
 #define GB_X0 32
 
 #define CTRL_BASE (WS_DISPLAY_CTRL_SCR1_ENABLE | WS_DISPLAY_CTRL_SCR2_WIN_INSIDE)
@@ -239,7 +247,7 @@ static void tq_frame(void) {
     if (gbv_pw_last) {
         // is it a pattern of a sprite on the screen (the last frame's)?
         uint16_t t = (gbv_pw_last - 0x8000) >> 4;
-        const uint16_t *s = (const uint16_t*) SPR_TABLE;
+        const uint16_t *s = (const uint16_t*) spr_front;
         for (uint8_t n = inportb(WS_SPR_COUNT_PORT); n; n--, s += 2)
             if ((*s & 0x1FF) == t) { tq_left = TQ_FRAMES; break; }
         // or of one the program has just put there? (Donkey Kong Land
@@ -282,11 +290,20 @@ void gb_vblank_irq(void) {
         list_shown = list_made;
         list_made = t;
         list_ready = 0;
+        if (spr_made) {
+            uint16_t b = spr_front;
+            spr_front = gbv_spr_back;
+            gbv_spr_back = b;
+            spr_front_n = spr_made_n;
+            spr_made = 0;
+        }
         if (tq_mark) {
             tq_apply(tq_mark);
             tq_mark = 0;
         }
     }
+    outportb(WS_SPR_BASE_PORT, spr_front >> 9);
+    outportb(WS_SPR_COUNT_PORT, spr_front_n);
     const uint8_t __far *l = MK_FP(GB_LIST_SEG, list_shown);
     outportb(0x12, l[1]);
     outportb(0x13, l[2]);
@@ -737,7 +754,7 @@ static void sprites(void) {
         // left: bank 0's tile as it is, bank 1's tile 0
         uint8_t taken[(GB_SPR_COPIES + 7) / 8];
         memset(taken, 0, sizeof(taken));
-        uint16_t *s = (uint16_t*) SPR_TABLE;
+        uint16_t *s = (uint16_t*) gbv_spr_back;
         for (uint8_t i = 0; i < n; i++, s += 2) {
             uint16_t t = *s & 0x1FF;
             if (!gb_cgb && !(t & 0x100)) continue;     // (the Color's only: DMG games, 10% more for Donkey Kong Land)
@@ -796,7 +813,8 @@ static void sprites(void) {
         }
         memcpy(spr_shown, taken, sizeof(taken));
     }
-    outportb(WS_SPR_COUNT_PORT, n);
+    spr_made_n = n;
+    spr_made = 1;
 }
 
 /* ---- the border: black, or a bezel from /NILESWAN/GBBEZEL.BIN (patch 391)
@@ -1084,6 +1102,9 @@ void gbv_reset(void) {
         WS_DISPLAY_COLOR_MEM(4)[i] = 0xFFF;
     }
     memset(SPR_TABLE, 0, 0x200);
+    memset((uint8_t*) GB_SPR_TABLE2, 0, 0x200);
+    spr_front = GB_SPR_TABLE; gbv_spr_back = GB_SPR_TABLE2;
+    spr_front_n = spr_made = 0;
     memset(SPR_SLOT, 0xFF, 512);
     memset(spr_owner, 0xFF, sizeof(spr_owner));
     memset(spr_shown, 0, sizeof(spr_shown));
