@@ -39,6 +39,7 @@
 // the picture
 #define GB_SCR1     0x1000      // screen 1's map: the sides, the figures, the menu
 #define GB_TEXTMAP  0x2000      // the text before the game (screen 2)
+#define GB_SPR_SLOT GB_TEXTMAP  // 2000h-21FFh after the startup screen, from gbv_reset
 #define GB_MAP2     0x1800      // screen 2's map for 9800h
 #define GB_MAP2B    0x2800      // ... for 9C00h (GB_MAP2 + 1000h)
 #define GB_SPR_TABLE 0x3800     // the WS sprite table (128 sprites)

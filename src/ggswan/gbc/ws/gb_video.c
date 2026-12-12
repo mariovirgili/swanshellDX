@@ -691,6 +691,8 @@ static uint8_t tall_made = 0xFF;
 void gbv_copy32(uint16_t *dst, const uint16_t *src);
 uint8_t gbv_same32(const uint16_t *a, const uint16_t *b);
 static uint16_t spr_owner[GB_SPR_COPIES];
+// One hint per (bank, tile). Always check the owner after eviction.
+#define SPR_SLOT ((uint8_t*) GB_SPR_SLOT)
 // the places the table of the last frame uses: the WS may be showing them
 // now (it takes the sprite table at its vertical blank, the patterns as it
 // draws)
@@ -740,13 +742,8 @@ static void sprites(void) {
             uint16_t t = *s & 0x1FF;
             if (!gb_cgb && !(t & 0x100)) continue;     // (the Color's only: DMG games, 10% more for Donkey Kong Land)
             const uint16_t *src = (const uint16_t*) GB_TILE(t & 0x100 ? 512 + (t & 0xFF) : t);
-            // its place: the one it had (the tile's number modulo their
-            // count, or the next ones) ...
-            uint8_t j = t % GB_SPR_COPIES, c = 0;
-            while (spr_owner[j] != t && c < GB_SPR_COPIES) {
-                if (++j == GB_SPR_COPIES) j = 0;
-                c++;
-            }
+            uint8_t j = SPR_SLOT[t];
+            uint8_t c = j < GB_SPR_COPIES && spr_owner[j] == t ? 0 : GB_SPR_COPIES;
             if (c < GB_SPR_COPIES && !SLOT_IN(taken, j)) {
                 // ... the same pattern there: nothing to copy; another one,
                 // and the place may be on the WS's screen now (in the
@@ -776,6 +773,7 @@ static void sprites(void) {
                 }
                 SLOT_SET(taken, j);
                 spr_owner[j] = t;
+                SPR_SLOT[t] = j;
                 gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), src);
             }
             *s = (*s & ~0x1FF) | (GB_SPR_COPY + j);
@@ -1070,6 +1068,9 @@ void gbv_reset(void) {
         WS_DISPLAY_COLOR_MEM(4)[i] = 0xFFF;
     }
     memset(SPR_TABLE, 0, 0x200);
+    memset(SPR_SLOT, 0xFF, 512);
+    memset(spr_owner, 0xFF, sizeof(spr_owner));
+    memset(spr_shown, 0, sizeof(spr_shown));
     memset(TQ_IDX, 0, 384);
     memset(TQ_PIDX, 0, 384);
     gbv_tq_on = 0; gbv_tq_last = 0; tq_n = tq_cur = tq_pend = tq_mark = tq_left = 0; gbv_pw_last = 0;
