@@ -37,6 +37,26 @@ SwanShellDX is **not** the official swanshell: for that, see
 [asiekierka/swanshell](https://github.com/asiekierka/swanshell). Please do not
 report SwanShellDX problems to the swanshell project.
 
+## 🎮 SwanShellDX in Action
+
+**One handheld. Multiple systems. Endless possibilities.**
+
+Discover SwanShellDX for the WonderSwan,
+WonderSwan Color and SwanCrystal.
+
+**Exclusively for the nileswan flash cartridge.**
+
+### ⚡ Official Trailer · 2 minutes
+
+https://github.com/user-attachments/assets/2c906772-4cd5-47e7-a4e9-80ed5f4506b9
+
+### 🕹️ Extended Gameplay Showcase · 7 minutes
+
+Explore the interface, game previews, music player
+and emulator plugins in action.
+
+https://github.com/user-attachments/assets/6cc2d5f2-15fa-4aef-b614-9eb46ee7e1de
+
 ## Emulator plugins
 
 Files of these systems are started from the menu like WonderSwan games, from
