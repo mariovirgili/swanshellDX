@@ -759,17 +759,28 @@ static void sprites(void) {
                 }
             }
             if (c == GB_SPR_COPIES) {
-                // a free place, not on the screen either; failing that, for
-                // bank 1's, one not taken this frame (it may show in pieces
-                // for a frame). Bank 0's tile is then shown where it is
-                // (WS tile t, below): Shantae draws its 34 tall sprites'
-                // pictures into bank 0 and bank 1 by turns, a frame each,
-                // and the places on screen, all taken by the other bank's
-                // 68 tiles, were written over every frame
+                // a free place, not on the screen either; failing that, the
+                // place of the other bank's tile of the same number, then
+                // one not taken this frame (either may show in pieces for
+                // a frame). Shantae draws its big figures (the title's
+                // logo, the status screen's body: up to 34 tall sprites)
+                // into bank 0 and bank 1 by turns, a frame each, at the
+                // same places and numbers: the other bank's 68 tiles fill
+                // the places on screen, and a random one of them written
+                // over showed another tile's picture there (patch 418
+                // showed bank 0's in place instead, but the game's DMA
+                // writes that bank over right after the frame); the same
+                // number's place shows the next picture of that very
+                // piece, where it is
                 j = t % GB_SPR_COPIES;
                 for (c = 0; c < GB_SPR_COPIES && (SLOT_IN(taken, j) || SLOT_IN(spr_shown, j)); c++)
                     if (++j == GB_SPR_COPIES) j = 0;
-                if (c == GB_SPR_COPIES && (t & 0x100))
+                if (c == GB_SPR_COPIES) {
+                    uint8_t p = SPR_SLOT[t ^ 0x100];
+                    if (p < GB_SPR_COPIES && spr_owner[p] == (t ^ 0x100) && !SLOT_IN(taken, p))
+                        j = p, c = 0;
+                }
+                if (c == GB_SPR_COPIES)
                     for (c = 0; c < GB_SPR_COPIES && SLOT_IN(taken, j); c++)
                         if (++j == GB_SPR_COPIES) j = 0;
                 if (c == GB_SPR_COPIES) {
