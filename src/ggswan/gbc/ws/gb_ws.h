@@ -32,6 +32,8 @@ void gbv_sides(void);
 #define GBV_PALETTES 5          // the shades' sets (gb_video.c: GREY, GREEN, POCKET, LIGHT, SOFT)
 extern uint8_t gbv_palette;
 void gbv_palette_set(uint8_t n);           // both borders drawn again (black or the bezel)
+extern uint8_t gbv_lcd_raw;                // the Color's palettes as written (VIDEO > COLOR FIX off)
+void gbv_lcd_raw_set(uint8_t off);
 void gbv_resync(void);
 uint16_t gbv_now_lines(void);
 void gb_sound_init(void);       // gb_sound.c

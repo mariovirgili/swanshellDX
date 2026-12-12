@@ -44,6 +44,7 @@
 #include "gbv.h"
 #include "gb_ws.h"
 #include "gb_drc.h"
+#include "gb_lcd_colors.h"
 #include "../../ws/version.h"
 #define REFRESH_DEFINE
 #include "../../ws/refresh.h"
@@ -622,9 +623,27 @@ static uint8_t last_obp0, last_obp1;
 // color 0 is palette 0's, the backdrop, for every palette - NOT FAITHFUL
 // until the solid layer). Once a frame, at its end; a palette changed in
 // the middle of the picture shows as it was last.
+// (gbv_lcd_raw 0: through the Color's screen's colors, gb_lcd_colors.h;
+// 1: as written)
+uint8_t gbv_lcd_raw;
 static uint16_t cgb_col(const uint8_t *p) {
     uint16_t c = p[0] | (uint16_t) p[1] << 8;
-    return ((c >> 1) & 0xF) << 8 | ((c >> 6) & 0xF) << 4 | ((c >> 11) & 0xF);
+    if (gbv_lcd_raw)
+        return ((c >> 1) & 0xF) << 8 | ((c >> 6) & 0xF) << 4 | ((c >> 11) & 0xF);
+    uint8_t r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
+    uint16_t w = 0;
+    for (uint8_t k = 0; k < 3; k++) {
+        int16_t s = lcd_mix[k][0][r] + lcd_mix[k][1][g] + lcd_mix[k][2][b];
+        if (s < 0) s = 0;
+        else if (s > LCD_MIX_MAX) s = LCD_MIX_MAX;
+        w = w << 4 | lcd_out[(uint16_t) s >> 1];
+    }
+    return w;
+}
+// VIDEO > COLOR FIX: the Color's palettes made again at the frame's end
+void gbv_lcd_raw_set(uint8_t off) {
+    gbv_lcd_raw = off ? 1 : 0;
+    gbc_pal_dirty = 3;
 }
 static uint8_t cgb_bd;          // the background's palette whose color 0 is the backdrop (cgb_backdrop)
 static void cgb_palettes(void) {
