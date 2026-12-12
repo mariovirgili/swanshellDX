@@ -759,12 +759,17 @@ static void sprites(void) {
                 }
             }
             if (c == GB_SPR_COPIES) {
-                // a free place, not on the screen either; failing that, one
-                // not taken this frame (it may show in pieces for a frame)
+                // a free place, not on the screen either; failing that, for
+                // bank 1's, one not taken this frame (it may show in pieces
+                // for a frame). Bank 0's tile is then shown where it is
+                // (WS tile t, below): Shantae draws its 34 tall sprites'
+                // pictures into bank 0 and bank 1 by turns, a frame each,
+                // and the places on screen, all taken by the other bank's
+                // 68 tiles, were written over every frame
                 j = t % GB_SPR_COPIES;
                 for (c = 0; c < GB_SPR_COPIES && (SLOT_IN(taken, j) || SLOT_IN(spr_shown, j)); c++)
                     if (++j == GB_SPR_COPIES) j = 0;
-                if (c == GB_SPR_COPIES)
+                if (c == GB_SPR_COPIES && (t & 0x100))
                     for (c = 0; c < GB_SPR_COPIES && SLOT_IN(taken, j); c++)
                         if (++j == GB_SPR_COPIES) j = 0;
                 if (c == GB_SPR_COPIES) {
