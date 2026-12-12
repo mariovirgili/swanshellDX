@@ -57,10 +57,11 @@
 // both ways in one frame shows one of them (gbv_renumbers counts).
 #define SPR_TABLE   ((uint8_t*) GB_SPR_TABLE)
 // two WS sprite tables: the WS shows spr_front while gbv_sprites_asm and
-// sprites() make the next one in gbv_spr_back; the vertical blank after
-// it is made swaps them (gb_vblank_irq). Made in the table shown, a table
-// the WS took at its line 142 half made showed the raw tiles (bank 1's as
-// bank 0's 256 up) in pieces every other frame (Shantae's title, patch 420)
+// sprites() make the next one in gbv_spr_back; they are swapped when it
+// is done (sprites(): before line 142; gb_vblank_irq: after it). Made in
+// the table shown, a table the WS took at its line 142 half made showed
+// the raw tiles (bank 1's as bank 0's 256 up) in pieces every other frame
+// (Shantae's title, patch 420)
 uint16_t gbv_spr_back = GB_SPR_TABLE2;  // (gb_asm.s)
 static uint16_t spr_front = GB_SPR_TABLE;
 static uint8_t spr_front_n, spr_made_n, spr_made;
@@ -813,8 +814,22 @@ static void sprites(void) {
         }
         memcpy(spr_shown, taken, sizeof(taken));
     }
-    spr_made_n = n;
-    spr_made = 1;
+    // shown from the WS's next line 142 if it is not reached yet (with
+    // the list this frame makes, taken at line 144); else at the next
+    // vertical blank (gb_vblank_irq), a frame after the list
+    ia16_disable_irq();
+    if (inportb(0x02) < 142) {
+        uint16_t b = spr_front;
+        spr_front = gbv_spr_back;
+        gbv_spr_back = b;
+        spr_front_n = n;
+        outportb(WS_SPR_BASE_PORT, spr_front >> 9);
+        outportb(WS_SPR_COUNT_PORT, n);
+    } else {
+        spr_made_n = n;
+        spr_made = 1;
+    }
+    ia16_enable_irq();
 }
 
 /* ---- the border: black, or a bezel from /NILESWAN/GBBEZEL.BIN (patch 391)
@@ -1034,38 +1049,14 @@ void gbv_frame(void) {
     tq_frame();
     make_list();
     // The WonderSwan takes the sprites' table for the next frame at line
-    // 142; the list is taken by the interrupt at line 144. A table still
-    // being written at line 142 was half taken, and one written after it
-    // was a frame behind its list (a figure whose patterns change, in
-    // pieces for a frame now and then). So: the table is not begun when
-    // it would not be done by line 142 (spr_lines: the most lines it has
-    // taken, and two) - the frame then waits for the interrupt and is
-    // shown a frame later, whole - and the list is ready after it.
-    {
-        static uint8_t spr_lines = 12;
-        uint8_t l = inportb(0x02);
-        if (l < 144 && (uint8_t) (l + spr_lines) >= 142) {
-            uint16_t v = gbv_vblanks;
-            gb_phase = GB_PHASE_IDLE;
-            while (gbv_vblanks == v)
-                ia16_halt();
-            gb_phase = GB_PHASE_VIDEO;
-            l = inportb(0x02);
-        }
-        sprites();
-        list_ready = 1;
-        uint8_t e = inportb(0x02);
-        // (a long one - an interrupt in the middle - counts for a while,
-        // not for good: a line less every 64 frames that took fewer, down
-        // to 12. Until patch 342 it only grew: one long table, and from
-        // then on more frames waited for the next vertical blank)
-        static uint8_t spr_ok;
-        if (e > l && (uint8_t) (e - l) < 60) {
-            uint8_t n = e - l + 2;
-            if (n > spr_lines) spr_lines = n, spr_ok = 0;
-            else if (n < spr_lines && !(++spr_ok & 63) && spr_lines > 12) spr_lines--;
-        }
-    }
+    // 142; the list is taken by the interrupt at line 144. The table is
+    // made in the one not shown (sprites(), patch 420) and shown from the
+    // next line 142 when it is done before it, with this list; done later,
+    // a frame after the list. Until patch 421 the table was made in the
+    // one shown and not begun when it would not be done by line 142: the
+    // frame then waited for the next vertical blank (spr_lines).
+    sprites();
+    list_ready = 1;
     palettes();
 shown:
     gb_sound_frame();
