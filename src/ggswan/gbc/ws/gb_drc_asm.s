@@ -296,8 +296,7 @@ s_lookup_ram:
     shr di, 6
     xor di, si
     xor di, 0xFFE0              // (the key FFFFh << 5)
-    and di, 8191
-    shl di, 3
+    shl di, 3                   // (the place: bits 13-15 fall off the 16)
     mov es, [drc_tseg]
     cmp es:[di], si
     jne 9b
@@ -511,12 +510,13 @@ s_exit_irq:
     mov byte ptr [gb + GB_IME], 0
     mov si, 0x40
     mov ah, 1
-2:
     test al, ah
-    jnz 3f
+    jnz 3f                      // (the vertical blank first)
+2:
     shl ah, 1
     add si, 8
-    jmp 2b
+    test al, ah
+    jz 2b                       // (STAT, the next, with no jump back)
 3:
     not ah
     and [GB_IO(0x0F)], ah
@@ -2685,7 +2685,6 @@ s_bankx:
 // second holds: no address after the call, back at once
 s_bank0:
     push ax
-    push dx
     and al, [drc_mbc_and]
     mov [gb + GB_BANK_LO], al
     jnz bank0_set
@@ -2697,7 +2696,8 @@ bank0_set:
     or ax, [drc_mbc_hi]
     and ax, [drc_bank_mask]
     cmp ax, [gb + GB_ROMX]
-    je bank0_done
+    je bank0_done               // (the same bank: DX not even saved)
+    push dx
     mov [gb + GB_ROMX], ax
     mov dx, ax
     inc dx
@@ -2713,8 +2713,8 @@ bank0_set:
     mov [drc_segtab + 2], dx
     shr ax, 2
     out 0xD4, ax                // the ROM1 window's bank
-bank0_done:
     pop dx
+bank0_done:
     pop ax
     ret
 
