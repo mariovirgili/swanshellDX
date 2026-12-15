@@ -17,8 +17,9 @@
  *
  * The video memory (8000h-9FFFh) has left the rule:
  * - a pattern's byte N (8000h + N, N < 1800h) is plane N & 1 of the 4 bpp
- *   tile N >> 4, row (N >> 1) & 7: GB_TILES + 2 N - (N & 1). Planes 2
- *   and 3 are 0 (gb_drc_asm.s VPAT, gb_video.c gbv_vram_get/put);
+ *   tile N >> 4, row (N >> 1) & 7: GB_TILES + 2 N - (N & 1). Plane 2
+ *   is 0; plane 3 is 0 for a DMG game and NOT (plane 0 OR plane 1) for a
+ *   Color game, the solid layer (gb_video.c, gbv_solid_all; patch 423);
  * - the two maps (9800h, 9C00h) are kept only as WS map entries, screen
  *   2's (GB_MAP2, GB_MAP2B): the tile number's low byte is the Game Boy's
  *   byte, bit 8 is set for 0-127 when that map is shown with the patterns

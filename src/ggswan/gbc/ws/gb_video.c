@@ -12,7 +12,8 @@
  *   interrupt;
  * - color 0 of the background is clear: behind it are the sprites the
  *   Game Boy has "behind the background", then the backdrop, which has
- *   color 0's shade;
+ *   color 0's shade (a Color game: color 0 is its palette's own, opaque,
+ *   the solid layer - gbv_solid_all);
  * - screen 1 is the black at the two sides;
  * - the sprites are the Game Boy's 40 (an 8 x 16 one is two: the size is
  *   the one set at the sprite's top line), leftmost first, as the DMG
@@ -340,7 +341,12 @@ uint8_t gbv_vram_get(uint16_t off) {
 }
 void gbv_vram_put(uint16_t off, uint8_t v) {
     if (off < 0x1800) {
-        *(uint8_t*) (GB_TILES + (gbc_vbk ? 0x4000 : 0) + off * 2 - (off & 1)) = v;
+        uint8_t *q = (uint8_t*) (GB_TILES + (gbc_vbk ? 0x4000 : 0) + off * 2 - (off & 1));
+        *q = v;
+        if (gb_cgb) {
+            q = (uint8_t*) ((uint16_t) q & ~3);
+            q[3] = ~(q[0] | q[1]);      // (the solid layer: plane 3)
+        }
         return;
     }
     off -= 0x1800;
@@ -352,9 +358,24 @@ void gbv_vram_put(uint16_t off, uint8_t v) {
     }
     *e = (*e & 0xFE00) | v | (v < 128 && gbv_map88[m] ? 0x100 : 0);
 }
+// The solid layer (the Color only): a background's pixel of color 0 is
+// its palette's color 0, not clear (the WS's backdrop is one color for
+// all). Each pattern's row has plane 3 = NOT (plane 0 OR plane 1): the
+// pixels of color 0 are color 8 in the WS's 16, which is the Game Boy
+// palette's color 0 (cgb_palettes). Kept by every write of a pattern
+// (gb_drc.c pat_write, gb_drc_asm.s vram_pat_wr and copy_movs, gb_asm.s
+// gbc_dma_pat, gbv_vram_put); the sprites' copies have planes 0 and 1 only
+// (gbv_copy32), their color 0 stays clear. Made for every pattern here
+void gbv_solid_all(void) {
+    for (uint8_t b = 0; b < 2; b++) {
+        uint8_t *q = (uint8_t*) GB_TILE(b ? 512 : 0);
+        for (uint16_t i = 0; i < 384 * 8; i++, q += 4) q[3] = ~(q[0] | q[1]);
+    }
+}
 void gbv_vram_clear(void) {
     memset((uint8_t*) GB_TILES, 0, 384 * 32);
     memset((uint8_t*) GB_TILE(512), 0, 384 * 32);
+    if (gb_cgb) gbv_solid_all();
     // (the background's palette: the DMG's 4, the Color's from the attributes)
     uint16_t pal = gb_cgb ? 0 : 4 << 9;
     for (uint16_t i = 0; i < 0x400; i++) {
@@ -619,10 +640,10 @@ again:
 static uint8_t last_obp0, last_obp1;
 // The Color's palettes (gbf_hw.c: gbc_bcp, gbc_ocp, as written), its
 // 15 bits of color as the WS's 12: the background's 8 as WS palettes 0-7,
-// the sprites' as 8-15, colors 1-3 (0 is clear on the WS: the background's
-// color 0 is palette 0's, the backdrop, for every palette - NOT FAITHFUL
-// until the solid layer). Once a frame, at its end; a palette changed in
-// the middle of the picture shows as it was last.
+// the sprites' as 8-15, colors 1-3 (0 is clear on the WS); the background's
+// color 0 as color 8 of its WS palette, the solid layer (gbv_solid_all).
+// Once a frame, at its end; a palette changed in the middle of the
+// picture shows as it was last.
 // (gbv_lcd_raw 0: through the Color's screen's colors, gb_lcd_colors.h;
 // 1: as written)
 uint8_t gbv_lcd_raw;
@@ -649,8 +670,11 @@ static uint8_t cgb_bd;          // the background's palette whose color 0 is the
 static void cgb_palettes(void) {
     if (gbc_pal_dirty & 1) {
         for (uint8_t p = 0; p < 8; p++)
+        {
             for (uint8_t i = 1; i < 4; i++)
                 WS_DISPLAY_COLOR_MEM(p)[i] = cgb_col(gbc_bcp + p * 8 + i * 2);
+            WS_DISPLAY_COLOR_MEM(p)[8] = cgb_col(gbc_bcp + p * 8);     // (the solid layer)
+        }
         for (uint8_t i = 0; i < 4; i++)
             cgb_p4[i] = cgb_col(gbc_bcp + (i ? 4 * 8 + i * 2 : cgb_bd * 8));
     }
@@ -667,8 +691,9 @@ static void cgb_palettes(void) {
 // palette 0's, looked at every 8 frames: the Game Boy Color's color 0 is
 // each palette's own. Toki Tori's
 // credits, all in palette 7: shown with palette 0's color 0, black,
-// around every letter. Still NOT FAITHFUL with several palettes whose
-// colors 0 differ (the solid layer to come)
+// around every letter. Since the solid layer (patch 423) the background's
+// colors 0 are its palettes' own: the backdrop is seen only where the
+// background is not shown
 static void cgb_backdrop(void) {
     static uint8_t n;
     if (++n & 7) return;

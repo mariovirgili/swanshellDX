@@ -1057,6 +1057,11 @@ gbc_dma_pat:
     cld
 1:
     movsw
+    // (the solid layer, gb_video.c: plane 3 = NOT (plane 0 OR plane 1))
+    ss mov ax, [di - 2]
+    or al, ah
+    not al
+    ss mov [di + 1], al
     add di, 2
     loop 1b
     pop di
@@ -1134,14 +1139,15 @@ gbc_dma_m1:
     IA16_RET 0x2
 
 /*
- * void gbv_copy32(uint16_t *dst, const uint16_t *src): a tile's 32 bytes
- * in the internal RAM (gb_video.c, sprites: the sprites' copies)
+ * void gbv_copy32(uint16_t *dst, const uint16_t *src): a tile's planes 0
+ * and 1 in the internal RAM, planes 2 and 3 cleared (gb_video.c, sprites:
+ * the sprites' copies; the solid layer's plane 3 is the background's only)
  */
     .global gbv_same32
 /*
  * uint8_t gbv_same32(const uint16_t *a, const uint16_t *b): 1 if two tiles'
- * 32 bytes are the same (sprites(), patch 413: _fmemcmp took 4.8% of
- * Link's Awakening DX's time)
+ * planes 0 and 1 are the same (sprites(), patch 413: _fmemcmp took 4.8% of
+ * Link's Awakening DX's time; planes 0 and 1 only since the solid layer)
  */
 gbv_same32:
     push si
@@ -1151,12 +1157,20 @@ gbv_same32:
     pop es
     mov di, ax
     mov si, dx
-    mov cx, 16
+    mov cx, 8
     cld
-    repe cmpsw
+2:
+    cmpsw
+    jne 3f
+    inc si
+    inc si
+    inc di
+    inc di
+    loop 2b
+    mov al, 1
+    jmp 1f
+3:
     mov al, 0
-    jne 1f
-    inc al
 1:
     pop es
     pop di
@@ -1172,9 +1186,15 @@ gbv_copy32:
     pop es
     mov di, ax
     mov si, dx
-    mov cx, 16
+    mov cx, 8
     cld
-    rep movsw
+    xor ax, ax
+1:
+    movsw
+    stosw
+    inc si
+    inc si
+    loop 1b
     pop es
     pop di
     pop si

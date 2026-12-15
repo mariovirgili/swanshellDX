@@ -872,6 +872,17 @@ static void pat_write(uint8_t r, uint8_t imm, uint8_t hl, uint8_t lo) {
     if (gb_cgb) { E(0x03); E(0x36); EW(ADDR(gbc_vofs)); }   // add si, [gbc_vofs] (the VRAM's bank)
     if (r != 0xFF) { E(0x88); E(0x84 | r << 3); EW(GB_TILES); }     // mov [si + GB_TILES], r
     else { E(0xC6); E(0x84); EW(GB_TILES); E(imm); }
+    if (gb_cgb) {
+        // (the solid layer, gb_video.c: the row's plane 3 = NOT (plane 0
+        // OR plane 1); AX and the flags kept - they are A and F)
+        E(0x9C); E(0x50);                           // pushf; push ax
+        E(0x83); E(0xE6); E(0xFC);                  // and si, -4
+        E(0x8B); E(0x84); EW(GB_TILES);             // mov ax, [si + GB_TILES]
+        E(0x0A); E(0xC4);                           // or al, ah
+        E(0xF6); E(0xD0);                           // not al
+        E(0x88); E(0x84); EW(GB_TILES + 3);         // mov [si + GB_TILES + 3], al
+        E(0x58); E(0x9D);                           // pop ax; popf
+    }
 }
 static uint16_t pat_else(void) {
     E(0xEB); E(0);

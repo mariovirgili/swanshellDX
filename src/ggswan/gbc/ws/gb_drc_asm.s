@@ -600,6 +600,17 @@ vram_pat_wr:
     add si, 0x4000
 2:
     mov [si + GB_TILES], al
+    // (the Color: the solid layer's plane 3, gb_video.c)
+    cmp byte ptr [gb_cgb], 0
+    je 3f
+    push ax
+    and si, -4
+    mov ax, [si + GB_TILES]
+    or al, ah
+    not al
+    mov [si + GB_TILES + 3], al
+    pop ax
+3:
     pop si
     ret
 // ... a map's byte (SI 9800h-9FFFh) = AL: its WS entry (bank 0: the tile
@@ -1681,12 +1692,36 @@ copy_movs:
     rep movsb
     jmp 3f
 1:
+    ss cmp byte ptr [gb_cgb], 0
+    jne 5f
+4:
     movsb
     test di, 1
     jnz 2f
     add di, 2
 2:
-    loop 1b
+    loop 4b
+    jmp 3f
+    // (the Color: each row's planes 0 and 1 done, its plane 3 = NOT
+    // (plane 0 OR plane 1), the solid layer, gb_video.c)
+5:
+    movsb
+    test di, 1
+    jnz 6f
+    es mov ax, [di - 2]
+    or al, ah
+    not al
+    es mov [di + 1], al
+    add di, 2
+6:
+    loop 5b
+    // (... and a last row with plane 0 only)
+    test di, 1
+    jz 3f
+    es mov ax, [di - 1]
+    or al, ah
+    not al
+    es mov [di + 2], al
 3:
     mov al, [si - 1]            // (the last byte: s_unr_*'s A)
     ss mov [copy_last], al
