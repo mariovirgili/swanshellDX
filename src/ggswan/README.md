@@ -1031,3 +1031,4 @@ say more). Some have no patch number in their subject.
 - gbcswan: the solid layer: in Color games the background's color 0 is its own palette's, not one color for all (Shantae's File Select: skin, hair and the menu box in their colors, not blue); sprites keep their color 0 clear (patch 423)
 - gbrun.py: with a profile from a WonderSwan frame (GBRUN_PROF_FROM, not GBRUN_GBTIME) the calls, the blocks' entries and the function's counts start there too, not at the start, as the cycles do (patch 424)
 - gbcswan: three small savings in the recompiler's routines: the code in RAM's table place with one instruction less, the STAT interrupt chosen with no jump back, and a ROM bank written again (the same bank) with DX not saved (patch 425)
+- gbcswan: SVBK read and the palettes' indexes (BCPS, OCPS) written in the translated code, with no call (patch 426)

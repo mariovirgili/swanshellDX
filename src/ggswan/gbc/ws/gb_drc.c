@@ -1346,6 +1346,15 @@ static void io_read(uint8_t n) {
         return;
     }
     clob();
+    if (gb_cgb && n == GB_SVBK) {
+        // (the bank in view, 0 read as 1, as gbf_io_read gives it, from
+        // gbc_svbk with no call - the flags kept in AH first, clob, since
+        // OR sets them: Donkey Kong Country reads it on every line, its
+        // palettes' routine at CD49h)
+        E(0xA0); EW(ADDR(gbc_svbk));            // mov al, [gbc_svbk]
+        E(0x0C); E(0xF8);                       // or al, F8h
+        return;
+    }
     uint8_t c_read = cyc;
     sub_cyc();
     if (n == GB_STAT && cur_wait) {
@@ -1404,6 +1413,12 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
         // unused ones: a DMG has nothing there, the write does nothing.
         // Color-compatible games write their palettes on a DMG too:
         // marcbla, 512 bytes to BCPD a frame. KEY1 is kept: gb_cpu.c, STOP)
+        return 0;
+    }
+    if (gb_cgb && (n == GB_BCPS || n == GB_OCPS)) {
+        // (a palette's index: as written, as s_wrt keeps it, with no call -
+        // Donkey Kong Country sets BCPS up to 74 times a frame)
+        E(0xA2); EW(GB_IO(n));                  // mov [..], al
         return 0;
     }
     if (gb_cgb && (n == 0x69 || n == 0x6B)) {
