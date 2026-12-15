@@ -1005,7 +1005,13 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
         st['frame'] += 1
         if not GBTIME and st['frame'] in KEYS: st['keys'] = KEYS[st['frame']]
         if not GBTIME and CYCLES and st['frame'] == PROF_FROM:
+            # (every count the report divides by starts here too, as with
+            # GBRUN_GBTIME: the calls, the blocks' entries, the function's
+            # and the kinds were counted from the start)
             prof.clear(); hot.clear(); prof_gb0[0] = st['gbframes']
+            hcnt.clear(); fhot.clear(); fcnt.clear()
+            if CALLS is not None: CALLS.clear()
+            if KIND is not None: KIND.clear()
         if st['frame'] % 75 == 0:
             g = st['gbframes'] - last_gb
             print('frame %d: %d Game Boy frames (%.1f a second), %d %s each' % (st['frame'], st['gbframes'], g * 75.47 / 75, (st['work'] - last_work) // max(g, 1), UNIT))
