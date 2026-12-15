@@ -2894,6 +2894,19 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
             fuse_r2 = stat_at[k + 1];
             break;
         }
+    // (... or the block's own first wait, in idle_modes and not in
+    // stat_at, and the loop right after it: R-Type DX's LDH A, (41h) /
+    // AND 3 / OR A / JR Z back, then the same with JR NZ - for the
+    // end of a horizontal blank, then the next one. Only these very bytes:
+    // the second loop's tests write every flag the first's do)
+    if (fuse_r1 == 0xFF && idle == 3 && idle_modes == 1 && idle_i == 3
+        && n_stat && stat_at[0] == 4 && stat_jr[0] == 7 && stat_mask[0] == 14
+        && rb(blk_pc) == 0xF0 && rb(i_pc[3]) == 0x28 && rb(i_pc[7]) == 0x20
+        && rb(i_pc[1]) == 0xE6 && rb(i_pc[1] + 1) == 3 && rb(i_pc[2]) == 0xB7
+        && rb(i_pc[5]) == 0xE6 && rb(i_pc[5] + 1) == 3 && rb(i_pc[6]) == 0xB7) {
+        fuse_r1 = 0;
+        fuse_r2 = 4;
+    }
     gbd_scan_live();
 }
 

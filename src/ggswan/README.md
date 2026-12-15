@@ -1032,3 +1032,4 @@ say more). Some have no patch number in their subject.
 - gbrun.py: with a profile from a WonderSwan frame (GBRUN_PROF_FROM, not GBRUN_GBTIME) the calls, the blocks' entries and the function's counts start there too, not at the start, as the cycles do (patch 424)
 - gbcswan: three small savings in the recompiler's routines: the code in RAM's table place with one instruction less, the STAT interrupt chosen with no jump back, and a ROM bank written again (the same bank) with DX not saved (patch 425)
 - gbcswan: SVBK read and the palettes' indexes (BCPS, OCPS) written in the translated code, with no call (patch 426)
+- gbcswan: R-Type DX's two STAT waits at a block's start done by one call, as two waits further on already were (patch 427)
