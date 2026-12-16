@@ -68,6 +68,8 @@ uint16_t gbv_spr_back = GB_SPR_TABLE2;  // (gb_asm.s)
 static uint16_t spr_front = GB_SPR_TABLE;
 static uint8_t spr_front_n, spr_made_n, spr_made;
 static uint8_t spr_late_n, spr_late_due;   // (the copies made at the vertical blank: sprites)
+static uint8_t spr_shown[(GB_SPR_COPIES + 7) / 8];   // (the copies' places the last table made uses: sprites)
+#define SPR_FRONT ((uint8_t*) GB_SPR_FRONT)
 static void spr_late_do(void);
 #define GB_X0 32
 
@@ -303,6 +305,7 @@ void gb_vblank_irq(void) {
             spr_front_n = spr_made_n;
             spr_made = 0;
             spr_late_due = 1;
+            memcpy(SPR_FRONT, spr_shown, sizeof(spr_shown));
         }
         if (tq_mark) {
             tq_apply(tq_mark);
@@ -854,7 +857,6 @@ static uint8_t spr_hash(const uint16_t *p) {
 // the places the table of the last frame uses: the WS may be showing them
 // now (it takes the sprite table at its vertical blank, the patterns as it
 // draws)
-static uint8_t spr_shown[(GB_SPR_COPIES + 7) / 8];
 #define SLOT_IN(m, j) ((m)[(j) >> 3] & (1 << ((j) & 7)))
 #define SLOT_SET(m, j) ((m)[(j) >> 3] |= 1 << ((j) & 7))   // (the tile in each copy's place: bank 1's 100h up)    // what the table is all filled with, FEh: not one value
 static void sprites(void) {
@@ -876,6 +878,24 @@ static void sprites(void) {
     }
     gbv_oam_hi = oam_kept ? GB_OAM_KEPT_HI : 0;
     oam_kept = 0;
+    // a table made but not swapped in yet (gb_vblank_irq) is made over
+    // here: no longer swapped in - the vertical blank came while it was
+    // made and showed it half made, its sprites' tiles as they are
+    // (Shantae's File Select: squares of one color over her body for a
+    // frame); its copies at the vertical blank not made either
+    ia16_disable_irq();
+    if (spr_made) {
+        spr_made = 0;
+        if (spr_late_due == 0xFF) {
+            for (uint8_t i = 0; i < spr_late_n; i++) {
+                uint8_t j = SPR_LATE[i];
+                spr_owner[j] = 0xFFFF;
+                SPR_HASH[j] = 0xFF;
+            }
+            spr_late_n = 0;
+        }
+    }
+    ia16_enable_irq();
     uint8_t n = gbv_sprites_asm();
     {
         // the sprites' tiles copied: the Color's from video bank 1 (marked
@@ -892,15 +912,16 @@ static void sprites(void) {
         // the same from frame to frame - a copy is made while the WS may
         // be showing the picture, and a sprite whose tile changed place
         // showed the old place's tile for a frame (patch 404). No room
-        // left: bank 0's tile as it is, bank 1's tile 0
+        // left: the clear tile (below)
         uint8_t taken[(GB_SPR_COPIES + 7) / 8], late[(GB_SPR_COPIES + 7) / 8];
         memset(taken, 0, sizeof(taken));
         memset(late, 0, sizeof(late));
-        if (spr_late_n) {
-            ia16_disable_irq();
-            spr_late_do();
-            ia16_enable_irq();
-        }
+        // (any left made now; the ones queued below not made by the
+        // vertical blank before this table is swapped in: due 0 until then)
+        ia16_disable_irq();
+        if (spr_late_n) spr_late_do();
+        spr_late_due = 0;
+        ia16_enable_irq();
         uint16_t *s = (uint16_t*) gbv_spr_back;
         for (uint8_t i = 0; i < n; i++, s += 2) {
             uint16_t t = *s & 0x1FF;
@@ -914,7 +935,7 @@ static void sprites(void) {
                 // table it shows, last frame's): a place of its own
                 if (gbv_same32((const uint16_t*) GB_TILE(GB_SPR_COPY + j), src)) {
                     SLOT_SET(taken, j);
-                } else if (!SLOT_IN(spr_shown, j)) {
+                } else if (!SLOT_IN(spr_shown, j) && !SLOT_IN(SPR_FRONT, j)) {
                     SLOT_SET(taken, j);
                     gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), src);
                     SPR_HASH[j] = 0xFF;
@@ -939,7 +960,7 @@ static void sprites(void) {
                 // number's place shows the next picture of that very
                 // piece, where it is
                 j = t % GB_SPR_COPIES;
-                for (c = 0; c < GB_SPR_COPIES && (SLOT_IN(taken, j) || SLOT_IN(spr_shown, j)); c++)
+                for (c = 0; c < GB_SPR_COPIES && (SLOT_IN(taken, j) || SLOT_IN(spr_shown, j) || SLOT_IN(SPR_FRONT, j)); c++)
                     if (++j == GB_SPR_COPIES) j = 0;
                 if (c == GB_SPR_COPIES && gb_cgb) {
                     // none: a place with the same pattern, whatever tile it
@@ -973,13 +994,18 @@ static void sprites(void) {
                     for (c = 0; c < GB_SPR_COPIES && SLOT_IN(taken, j); c++)
                         if (++j == GB_SPR_COPIES) j = 0;
                 if (c == GB_SPR_COPIES) {
-                    if (t & 0x100) *s &= ~0x1FF;
+                    // none at all (80 pieces a frame and more): not shown
+                    // this frame - a pattern as it is (bank 0's) or tile 0
+                    // (bank 1's) has the solid layer's plane 3 since patch
+                    // 423, its color 0 is the palette's color 8: a solid
+                    // block (Shantae's File Select: skin-colored squares)
+                    *s = (*s & ~0x1FF) | GB_CLEAR_TILE;
                     continue;
                 }
                 SLOT_SET(taken, j);
                 spr_owner[j] = t;
                 SPR_SLOT[t] = j;
-                if (gb_cgb && SLOT_IN(spr_shown, j) && spr_late_n < GB_SPR_LATE_N) {
+                if (gb_cgb && (SLOT_IN(spr_shown, j) || SLOT_IN(SPR_FRONT, j)) && spr_late_n < GB_SPR_LATE_N) {
                     // (on screen: written at the vertical blank, above)
                     SLOT_SET(late, j);
                     SPR_LATE[spr_late_n++] = j;
@@ -1002,6 +1028,7 @@ static void sprites(void) {
         outportb(WS_SPR_BASE_PORT, spr_front >> 9);
         outportb(WS_SPR_COUNT_PORT, n);
         spr_late_due = 1;
+        memcpy(SPR_FRONT, spr_shown, sizeof(spr_shown));
     } else {
         spr_made_n = n;
         spr_made = 1;
@@ -1279,6 +1306,7 @@ void gbv_reset(void) {
     memset(SPR_HASH, 0xFF, GB_SPR_COPIES);
     spr_late_n = 0;
     memset(spr_shown, 0, sizeof(spr_shown));
+    memset(SPR_FRONT, 0, sizeof(spr_shown));
     memset(TQ_IDX, 0, 384);
     memset(TQ_PIDX, 0, 384);
     gbv_tq_on = 0; gbv_tq_last = 0; tq_n = tq_cur = tq_pend = tq_mark = tq_left = 0; gbv_pw_last = 0;

@@ -54,6 +54,7 @@
 #define GB_MP_BLK   0x2780
 #define GB_MP_MASK  0x27B8
 #define GB_MP_BITS  0x3F30
+#define GB_SPR_FRONT 0x27F0     // 10 bytes: the copies' places the table the WS shows uses (gb_video.c sprites)
 #define GB_SPR_HASH 0x3F50      // 78 bytes: by copy's place its pattern's hash, FFh not known (gb_video.c sprites)
 #define GB_SPR_LATE 0x3FA0      // 32 bytes: the copies' places to write at the WS's vertical blank (gb_video.c sprites)
 #define GB_SPR_LATE_N 32
