@@ -120,6 +120,7 @@ extern const uint16_t __far drc_stub_offs[];
 #define ST_CPD       123    /* the Color's palette data (SI FF69h or FF6Bh) = AL */
 #define ST_UNR_DE    126    /* n x (LD A, (HL+) / LD (DE), A / INC E), n the word after; CF not done */
 #define ST_UNR_BC    129    /* the same with LD (BC), A / INC C */
-#define ST_COUNT     44
+#define ST_DELAY_BC8 132    /* NOP / DEC BC / LD A, B / OR C / JR NZ: as ST_DELAY_BC, 8 cycles a turn */
+#define ST_COUNT     45
 
 #endif

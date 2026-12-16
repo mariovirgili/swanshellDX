@@ -156,6 +156,9 @@ drc_stubs:
     .word s_unr_de - . - 2
     .byte 0xE9
     .word s_unr_bc - . - 2
+    .byte 0xE9
+    .word s_delay_bc8 - . - 2
+    nop                         // (4 bytes added: what follows at the addresses' parity it had)
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -1988,6 +1991,30 @@ s_delay_bc:
     pop dx
     pop ax
     ret
+// the same with a NOP first (NOP / DEC BC / LD A, B / OR C / JR NZ, 8
+// cycles a turn: R-Type DX's wait, block 1272h, 27% of its time)
+s_delay_bc8:
+    push ax
+    mov ax, [gbf_cyc]
+    dec ax
+    jle 9f
+    cmp byte ptr [gb_dbl], 0
+    je 2f
+    shl ax, 1
+2:
+    shr ax, 3                   // AX = the turns there is time for
+    mov si, cx
+    dec si                      // BC - 1 (BC = 0 counts 65536)
+    cmp ax, si
+    jbe 1f
+    mov ax, si
+1:
+    sub cx, ax
+    shl ax, 3
+    call cyc_off
+9:
+    pop ax
+    ret
 
 // DAA. AL = A, AH = the flags (Z 40h, H 10h, C 01h), N in drc_n. After an
 // addition: 60h more if C or A over 99h (C set), 6 more if H or the low
@@ -3201,3 +3228,4 @@ drc_stub_offs:
     .word s_cpd - drc_stubs
     .word s_unr_de - drc_stubs
     .word s_unr_bc - drc_stubs
+    .word s_delay_bc8 - drc_stubs

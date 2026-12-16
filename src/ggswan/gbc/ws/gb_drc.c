@@ -1764,6 +1764,10 @@ __attribute__((noinline)) static void translate_block(void) {
     if (!in_ram && n_ins >= 4 && rb(blk_pc) == 0x0B && rb(blk_pc + 1) == 0x78 && rb(blk_pc + 2) == 0xB1
         && rb(blk_pc + 3) == 0x20 && rb(blk_pc + 4) == 0xFB)
         call_stub(ST_DELAY_BC);
+    // (with a NOP first: R-Type DX's)
+    else if (!in_ram && n_ins >= 5 && rb(blk_pc) == 0x00 && rb(blk_pc + 1) == 0x0B && rb(blk_pc + 2) == 0x78
+        && rb(blk_pc + 3) == 0xB1 && rb(blk_pc + 4) == 0x20 && rb(blk_pc + 5) == 0xFA)
+        call_stub(ST_DELAY_BC8);
     if (code_top != block_start) loop_body = code_top;
     uint8_t prev_ei = 0, far_end = 0;
     uint16_t far_patch = 0;
