@@ -624,6 +624,7 @@ static uint32_t st_mark_get(void) {
 // it ends that bank; Makefile.ggswan checks its size now)
 #define ST_KEEP_OFF 0xF000u
 _Static_assert(DYN_LOG_OFF + DYN_LOG_MAX * 4ul <= ST_KEEP_OFF, "the state's FatFs copy is over the .dyn blocks");
+_Static_assert(DYN_SEEN2_OFF + 0x2000ul <= ST_KEEP_OFF, "the state's FatFs copy is over the .dyn second map");
 static uint8_t st_req;                  // asked for: 1 keep, 2 bring back
 static uint8_t st_wait;                 // nothing to the game until the keys are let go
 static uint8_t st_held;

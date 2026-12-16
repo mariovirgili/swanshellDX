@@ -38,9 +38,10 @@ extern uint16_t drc_lin_hi, drc_lin_mask;
 void gbd_flush(void);           // everything translated forgotten
 // .dyn (patch 382, gb_drc.c / gb_main.c): the blocks translated, kept
 // in a file next to the ROM and translated again at the start
-#define DYN_LSEG 0x3000u                /* PSRAM bank 73h (gbd_lin_open; not in the linear area): a bit a block seen (0000h), the new ones' list (2000h) */
+#define DYN_LSEG 0x3000u                /* PSRAM bank 73h (gbd_lin_open; not in the linear area): the blocks seen, two maps of a bit a block (0000h, A000h: patch 433), the new ones' list (2000h) */
 #define DYN_LOG_OFF 0x2000u
 #define DYN_LOG_MAX 8192
+#define DYN_SEEN2_OFF 0xA000u
 extern uint16_t gbd_dyn_n;
 void gbd_dyn_clear(void);
 void gbd_dyn_seed(uint16_t pc, uint16_t key);
