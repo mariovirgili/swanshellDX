@@ -534,18 +534,24 @@ static void gbc_dma(uint8_t v) {
             // taken once; gb_asm.s)
             uint8_t m = o >= 0x1C00;
             uint16_t e = (m ? GB_MAP2B : GB_MAP2) + ((o - 0x1800) & 0x3FF) * 2;
-            // (a block of entries it changes waits for the other bank's,
-            // gb_video.c: one that waits already, or that would change)
-            uint16_t n88 = 16 | (gbv_map88[m] ? 0x100 : 0);
-            uint16_t q = gbv_mp_in(e);
-            if (!q) {
-                if (!(gbc_vbk ? gbc_dma_c1(p, e, 16) : gbc_dma_c0(p, e, n88))) continue;
-                q = gbv_mp_at(e);
+            // (a block of 8 entries it changes waits for the other bank's,
+            // gb_video.c: one that waits already, or that would change;
+            // with no room, written in place)
+            uint16_t f88 = gbv_map88[m] ? 0x100 : 0;
+            uint8_t b = (((e - GB_MAP2) >> 4) & 0x7F) | (m ? 0x80 : 0);    // (the first half's block, even)
+            uint8_t w = ((const uint8_t*) GB_MP_BITS)[b >> 3] >> (b & 7);
+            if (!(w & 3) && !(gbc_vbk ? gbc_dma_c1(p, e, 16) : gbc_dma_c0(p, e, 16 | f88))) continue;
+            for (uint8_t h = 0; h < 2; h++, p += 8, e += 16, w >>= 1) {
+                uint16_t q = w & 1 ? gbv_mp_in(e) : 0;
+                if (!q) {
+                    if (!(gbc_vbk ? gbc_dma_c1(p, e, 8) : gbc_dma_c0(p, e, 8 | f88))) continue;
+                    q = gbv_mp_at(e);
+                    if (!q) q = e;
+                }
+                maps = 1;
+                if (gbc_vbk) gbc_dma_m1(p, q, 8);
+                else gbc_dma_m0(p, q, 8 | f88);
             }
-            e = q;
-            maps = 1;
-            if (gbc_vbk) gbc_dma_m1(p, e, 16);
-            else gbc_dma_m0(p, e, n88);
             continue;
         }
         for (uint8_t k = 0; k < 16; k++) {

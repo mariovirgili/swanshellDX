@@ -3107,30 +3107,36 @@ mp_flush:
     push ss
     pop es
     cld
+    push dx
     mov si, GB_MPEND
-    xor bx, bx
+    mov bx, GB_MP_BLK
+    xor dx, dx
+    mov dl, [gbv_mp_n]
+    add dx, bx                  // (the last block's end)
 1:
-    cmp bl, [gbv_mp_n]
+    cmp bx, dx
     jae 9f
-    mov al, [bx + GB_MP_BLK]
+    mov al, [bx]
     xor ah, ah
     mov di, ax
-    xchg bx, di
-    mov byte ptr [bx + GB_MP_SLOT], 0
-    xchg bx, di
-    and di, 0x3F
-    shl di, 5
+    and di, 0x7F
+    shl di, 4
     add di, GB_MAP2
-    test al, 0x40
+    test al, 0x80
     jz 2f
     add di, 0x1000              // (9C00h's: GB_MAP2B)
 2:
-    mov cx, 16
+    mov cx, 8
     rep movsw
     inc bx
     jmp 1b
 9:
     mov byte ptr [gbv_mp_n], 0
+    mov di, GB_MP_BITS
+    xor ax, ax
+    mov cx, 16
+    rep stosw
+    pop dx
     pop es
     pop ax
     pop bx

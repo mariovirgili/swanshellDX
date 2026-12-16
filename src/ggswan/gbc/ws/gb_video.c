@@ -67,6 +67,8 @@
 uint16_t gbv_spr_back = GB_SPR_TABLE2;  // (gb_asm.s)
 static uint16_t spr_front = GB_SPR_TABLE;
 static uint8_t spr_front_n, spr_made_n, spr_made;
+static uint8_t spr_late_n, spr_late_due;   // (the copies made at the vertical blank: sprites)
+static void spr_late_do(void);
 #define GB_X0 32
 
 #define CTRL_BASE (WS_DISPLAY_CTRL_SCR1_ENABLE | WS_DISPLAY_CTRL_SCR2_WIN_INSIDE)
@@ -288,6 +290,7 @@ void gb_vblank_irq(void) {
         ws_int_ack(WS_INT_ACK_VBLANK | WS_INT_ACK_LINE_MATCH);
         return;
     }
+    if (spr_late_n && spr_late_due == 1) spr_late_do();
     if (list_ready) {
         uint16_t t = list_shown;
         list_shown = list_made;
@@ -299,6 +302,7 @@ void gb_vblank_irq(void) {
             gbv_spr_back = b;
             spr_front_n = spr_made_n;
             spr_made = 0;
+            spr_late_due = 1;
         }
         if (tq_mark) {
             tq_apply(tq_mark);
@@ -331,66 +335,71 @@ static uint16_t cgb_p4[4];      // (the Color: the backdrop, the background's pa
 uint16_t gbv_renumbers;
 static uint16_t *map2(uint8_t m) { return (uint16_t*) (m ? GB_MAP2B : GB_MAP2); }
 // (the Color's bank 1, VBK: gb_map.h)
-// The maps' entries a DMA writes (the Color: gbf_hw.c gbc_dma) wait in
-// GB_MPEND, by blocks of 16 (a DMA's step), and are put in their place
+// The maps' entries a DMA writes (the Color: gbf_hw.c gbc_dma) and
+// changes wait in GB_MPEND, by blocks of 8, and are put in their place
 // when both banks have written them (the tile numbers and the
 // attributes), at the Game Boy's line 0, or before the maps are read or
 // written another way (here; gb_drc_asm.s vram_rd, vram_map_wr). A
 // program that writes the numbers and then the attributes by two DMAs in
 // its vertical blank had the new numbers shown with the old attributes -
 // another bank's tiles - for the WS lines in between, which at its speed
-// can be most of a WS frame (Shantae's File Select: its title's light,
-// rows of other tiles)
+// can be most of a WS frame (Shantae: its File Select's title, and the
+// whole screen's 360 entries when File Select comes in: 54 blocks)
 uint8_t gbv_mp_n;                   // (the blocks waiting; gb_drc_asm.s mp_flush)
 #define MP_BLK ((uint8_t*) GB_MP_BLK)
-#define MP_SLOT ((uint8_t*) GB_MP_SLOT)
-// 32 bytes from s to d (memcpy's call was most of the time here)
-static inline void mp_cp32(uint16_t d, uint16_t s) {
-    uint16_t n = 16;
+#define MP_MASK ((uint8_t*) GB_MP_MASK)
+#define MP_BITS ((uint8_t*) GB_MP_BITS)
+// 16 bytes from s to d (memcpy's call was most of the time here)
+static inline void mp_cp16(uint16_t d, uint16_t s) {
+    uint16_t n = 8;
     // (DS too: the compiler may have it in use as a plain register)
     __asm__ volatile ("push %%ds\n\tpush %%es\n\tpush %%ss\n\tpop %%ds\n\tpush %%ss\n\tpop %%es\n\tcld\n\trep movsw\n\tpop %%es\n\tpop %%ds"
         : "+D" (d), "+S" (s), "+c" (n) : : "memory");
 }
-static uint16_t mp_dst(uint8_t b) { return (b & 0x40 ? GB_MAP2B : GB_MAP2) + (b & 0x3F) * 32; }
+static uint8_t mp_blk_of(uint16_t e) { return (((e - GB_MAP2) >> 4) & 0x7F) | (e >= GB_MAP2B ? 0x80 : 0); }
+static uint16_t mp_dst(uint8_t b) { return (b & 0x80 ? GB_MAP2B : GB_MAP2) + (b & 0x7F) * 16; }
 // place i's block put in the map, the last place's moved into i
 static void mp_put(uint8_t i) {
     uint8_t b = MP_BLK[i];
-    mp_cp32(mp_dst(b), GB_MPEND + i * 32);
-    MP_SLOT[b] = 0;
+    mp_cp16(mp_dst(b), GB_MPEND + i * 16);
+    MP_BITS[b >> 3] &= ~(1 << (b & 7));
     uint8_t l = --gbv_mp_n;
     if (i != l) {
-        mp_cp32(GB_MPEND + i * 32, GB_MPEND + l * 32);
-        b = MP_BLK[i] = MP_BLK[l];
-        MP_SLOT[b] = (MP_SLOT[b] & 0x60) | (i + 1);
+        mp_cp16(GB_MPEND + i * 16, GB_MPEND + l * 16);
+        MP_BLK[i] = MP_BLK[l];
+        MP_MASK[i] = MP_MASK[l];
     }
 }
 void gbv_mp_flush(void) {
-    while (gbv_mp_n) mp_put(gbv_mp_n - 1);
+    for (uint8_t i = 0; i < gbv_mp_n; i++) mp_cp16(mp_dst(MP_BLK[i]), GB_MPEND + i * 16);
+    gbv_mp_n = 0;
+    memset(MP_BITS, 0, 32);
 }
-static uint8_t mp_blk_of(uint16_t e) { return (((e - GB_MAP2) >> 5) & 0x3F) | (e >= GB_MAP2B ? 0x40 : 0); }
-// where a DMA writes the 16 entries from e (a map's place, a block's
+// where a DMA writes the 8 entries from e (a map's place, a block's
 // start) when they wait already, else 0
 uint16_t gbv_mp_in(uint16_t e) {
     uint8_t b = mp_blk_of(e);
-    uint8_t i = MP_SLOT[b] & 0x1F;
-    if (!i) return 0;
-    MP_SLOT[b] |= 0x20 << gbc_vbk;
-    return GB_MPEND + (i - 1) * 32;
+    for (uint8_t i = 0; i < gbv_mp_n; i++)
+        if (MP_BLK[i] == b) {
+            MP_MASK[i] |= 1 << gbc_vbk;
+            return GB_MPEND + i * 16;
+        }
+    return 0;
 }
-// ... made to wait (gbf_hw.c: a DMA that changes them)
+// ... made to wait (gbf_hw.c: a DMA that changes them); 0 if no room
 uint16_t gbv_mp_at(uint16_t e) {
-    if (gbv_mp_n == GB_MPEND_N) gbv_mp_flush();
-    uint8_t b = mp_blk_of(e);
-    uint8_t i = gbv_mp_n++;
+    if (gbv_mp_n == GB_MPEND_N) return 0;
+    uint8_t i = gbv_mp_n++, b = mp_blk_of(e);
     MP_BLK[i] = b;
-    mp_cp32(GB_MPEND + i * 32, e);
-    MP_SLOT[b] = (0x20 << gbc_vbk) | (i + 1);
-    return GB_MPEND + i * 32;
+    MP_BITS[b >> 3] |= 1 << (b & 7);
+    MP_MASK[i] = 1 << gbc_vbk;
+    mp_cp16(GB_MPEND + i * 16, e);
+    return GB_MPEND + i * 16;
 }
 // a DMA to the maps done: the blocks both banks have written are shown
 void gbv_mp_dma_end(void) {
     for (uint8_t i = gbv_mp_n; i--; )
-        if ((MP_SLOT[MP_BLK[i]] & 0x60) == 0x60) mp_put(i);
+        if (MP_MASK[i] == 3) mp_put(i);
 }
 uint8_t gbv_vram_get(uint16_t off) {
     if (off < 0x1800) return *(const uint8_t*) (GB_TILES + (gbc_vbk ? 0x4000 : 0) + off * 2 - (off & 1));
@@ -440,7 +449,7 @@ void gbv_vram_clear(void) {
     memset((uint8_t*) GB_TILE(512), 0, 384 * 32);
     if (gb_cgb) gbv_solid_all();
     gbv_mp_n = 0;
-    memset(MP_SLOT, 0, 128);
+    memset(MP_BITS, 0, 32);
     // (the background's palette: the DMG's 4, the Color's from the attributes)
     uint16_t pal = gb_cgb ? 0 : 4 << 9;
     for (uint16_t i = 0; i < 0x400; i++) {
@@ -819,6 +828,27 @@ static uint8_t tall_made = 0xFF;
 void gbv_copy32(uint16_t *dst, const uint16_t *src);
 uint8_t gbv_same32(const uint16_t *a, const uint16_t *b);
 static uint16_t spr_owner[GB_SPR_COPIES];
+#define SPR_HASH ((uint8_t*) GB_SPR_HASH)
+// copies to places on screen, made at the WS's vertical blank after the
+// table that uses them is taken (sprites, gb_vblank_irq): then, not while
+// the old table shows them (spr_late_due: 1 at the next vertical blank,
+// FFh once the table is swapped in)
+#define SPR_LATE ((uint8_t*) GB_SPR_LATE)
+static void spr_late_do(void) {
+    for (uint8_t i = 0; i < spr_late_n; i++) {
+        uint8_t j = SPR_LATE[i];
+        uint16_t t = spr_owner[j];
+        gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), (const uint16_t*) GB_TILE(t & 0x100 ? 512 + (t & 0xFF) : t));
+    }
+    spr_late_n = 0;
+}
+// a pattern's hash (its 8 rows' planes 0, 1), 0-FEh
+static uint8_t spr_hash(const uint16_t *p) {
+    uint16_t h = 0;
+    for (uint8_t r = 0; r < 8; r++, p += 2) h = (h << 3 | h >> 13) ^ *p;
+    h ^= h >> 8;
+    return (uint8_t) h == 0xFF ? 0xFE : (uint8_t) h;
+}
 // One hint per (bank, tile). Always check the owner after eviction.
 #define SPR_SLOT ((uint8_t*) GB_SPR_SLOT)
 // the places the table of the last frame uses: the WS may be showing them
@@ -863,8 +893,14 @@ static void sprites(void) {
         // be showing the picture, and a sprite whose tile changed place
         // showed the old place's tile for a frame (patch 404). No room
         // left: bank 0's tile as it is, bank 1's tile 0
-        uint8_t taken[(GB_SPR_COPIES + 7) / 8];
+        uint8_t taken[(GB_SPR_COPIES + 7) / 8], late[(GB_SPR_COPIES + 7) / 8];
         memset(taken, 0, sizeof(taken));
+        memset(late, 0, sizeof(late));
+        if (spr_late_n) {
+            ia16_disable_irq();
+            spr_late_do();
+            ia16_enable_irq();
+        }
         uint16_t *s = (uint16_t*) gbv_spr_back;
         for (uint8_t i = 0; i < n; i++, s += 2) {
             uint16_t t = *s & 0x1FF;
@@ -881,11 +917,13 @@ static void sprites(void) {
                 } else if (!SLOT_IN(spr_shown, j)) {
                     SLOT_SET(taken, j);
                     gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), src);
+                    SPR_HASH[j] = 0xFF;
                 } else {
                     spr_owner[j] = 0xFFFF;
                     c = GB_SPR_COPIES;
                 }
             }
+            uint8_t h = 0xFF;
             if (c == GB_SPR_COPIES) {
                 // a free place, not on the screen either; failing that, the
                 // place of the other bank's tile of the same number, then
@@ -903,6 +941,29 @@ static void sprites(void) {
                 j = t % GB_SPR_COPIES;
                 for (c = 0; c < GB_SPR_COPIES && (SLOT_IN(taken, j) || SLOT_IN(spr_shown, j)); c++)
                     if (++j == GB_SPR_COPIES) j = 0;
+                if (c == GB_SPR_COPIES && gb_cgb) {
+                    // none: a place with the same pattern, whatever tile it
+                    // was copied from. Shantae's big figures, drawn into
+                    // bank 0 and bank 1 by turns, have each piece at
+                    // another number in the other bank (two tiles on): the
+                    // places below were written over with other pieces
+                    // while on screen (its body's tiles mixed up for most
+                    // of a WS frame, every frame)
+                    h = spr_hash(src);
+                    uint8_t k;
+                    for (k = 0; k < GB_SPR_COPIES; k++) {
+                        if (SLOT_IN(late, k)) continue;
+                        const uint16_t *q = (const uint16_t*) GB_TILE(GB_SPR_COPY + k);
+                        if (SPR_HASH[k] == 0xFF) SPR_HASH[k] = spr_hash(q);    // (worked out when first needed)
+                        if (SPR_HASH[k] == h && gbv_same32(q, src)) break;
+                    }
+                    if (k < GB_SPR_COPIES) {
+                        SLOT_SET(taken, k);
+                        SPR_SLOT[t] = k;
+                        *s = (*s & ~0x1FF) | (GB_SPR_COPY + k);
+                        continue;
+                    }
+                }
                 if (c == GB_SPR_COPIES) {
                     uint8_t p = SPR_SLOT[t ^ 0x100];
                     if (p < GB_SPR_COPIES && spr_owner[p] == (t ^ 0x100) && !SLOT_IN(taken, p))
@@ -918,7 +979,12 @@ static void sprites(void) {
                 SLOT_SET(taken, j);
                 spr_owner[j] = t;
                 SPR_SLOT[t] = j;
-                gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), src);
+                if (gb_cgb && SLOT_IN(spr_shown, j) && spr_late_n < GB_SPR_LATE_N) {
+                    // (on screen: written at the vertical blank, above)
+                    SLOT_SET(late, j);
+                    SPR_LATE[spr_late_n++] = j;
+                } else gbv_copy32((uint16_t*) GB_TILE(GB_SPR_COPY + j), src);
+                SPR_HASH[j] = h;            // (FFh: not worked out yet)
             }
             *s = (*s & ~0x1FF) | (GB_SPR_COPY + j);
         }
@@ -935,9 +1001,11 @@ static void sprites(void) {
         spr_front_n = n;
         outportb(WS_SPR_BASE_PORT, spr_front >> 9);
         outportb(WS_SPR_COUNT_PORT, n);
+        spr_late_due = 1;
     } else {
         spr_made_n = n;
         spr_made = 1;
+        spr_late_due = 0xFF;
     }
     ia16_enable_irq();
 }
@@ -1208,6 +1276,8 @@ void gbv_reset(void) {
     spr_front_n = spr_made = 0;
     memset(SPR_SLOT, 0xFF, 512);
     memset(spr_owner, 0xFF, sizeof(spr_owner));
+    memset(SPR_HASH, 0xFF, GB_SPR_COPIES);
+    spr_late_n = 0;
     memset(spr_shown, 0, sizeof(spr_shown));
     memset(TQ_IDX, 0, 384);
     memset(TQ_PIDX, 0, 384);

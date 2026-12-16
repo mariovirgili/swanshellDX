@@ -44,14 +44,19 @@
 #define GB_MAP2     0x1800      // screen 2's map for 9800h
 #define GB_MAP2B    0x2800      // ... for 9C00h (GB_MAP2 + 1000h)
 #define GB_SPR_TABLE 0x3800     // the WS sprite table (128 sprites)
-// 2400h-27FFh after the startup screen: the maps' entries a DMA wrote,
-// shown together (gb_video.c, gbv_mp_at): 27 blocks of 16 entries, by
-// place the block, by block 1 + its place (bits 0-4) and the banks that
-// wrote it (bits 5, 6)
+// the maps' entries a DMA wrote, shown together (gb_video.c, gbv_mp_at):
+// 56 blocks of 8 entries in 2400h-277Fh, by place the block (map * 128
+// + entry / 8) and the banks that wrote it (bits 0, 1) in 2780h-27EFh
+// (all free after the startup screen), and by block a bit, set while it
+// waits, in 3F30h-3F4Fh
 #define GB_MPEND    0x2400
-#define GB_MPEND_N  27
-#define GB_MP_BLK   0x2760
-#define GB_MP_SLOT  0x2780
+#define GB_MPEND_N  56
+#define GB_MP_BLK   0x2780
+#define GB_MP_MASK  0x27B8
+#define GB_MP_BITS  0x3F30
+#define GB_SPR_HASH 0x3F50      // 78 bytes: by copy's place its pattern's hash, FFh not known (gb_video.c sprites)
+#define GB_SPR_LATE 0x3FA0      // 32 bytes: the copies' places to write at the WS's vertical blank (gb_video.c sprites)
+#define GB_SPR_LATE_N 32
 #define GB_SPR_TABLE2 0x2200    // the second one (gb_video.c: one shown, one made; 2200h-23FFh after GB_SPR_SLOT, the startup text's place)
 #define GB_TILES    0x4000      // WS tile 0 (4 bpp)
 #define GB_TILE(n)  (GB_TILES + (n) * 32u)
