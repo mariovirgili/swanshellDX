@@ -824,14 +824,30 @@ sched_timer:
     shl ax, cl                          // the period
     mov dx, [gbf_div_off]
     add dx, si
+    mov bx, dx                          // (DIV's cycle now)
     dec ax
     and dx, ax
     inc ax
     sub ax, dx                          // to the first edge
+    // TIMA as it was at gbf_tim_last (brought up only when read, written
+    // or due): the steps since then counted too - from TIMA as it is the
+    // overflow came that many steps late after a write of STAT or LYC
+    shr bx, cl
+    mov dx, [gbf_tim_last]
+    shr dx, cl
+    sub bx, dx
+    mov dx, 0xFFFF
+    shr dx, cl
+    and bx, dx                          // the steps since gbf_tim_last
     mov dl, [0x9F05]                 // TIMA
     not dl
-    xor dh, dh
-    shl dx, cl                          // the edges after it, to the overflow
+    xor dh, dh                          // the steps after the first to the overflow, then
+    sub dx, bx
+    jae 4f
+    mov di, 1                           // (passed: now)
+    jmp 2f
+4:
+    shl dx, cl                          // the edges after the first, to the overflow
     cmp dx, di
     jae 2f
     add ax, dx
