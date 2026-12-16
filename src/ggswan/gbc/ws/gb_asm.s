@@ -1102,6 +1102,89 @@ gbc_dma_m0:
     pop ds
     IA16_RET 0x2
 
+// gbc_dma_c0, gbc_dma_c1: as gbc_dma_m0, gbc_dma_m1, nothing written:
+// AX 1 if an entry would change, else 0 (gb_video.c, gbv_mp_at)
+    .global gbc_dma_c0
+gbc_dma_c0:
+    mov bx, sp
+    push ds
+    push si
+    push es
+    push di
+    ss mov bx, [bx + IA16_CALL_STACK_OFFSET(0)]
+    mov si, ax
+    mov ds, dx
+    mov di, cx
+    xor cx, cx
+    mov cl, bl
+    push ss
+    pop es
+    cld
+1:
+    lodsb
+    mov ah, es:[di + 1]
+    and ah, 0xFE
+    cmp al, 0x80
+    jae 2f
+    or ah, bh
+2:
+    cmp ax, es:[di]
+    jne 8f
+    add di, 2
+    loop 1b
+    xor ax, ax
+    jmp 9f
+8:
+    mov ax, 1
+9:
+    pop di
+    pop es
+    pop si
+    pop ds
+    IA16_RET 0x2
+
+    .global gbc_dma_c1
+gbc_dma_c1:
+    mov bx, sp
+    push ds
+    push si
+    push es
+    push di
+    ss mov bx, [bx + IA16_CALL_STACK_OFFSET(0)]
+    mov si, ax
+    mov ds, dx
+    mov di, cx
+    mov cx, bx
+    push ss
+    pop es
+    cld
+1:
+    lodsb
+    mov ah, al
+    and al, 0x67
+    shl al, 1
+    and ah, 0x08
+    shl ah, 1
+    shl ah, 1
+    or al, ah
+    mov ah, es:[di + 1]
+    and ah, 1
+    or al, ah
+    cmp al, es:[di + 1]
+    jne 8f
+    add di, 2
+    loop 1b
+    xor ax, ax
+    jmp 9f
+8:
+    mov ax, 1
+9:
+    pop di
+    pop es
+    pop si
+    pop ds
+    IA16_RET 0x2
+
     .global gbc_dma_m1
 gbc_dma_m1:
     mov bx, sp

@@ -331,8 +331,70 @@ static uint16_t cgb_p4[4];      // (the Color: the backdrop, the background's pa
 uint16_t gbv_renumbers;
 static uint16_t *map2(uint8_t m) { return (uint16_t*) (m ? GB_MAP2B : GB_MAP2); }
 // (the Color's bank 1, VBK: gb_map.h)
+// The maps' entries a DMA writes (the Color: gbf_hw.c gbc_dma) wait in
+// GB_MPEND, by blocks of 16 (a DMA's step), and are put in their place
+// when both banks have written them (the tile numbers and the
+// attributes), at the Game Boy's line 0, or before the maps are read or
+// written another way (here; gb_drc_asm.s vram_rd, vram_map_wr). A
+// program that writes the numbers and then the attributes by two DMAs in
+// its vertical blank had the new numbers shown with the old attributes -
+// another bank's tiles - for the WS lines in between, which at its speed
+// can be most of a WS frame (Shantae's File Select: its title's light,
+// rows of other tiles)
+uint8_t gbv_mp_n;                   // (the blocks waiting; gb_drc_asm.s mp_flush)
+#define MP_BLK ((uint8_t*) GB_MP_BLK)
+#define MP_SLOT ((uint8_t*) GB_MP_SLOT)
+// 32 bytes from s to d (memcpy's call was most of the time here)
+static inline void mp_cp32(uint16_t d, uint16_t s) {
+    uint16_t n = 16;
+    // (DS too: the compiler may have it in use as a plain register)
+    __asm__ volatile ("push %%ds\n\tpush %%es\n\tpush %%ss\n\tpop %%ds\n\tpush %%ss\n\tpop %%es\n\tcld\n\trep movsw\n\tpop %%es\n\tpop %%ds"
+        : "+D" (d), "+S" (s), "+c" (n) : : "memory");
+}
+static uint16_t mp_dst(uint8_t b) { return (b & 0x40 ? GB_MAP2B : GB_MAP2) + (b & 0x3F) * 32; }
+// place i's block put in the map, the last place's moved into i
+static void mp_put(uint8_t i) {
+    uint8_t b = MP_BLK[i];
+    mp_cp32(mp_dst(b), GB_MPEND + i * 32);
+    MP_SLOT[b] = 0;
+    uint8_t l = --gbv_mp_n;
+    if (i != l) {
+        mp_cp32(GB_MPEND + i * 32, GB_MPEND + l * 32);
+        b = MP_BLK[i] = MP_BLK[l];
+        MP_SLOT[b] = (MP_SLOT[b] & 0x60) | (i + 1);
+    }
+}
+void gbv_mp_flush(void) {
+    while (gbv_mp_n) mp_put(gbv_mp_n - 1);
+}
+static uint8_t mp_blk_of(uint16_t e) { return (((e - GB_MAP2) >> 5) & 0x3F) | (e >= GB_MAP2B ? 0x40 : 0); }
+// where a DMA writes the 16 entries from e (a map's place, a block's
+// start) when they wait already, else 0
+uint16_t gbv_mp_in(uint16_t e) {
+    uint8_t b = mp_blk_of(e);
+    uint8_t i = MP_SLOT[b] & 0x1F;
+    if (!i) return 0;
+    MP_SLOT[b] |= 0x20 << gbc_vbk;
+    return GB_MPEND + (i - 1) * 32;
+}
+// ... made to wait (gbf_hw.c: a DMA that changes them)
+uint16_t gbv_mp_at(uint16_t e) {
+    if (gbv_mp_n == GB_MPEND_N) gbv_mp_flush();
+    uint8_t b = mp_blk_of(e);
+    uint8_t i = gbv_mp_n++;
+    MP_BLK[i] = b;
+    mp_cp32(GB_MPEND + i * 32, e);
+    MP_SLOT[b] = (0x20 << gbc_vbk) | (i + 1);
+    return GB_MPEND + i * 32;
+}
+// a DMA to the maps done: the blocks both banks have written are shown
+void gbv_mp_dma_end(void) {
+    for (uint8_t i = gbv_mp_n; i--; )
+        if ((MP_SLOT[MP_BLK[i]] & 0x60) == 0x60) mp_put(i);
+}
 uint8_t gbv_vram_get(uint16_t off) {
     if (off < 0x1800) return *(const uint8_t*) (GB_TILES + (gbc_vbk ? 0x4000 : 0) + off * 2 - (off & 1));
+    gbv_mp_flush();
     off -= 0x1800;
     uint16_t e = map2(off >= 0x400)[off & 0x3FF];
     if (!gbc_vbk) return (uint8_t) e;
@@ -349,6 +411,7 @@ void gbv_vram_put(uint16_t off, uint8_t v) {
         }
         return;
     }
+    gbv_mp_flush();
     off -= 0x1800;
     uint8_t m = off >= 0x400;
     uint16_t *e = &map2(m)[off & 0x3FF];
@@ -376,6 +439,8 @@ void gbv_vram_clear(void) {
     memset((uint8_t*) GB_TILES, 0, 384 * 32);
     memset((uint8_t*) GB_TILE(512), 0, 384 * 32);
     if (gb_cgb) gbv_solid_all();
+    gbv_mp_n = 0;
+    memset(MP_SLOT, 0, 128);
     // (the background's palette: the DMG's 4, the Color's from the attributes)
     uint16_t pal = gb_cgb ? 0 : 4 << 9;
     for (uint16_t i = 0; i < 0x400; i++) {
@@ -395,6 +460,7 @@ static void map_number(uint8_t m, uint8_t n88) {
     }
     map_asked[m] = n88 + 1;
     if (gbv_map88[m] == n88) return;
+    gbv_mp_flush();
     gbv_map88[m] = n88;
     uint16_t *e = map2(m);
     for (uint16_t i = 0; i < 0x400; i++)

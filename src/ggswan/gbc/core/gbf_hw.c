@@ -23,6 +23,8 @@
 #include <wonderful.h>
 #include "gb_drc.h"
 void gbc_io_write(uint8_t r, uint8_t v);
+extern uint8_t gbv_mp_n;
+void gbv_mp_flush(void);     // (gb_video.c)
 #endif
 
 #define LINE_MC 114
@@ -280,6 +282,9 @@ static void event(void) {
 #ifdef GBV_PATTERNS_LATE
         gbv_line0();
 #endif
+#ifdef GGSWAN_GBC
+        if (gbv_mp_n) gbv_mp_flush();       // (the maps' entries a DMA wrote: gb_video.c)
+#endif
         // (line 0's first cycle: mode 0 after the vertical blank's mode 1)
         if (gb.lcd_on && (gb_io[GB_STAT] & 0x28) && !(gb_io[GB_STAT] & 0x10)) gb_io[GB_IF] |= GB_INT_STAT;
         if (!gb.lcd_on) {
@@ -462,6 +467,11 @@ extern uint8_t gbv_map88[2];
 void gbc_dma_pat(const void __far *src, uint16_t dst, uint16_t words);
 void gbc_dma_m0(const void __far *src, uint16_t dst, uint16_t n_88);
 void gbc_dma_m1(const void __far *src, uint16_t dst, uint16_t n);
+uint16_t gbc_dma_c0(const void __far *src, uint16_t dst, uint16_t n_88);
+uint16_t gbc_dma_c1(const void __far *src, uint16_t dst, uint16_t n);
+uint16_t gbv_mp_at(uint16_t e);
+uint16_t gbv_mp_in(uint16_t e);
+void gbv_mp_dma_end(void);
 static const uint8_t __far *dma_src(uint16_t a) {
     if (a < 0x4000) return MK_FP(drc_segtab[0], a);
     if (a < 0x8000) return MK_FP(drc_segtab[1], a);
@@ -500,6 +510,7 @@ static void gbc_dma(uint8_t v) {
     uint16_t src = ((uint16_t) gb_io[GB_HDMA1] << 8 | gb_io[GB_HDMA1 + 1]) & 0xFFF0;
     uint16_t dst = ((uint16_t) gb_io[GB_HDMA1 + 2] << 8 | gb_io[GB_HDMA1 + 3]) & 0x1FF0;
     uint16_t n = ((uint16_t) (v & 0x7F) + 1) << 4;
+    uint8_t maps = 0;
     for (uint16_t i = 0; i < n; i += 16) {
         uint16_t o = (dst + i) & 0x1FFF, a = src + i;
         const uint8_t __far *p = dma_src(a);
@@ -523,8 +534,18 @@ static void gbc_dma(uint8_t v) {
             // taken once; gb_asm.s)
             uint8_t m = o >= 0x1C00;
             uint16_t e = (m ? GB_MAP2B : GB_MAP2) + ((o - 0x1800) & 0x3FF) * 2;
+            // (a block of entries it changes waits for the other bank's,
+            // gb_video.c: one that waits already, or that would change)
+            uint16_t n88 = 16 | (gbv_map88[m] ? 0x100 : 0);
+            uint16_t q = gbv_mp_in(e);
+            if (!q) {
+                if (!(gbc_vbk ? gbc_dma_c1(p, e, 16) : gbc_dma_c0(p, e, n88))) continue;
+                q = gbv_mp_at(e);
+            }
+            e = q;
+            maps = 1;
             if (gbc_vbk) gbc_dma_m1(p, e, 16);
-            else gbc_dma_m0(p, e, 16 | (gbv_map88[m] ? 0x100 : 0));
+            else gbc_dma_m0(p, e, n88);
             continue;
         }
         for (uint8_t k = 0; k < 16; k++) {
@@ -533,6 +554,7 @@ static void gbc_dma(uint8_t v) {
             if (gbv_vram_get(ok) != b) gbv_vram_put(ok, b);
         }
     }
+    if (maps) gbv_mp_dma_end();
     src += n;
     dst += n;
     gb_io[GB_HDMA1] = src >> 8; gb_io[GB_HDMA1 + 1] = src & 0xF0;

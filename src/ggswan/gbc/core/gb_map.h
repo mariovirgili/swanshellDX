@@ -44,6 +44,14 @@
 #define GB_MAP2     0x1800      // screen 2's map for 9800h
 #define GB_MAP2B    0x2800      // ... for 9C00h (GB_MAP2 + 1000h)
 #define GB_SPR_TABLE 0x3800     // the WS sprite table (128 sprites)
+// 2400h-27FFh after the startup screen: the maps' entries a DMA wrote,
+// shown together (gb_video.c, gbv_mp_at): 27 blocks of 16 entries, by
+// place the block, by block 1 + its place (bits 0-4) and the banks that
+// wrote it (bits 5, 6)
+#define GB_MPEND    0x2400
+#define GB_MPEND_N  27
+#define GB_MP_BLK   0x2760
+#define GB_MP_SLOT  0x2780
 #define GB_SPR_TABLE2 0x2200    // the second one (gb_video.c: one shown, one made; 2200h-23FFh after GB_SPR_SLOT, the startup text's place)
 #define GB_TILES    0x4000      // WS tile 0 (4 bpp)
 #define GB_TILE(n)  (GB_TILES + (n) * 32u)

@@ -1033,3 +1033,4 @@ say more). Some have no patch number in their subject.
 - gbcswan: three small savings in the recompiler's routines: the code in RAM's table place with one instruction less, the STAT interrupt chosen with no jump back, and a ROM bank written again (the same bank) with DX not saved (patch 425)
 - gbcswan: SVBK read and the palettes' indexes (BCPS, OCPS) written in the translated code, with no call (patch 426)
 - gbcswan: R-Type DX's two STAT waits at a block's start done by one call, as two waits further on already were (patch 427)
+- gbcswan: the map entries a Color game's DMA changes are shown together, tile numbers and attributes: Shantae's File Select showed other tiles, the new numbers with the old bank, for most of a WS frame (patch 428)

@@ -548,7 +548,7 @@ s_exit_slow:
 vram_rd:
     push si
     cmp si, 0x9800
-    jae 1f
+    jae 0f
     shl si, 1                   // 2 N (the 8000h falls off)
     test si, 2
     jz 2f
@@ -561,6 +561,10 @@ vram_rd:
     mov al, [si + GB_TILES]
     pop si
     ret
+0:
+    cmp byte ptr [gbv_mp_n], 0
+    je 1f
+    call mp_flush               // (the entries a DMA wrote first: gb_video.c)
 1:
     and si, 0x07FF
     shl si, 1
@@ -616,6 +620,10 @@ vram_pat_wr:
 // ... a map's byte (SI 9800h-9FFFh) = AL: its WS entry (bank 0: the tile
 // number, the attributes kept; bank 1: the attributes); SI, AX kept
 vram_map_wr:
+    cmp byte ptr [gbv_mp_n], 0
+    je 0f
+    call mp_flush               // (the entries a DMA wrote first: gb_video.c)
+0:
     push si
     push ax
     push cx
@@ -3087,6 +3095,50 @@ s_fill2:
     FILL_LOOP cl
 s_copy5:    // LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ
     COPY_LOOP bx, dx, cl, 0, 10
+// the maps' entries a DMA wrote (gb_video.c, gbv_mp_flush) put in place,
+// block by block; everything kept but the flags
+mp_flush:
+    push si
+    push di
+    push cx
+    push bx
+    push ax
+    push es
+    push ss
+    pop es
+    cld
+    mov si, GB_MPEND
+    xor bx, bx
+1:
+    cmp bl, [gbv_mp_n]
+    jae 9f
+    mov al, [bx + GB_MP_BLK]
+    xor ah, ah
+    mov di, ax
+    xchg bx, di
+    mov byte ptr [bx + GB_MP_SLOT], 0
+    xchg bx, di
+    and di, 0x3F
+    shl di, 5
+    add di, GB_MAP2
+    test al, 0x40
+    jz 2f
+    add di, 0x1000              // (9C00h's: GB_MAP2B)
+2:
+    mov cx, 16
+    rep movsw
+    inc bx
+    jmp 1b
+9:
+    mov byte ptr [gbv_mp_n], 0
+    pop es
+    pop ax
+    pop bx
+    pop cx
+    pop di
+    pop si
+    ret
+
     nop                         // (an even number of bytes added: what follows at the addresses' parity it had)
     .global drc_stubs_end
 drc_stubs_end:

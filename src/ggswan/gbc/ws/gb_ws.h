@@ -34,6 +34,7 @@ extern uint8_t gbv_palette;
 void gbv_palette_set(uint8_t n);           // both borders drawn again (black or the bezel)
 extern uint8_t gbv_lcd_raw;                // the Color's palettes as written (VIDEO > COLOR FIX off)
 void gbv_lcd_raw_set(uint8_t off);
+void gbv_mp_flush(void);            // the maps' entries a DMA wrote, put in place (gb_video.c)
 void gbv_solid_all(void);           // the solid layer's plane 3 for every pattern (gb_video.c)
 void gbv_resync(void);
 uint16_t gbv_now_lines(void);
