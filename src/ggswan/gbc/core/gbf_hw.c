@@ -218,9 +218,16 @@ static void schedule(void) {
         uint16_t period = 1 << sh;
         uint16_t now = div_off + pos;
         uint16_t first = period - (now & (period - 1));
-        uint16_t more = (uint16_t) (0xFF - gb_io[GB_TIMA]) << sh;   // (the edges after the first)
-        // (tim_last may be behind now: timer_sync is run before this)
-        if (more < left && first + more < left) left = first + more;
+        // TIMA as it was at tim_last (brought up only when read, written or
+        // due): the steps since then counted too - after a write of STAT or
+        // LYC, or the LCD turned off, the overflow came that many steps late
+        uint16_t d = ((now >> sh) - (tim_last >> sh)) & (0xFFFF >> sh);
+        uint16_t r = 0xFF - gb_io[GB_TIMA];         // (the steps after the first to the overflow, then)
+        if (d > r) left = 1;                        // (passed: now)
+        else {
+            uint16_t more = (r - d) << sh;          // (the edges after the first)
+            if (more < left && first + more < left) left = first + more;
+        }
     }
     if (ser_on) {
         uint16_t t = ser_end - (div_off + pos);
