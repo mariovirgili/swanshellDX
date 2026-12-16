@@ -1596,6 +1596,31 @@ static void push16(uint8_t r, uint16_t v) {
     call_stub(ST_PUSH);
     SLOW_ENDS(done);
 }
+// PUSH AF: A and the flags as the Game Boy keeps them (in the block's own
+// code since 186, as POP AF; N a constant when the block knows it)
+static void push_af(void) {
+    mat();
+    E(0x89); E(0xC6);                           // mov si, ax
+    E(0x86); E(0xE0);                           // xchg al, ah: AL = the flags, AH = A
+    E(0xD0); E(0xE0);                           // shl al, 1
+    E(0x24); E(0xA0);                           // and al, A0h: Z (40h -> 80h), H (10h -> 20h)
+    E(0xF7); E(0xC6); EW(0x0100);               // test si, 0100h
+    E(0x74); E(0x02);                           // jz +2
+    E(0x0C); E(0x10);                           // or al, 10h: C
+    if (nst < 0) { E(0x0A); E(0x06); EW(ADDR(drc_n)); }     // or al, [drc_n]
+    else if (nst) { E(0x0C); E(0x40); }
+    E(0x96);                                    // xchg ax, si: SI = A:F, AX as it was
+    push16(6, 0);                               // (SI)
+}
+// the routine at a (ROM0) only waits for the horizontal blank's start:
+// PUSH AF / LDH A, (STAT) / AND 3 / JR Z, -6 / LDH A, (STAT) / AND 3 /
+// JR NZ, -6 / POP AF / RET (R-Type DX's at 130Eh)
+static uint8_t hbl_wait_at(uint16_t a) {
+    static const uint8_t __far w[15] = { 0xF5, 0xF0, 0x41, 0xE6, 0x03, 0x28, 0xFA,
+        0xF0, 0x41, 0xE6, 0x03, 0x20, 0xFA, 0xF1, 0xC9 };
+    for (uint8_t k = 0; k < 15; k++) if (rb(a + k) != w[k]) return 0;
+    return 1;
+}
 // pop a word into the x86 register r (6: SI)
 static void pop16(uint8_t r) {
     clob();
@@ -2580,24 +2605,61 @@ __attribute__((noinline)) static void translate_block(void) {
         case 5:
             if (!(op & 8)) {                                    // PUSH
                 if (p == 3) {
-                    // (in the block's own code since 186, as POP AF; N a
-                    // constant when the block knows it)
-                    mat();
-                    E(0x89); E(0xC6);                           // mov si, ax
-                    E(0x86); E(0xE0);                           // xchg al, ah: AL = the flags, AH = A
-                    E(0xD0); E(0xE0);                           // shl al, 1
-                    E(0x24); E(0xA0);                           // and al, A0h: Z (40h -> 80h), H (10h -> 20h)
-                    E(0xF7); E(0xC6); EW(0x0100);               // test si, 0100h
-                    E(0x74); E(0x02);                           // jz +2
-                    E(0x0C); E(0x10);                           // or al, 10h: C
-                    if (nst < 0) { E(0x0A); E(0x06); EW(ADDR(drc_n)); }     // or al, [drc_n]
-                    else if (nst) { E(0x0C); E(0x40); }
-                    E(0x96);                                    // xchg ax, si: SI = A:F, AX as it was
-                    push16(6, 0);                               // (SI)
+                    push_af();
                 } else {
                     push16(R16[p], 0);
                 }
             } else {                                            // CALL nn
+                if (!operand(pc + 1, 2) && nn < 0x4000 && hbl_wait_at(nn)) {
+                    // (a routine that only waits for the horizontal blank's
+                    // start, PUSH AF / two STAT loops / POP AF / RET:
+                    // R-Type DX's at 130Eh, before its writes to the video
+                    // memory, 40 calls a frame. Done here: both waits at
+                    // once (s_wait_stat2) and on to the instruction after
+                    // the call by a joined jump, its stack written as the
+                    // routine writes it - not its block, its flags'
+                    // conversions and a RET through the tables each time.
+                    // When the routine cannot, the call as ever)
+                    mat();
+                    nflush();
+                    // (at double speed the halves rounded as in the
+                    // routine's own block, which starts its count afresh)
+                    uint8_t s_frac = ds_frac;
+                    ds_frac = 0;
+                    uint8_t c7 = ds_cyc(4);                        // (PUSH AF, the first LDH)
+                    c7 += ds_cyc(3);
+                    cyc += c7;
+                    sub_cyc();
+                    E(0x50);                                    // push ax
+                    call_stub(ST_WAIT_STAT2);
+                    {
+                        uint8_t c1 = ds_cyc(2);
+                        c1 += ds_cyc(2);
+                        c1 += ds_cyc(3);
+                        E(0x01); E(0x0E); E(c1);                // (modes 0, then 1-3; AND, JR, LDH between the reads)
+                    }
+                    E(0x58);                                    // pop ax (CF kept)
+                    E(0x73); E(0x03);                           // jnc +3
+                    E(0xE9); EW(0);                             // jmp near: the call as ever
+                    uint16_t jf = code_top;
+                    uint8_t s_fl = fl, s_hfix = hfix;
+                    int8_t s_nmem = nmem, s_nst = nst;
+                    uint8_t s_es = es_ram;
+                    push16(0xFF, next);
+                    push_af();
+                    E(0x8D); E(0x6E); E(0x04);                  // lea bp, [bp + 4]: the routine's POP AF, RET
+                    cyc += ds_cyc(2);                           // (AND, JR, POP AF, RET)
+                    cyc += ds_cyc(2);
+                    cyc += ds_cyc(3);
+                    cyc += ds_cyc(4);
+                    exit_to(next, 0);
+                    code[jf - 2] = (uint8_t) (code_top - jf);
+                    code[jf - 1] = (uint8_t) ((code_top - jf) >> 8);
+                    fl = s_fl; hfix = s_hfix; nmem = s_nmem; nst = s_nst; es_ram = s_es;
+                    cyc = 0;                                    // (the routine's cycles counted in its own exit only)
+                    ds_frac = s_frac;                           // (the call's own cycles as without the routine)
+                    E(0x83); E(0xC7); E(c7);                    // add di, n: as before the routine
+                }
                 push16(0xFF, next);
                 if (operand(pc + 1, 2)) {
                     mat();
