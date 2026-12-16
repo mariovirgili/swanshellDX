@@ -637,7 +637,12 @@ static uint8_t pf_save_en, pf_req;      // PROFILER SAVE (VIDEO), START + Y4 wit
 // plugin's own memory and another build's is not this one's - then the
 // internal RAM from 0040h and the cartridge's RAM as they are kept.
 // Written when a state is kept, read when the game starts.
-#define ST_BUF ((uint8_t*) 0x9000)      // 2 KiB of internal RAM nothing uses while the game runs
+// 2 KiB of internal RAM nothing uses between two frames: DRC_EBUF's first
+// half (gb_drc.c), used only while a block is translated. 9000h-97FFh
+// until patch 431, where the bezel's map (GBV_BEZEL_MAP, 9480h-959Fh) is:
+// the file's last pieces were left there, the side borders drawn wrong
+// once the menu had been open
+#define ST_BUF ((uint8_t*) 0x8000)
 static const char st_build[] = __DATE__ __TIME__;
 static void state_head(uint8_t *h) {
     h[0] = 'G'; h[1] = 'B'; h[2] = 'S'; h[3] = 'T';

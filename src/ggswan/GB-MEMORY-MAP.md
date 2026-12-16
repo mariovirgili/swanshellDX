@@ -113,8 +113,10 @@ linear area) since patch 410; at E000h until then, where they wrote over
 the plugin's code once it was over 98,288 bytes. FatFs's
 volume while a state is brought back: bank 73h, F000h (E000:9000h until
 patch 382, where the plugin's code had come down to).
-`gb_main.c`. Internal RAM 9000h-97FFh: the buffer the state's
-file is written through (patch 182), only while it is written.
+`gb_main.c`. Internal RAM 8000h-87FFh (`ST_BUF`, DRC_EBUF's first
+half: no block is translated then): the buffer the state's file is
+written through, only while it is written (patch 182; 9000h-97FFh until
+patch 431, over the bezel's map at 9480h-959Fh).
 
 ## The recompiler's memory
 
