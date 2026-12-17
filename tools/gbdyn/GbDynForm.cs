@@ -173,7 +173,7 @@ namespace GbDyn
                 foreach (string p in files)
                 {
                     var it = new ListViewItem(Rel(src, p));
-                    it.SubItems.Add(Path.GetExtension(p).TrimStart('.').ToLowerInvariant());
+                    it.SubItems.Add(Path.GetExtension(p).TrimStart(new char[] { '.' }).ToLowerInvariant());
                     it.SubItems.Add(File.Exists(Path.Combine(Path.GetDirectoryName(p), DynCompiler.DynName(p))) ? "yes" : "");
                     it.SubItems.Add("");
                     it.Tag = p;

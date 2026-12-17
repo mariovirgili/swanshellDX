@@ -703,6 +703,18 @@ static uint8_t n_dead(uint16_t a) {
     }
     return 0;
 }
+// GB-AOT.md, milestone 4.1: the builder's second pass. The list is
+// translated twice: the second time every block goes where it went the
+// first (the same code, the same sizes) and its exits to blocks that are
+// in the table are written joined, as the dispatcher would join them the
+// first time they are taken - so the image never writes to its ROM's code.
+// A block "is there" in the second pass only once it has been written
+// again: its place is before where the next block goes.
+static uint8_t aot_pass2;
+static uint16_t aot_p1_blocks;
+static uint8_t aot_ro;      // (an image whose code is never written: no exit keeps where it went first)
+uint16_t drc_aot_moved;     // (blocks the second pass put elsewhere: none, or the image is not made)
+static blk_t __far *find(uint16_t pc, uint16_t key);
 // (the end of an exit to the address in SI, the cycles taken off DI or, has_cyc 0, none to take)
 static void dyn_site(uint8_t has_cyc) {
     // "is it where this exit went the first time? Then there" (s_dyn_first,
@@ -715,13 +727,17 @@ static void dyn_site(uint8_t has_cyc) {
     if (!(has_cyc)) { E(0x85); E(0xFF); }       // test di, di
     E(0x7E); E(lform ? 22 : 14);                    // jle: the time has run out
     E(0x81); E(0xFE); EW(0xFFFF);                   // cmp si, (where it went first)
-    E(0x75); E(lform ? 13 : 5);                     // jne: by the tables
+    // (code never written, GB-AOT.md's FC01h: there is no first time,
+    // every address goes by the tables - FFFFh too, which would be taken
+    // for the one kept and jump to nowhere)
+    E(aot_pass2 == 2 || aot_ro ? 0xEB : 0x75); E(lform ? 13 : 5);   // jne: by the tables
     if (lform) {
         E(0x81); E(0x3E); EW(ADDR(drc_keyx)); EW(0xFFFF);   // cmp word [drc_keyx], (the bank's key then)
         E(0x75); E(5);
     }
     E(0xEA); EW(0); EW(0);                          // jmp far (that block)
-    E(0xE8); cold_rel(); EW(stub_off[(lform ? ST_DYN_FIRST_L : ST_DYN_FIRST) / 3] - (code_top + 2));
+    if (aot_pass2 == 2 || aot_ro) { E(0xE9); cold_rel(); EW(stub_off[ST_LOOKUP / 3] - (code_top + 2)); }   // (code never written: by the tables from the first time)
+    else { E(0xE8); cold_rel(); EW(stub_off[(lform ? ST_DYN_FIRST_L : ST_DYN_FIRST) / 3] - (code_top + 2)); }
     E(0xE9); cold_rel(); EW(stub_off[ST_EXIT_TIME / 3] - (code_top + 2));
 }
 // Constant ROM0 -> ROMX exit (target fixed in 4000h-7FFFh): checks drc_keyx
@@ -731,10 +747,11 @@ static void dyn_const_site(uint16_t target, uint8_t has_cyc) {
     if (!has_cyc) { E(0x85); E(0xFF); }             // test di, di
     E(0x7E); E(19);                                 // jle T
     E(0x81); E(0x3E); EW(ADDR(drc_keyx)); EW(0xFFFF);   // cmp word [drc_keyx], key
-    E(0x75); E(5);                                  // jne M
+    E(aot_pass2 == 2 || aot_ro ? 0xEB : 0x75); E(5);    // jne M (code never written: always)
     E(0xEA); EW(0); EW(0);                          // jmp (patched to EB / E9 / EA)
     E(0xBE); EW(target);                            // M: mov si, target
-    E(0xE8); cold_rel(); EW(stub_off[ST_DYN_FIRST_C / 3] - (code_top + 2));
+    if (aot_pass2 == 2 || aot_ro) { E(0xE9); cold_rel(); EW(stub_off[ST_LOOKUP / 3] - (code_top + 2)); }
+    else { E(0xE8); cold_rel(); EW(stub_off[ST_DYN_FIRST_C / 3] - (code_top + 2)); }
     E(0xBE); EW(target);                            // T: mov si, target
     E(0xE9); cold_rel(); EW(stub_off[ST_EXIT_TIME / 3] - (code_top + 2));
 }
@@ -775,6 +792,33 @@ static void exit_to(uint16_t target, uint8_t extra) {
         E(0x7F); E(back);                                       // jg short
         E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(target);
         E(0xC7); E(0x06); EW(ADDR(drc_link)); EW(0);
+        jmp_stub(ST_EXIT);
+        return;
+    }
+    if (aot_pass2 && link && !in_ram && !(loop_body && target == blk_pc)) {
+        // (the second pass: joined now, as gbd_run_frame joins an exit
+        // the first time it is taken; the time's way out as ever, with
+        // nothing for the dispatcher to join)
+        blk_t __far *t = in_cold ? 0 : find(target, target < 0x4000 ? drc_key0 : drc_keyx);
+        uint16_t at = code_top + 2;     // (where the jump is: drc_link)
+        int16_t near8 = t ? (int16_t) (t->off - at) : 0;
+        if (t && t->seg == code_seg && near8 >= -128 && near8 <= 127) {
+            E(0x7F); E((uint8_t) near8);            // jg there
+            E(0xEB); E(0x03);                       // jmp short (the time's way out)
+            E(0x90); E(0x90); E(0x90);
+        } else if (t && t->seg == code_seg) {
+            E(0x7E); E(0x05);
+            E(0xE9); EW(t->off - (at + 3)); E(0x90); E(0x90);
+        } else if (t) {
+            E(0x7E); E(0x05);
+            E(0xEA); EW(t->off); EW(t->seg);
+        } else {
+            E(0x7E); E(0x05);
+            E(0xE9); EW(2); E(0x90); E(0x90);
+        }
+        E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(target);
+        E(0xC7); E(0x06); EW(ADDR(drc_link)); EW(0);
+        E(0xC7); E(0x06); EW(ADDR(drc_link_seg)); EW(code_seg);
         jmp_stub(ST_EXIT);
         return;
     }
@@ -2363,7 +2407,11 @@ static uint8_t wait_modes(uint8_t s, uint8_t n) {
     return mask == 15 ? 0 : mask;
 }
 
-static blk_t __far *find(uint16_t pc, uint16_t key);
+static blk_t __far *find_done(uint16_t pc, uint16_t key) {
+    blk_t __far *b = find(pc, key);
+    if (b && aot_pass2 && (b->seg > code_seg || (b->seg == code_seg && b->off >= code_top))) return 0;
+    return b;
+}
 // the instructions of the block at pc, and the flags needed before each
 // (gb_asm.s, gbd_scan_fast: the instructions scan_block has nothing of
 // its own to do for, as many as come. 0: the next is scan_block's, or the
@@ -2400,7 +2448,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
             pc = scan_pc;
             if (r == 1) break;
             if (r == 2) {
-                if (find(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
+                if (find_done(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
                 continue;
             }
             if (r == 3) {
@@ -2510,7 +2558,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
         if (n_ins >= 6 && !in_ram && !after_ei && pc < 0x8000) {
             // (drc_hash0, drc_hashx: the key's part of hash(), kept by the bank's change)
             uint16_t h = (pc ^ (pc >> 6) ^ (pc < 0x4000 ? drc_hash0 : drc_hashx)) & (TABLE_N - 1);
-            if ((DRC_HAS[h >> 3] & bit_of[h & 7]) && find(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
+            if ((DRC_HAS[h >> 3] & bit_of[h & 7]) && find_done(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
         }
         scan_anyk = any | anyc;
         scan_cok = 0;       // (scan_cdir, scan_ccls: made when gbd_scan_fast asks)
@@ -2730,6 +2778,30 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         aot_region(key & 0xFF);
         return 1;
     }
+    if (drc_aot == 2 && pc == 0xFFFF && (key == 0xFC00 || key == 0xFC01)) {
+        // (the list again: the second pass; FC01h: and no exit keeps
+        // where it went first, for code that cannot be written)
+        aot_pass2 = 1 + (key & 1);
+        aot_p1_blocks = drc_blocks;
+        drc_aot_drop = 0;
+        drc_aot_added = 0;
+        if (drc_rx_seg) {
+            uint8_t home = drc_lin_hi >> 4;
+            drc_reg_c0 = home;
+            outportb(0xC0, home);
+        }
+        drc_rx_seg = 0;
+        drc_reg_n = 0;
+        aot_rx_lim = 0xC;
+        aot_want_n = 0;
+        // (scan_block asks about an address only where DRC_HAS has its
+        // bit, and where it asks a block near 4000h can end an
+        // instruction sooner: the bits as the first pass had them, set
+        // again block by block)
+        memset(DRC_HAS, 0, TABLE_N / 8);
+        code_bank(DRC_CODE_SEG);
+        return 1;
+    }
     if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFD00) {
         // (... and the first area's blocks end before segment key & 0Fh:
         // the rest are the regions' own)
@@ -2762,11 +2834,11 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         gbf_plat_map();
         moved = 1;
     }
-    if (!find(pc, key)) {
+    if (!find_done(pc, key)) {
         uint16_t h = hash(pc, key);
         uint8_t i;
         for (i = 0; i < PROBES; i++)
-            if (!TABLE[PLACE(h, i)].key) break;
+            if (!TABLE[PLACE(h, i)].key || (TABLE[PLACE(h, i)].pc == pc && TABLE[PLACE(h, i)].key == key)) break;
         if (i < PROBES) translate(pc, key);
     }
     if (drc_aot == 2 && !aot_draining) {
@@ -2777,7 +2849,7 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         while (aot_want_n && guard--) {
             aot_want_n--;
             uint16_t wpc = AOT_WANT[aot_want_n * 2], wkey = AOT_WANT[aot_want_n * 2 + 1];
-            if (find(wpc, wkey)) continue;
+            if (find_done(wpc, wkey)) continue;
             uint16_t before = drc_blocks;
             gbd_dyn_pre(wpc, wkey);
             if (drc_blocks != before) drc_aot_added++;
@@ -2832,6 +2904,10 @@ static void aot_ram_entry(const blk_t *nb, uint16_t h) {
 // the builder's end: the code the image translates from the Game Boy's
 // RAM goes into the last segment (every region's), not after the blocks
 void gbd_aot_built(void) {
+    // (the second pass: every block of the first, and no other)
+    if (aot_pass2 && drc_blocks - aot_p1_blocks != aot_p1_blocks) drc_aot_moved++;
+    aot_ro = aot_pass2 == 2;
+    aot_pass2 = 0;      // (the state the image starts from has these: the passes are over)
     code_bank(DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u);
 }
 // an image's start (gb_main.c): what every region has the same - the
@@ -2861,7 +2937,7 @@ static void aot_region(uint8_t c0) {
     }
     drc_reg_list[drc_reg_n++] = c0;
     if (c0 != home) {
-        seg_copy(4, c0);
+        if (!aot_pass2) seg_copy(4, c0);    // (the second pass: the region's table is the first's)
         seg_copy(0xE, c0);
         seg_copy(0xF, c0);
     }
@@ -2932,6 +3008,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             nb.key = key;
             nb.off = code_top;
             nb.seg = code_seg;
+            if (aot_pass2 && (!b->key || b->off != nb.off || b->seg != nb.seg)) drc_aot_moved++;
             gbd_lin_put(DRC_TABLE_SEG, FP_OFF(b), &nb, sizeof(nb));
             // (a block of the Game Boy's RAM: in every region's table, at
             // a free place of each - their places are not the same)

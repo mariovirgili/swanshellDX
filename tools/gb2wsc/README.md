@@ -12,8 +12,10 @@ What it does for each game:
    (`../gbdyn`), a played `.dyn` beside the game, and the static walk of
    the ROM (`tools/gb_scan.py`'s three tiers);
 2. runs the plugin's own build (`gbswan.elf`) in Unicorn, as
-   `src/ggswan/host/gbrun.py` does, to translate all of it and keep a
-   state before the game's first instruction;
+   `src/ggswan/host/gbrun.py` does, to translate all of it - twice, the
+   second time with the blocks' exits to each other already joined (a
+   plugin of patch 449 or later; an older one translates once) - and
+   keep a state before the game's first instruction;
 3. writes the image: the game, the translation's banks (up to four
    regions), the plugin (`PLUG_GB.BIN`) with its tag set.
 

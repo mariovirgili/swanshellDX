@@ -311,6 +311,8 @@ def h_sd(uc, addr, size, name):
                 open(os.environ['GBRUN_PSDUMP'], 'wb').write(b''.join(bytes(psram[i].raw) for i in range(0, 0x80)))
                 if os.environ.get('GBRUN_STREQ') == '0':
                     # (tools/gb2wsc.py has what it wants: the builder's run goes no further)
+                    # (blocks written in its two passes; added by aot_want, left out, put elsewhere the second time - GB-AOT.md)
+                    print('aot builder: %s' % ', '.join('%s %d' % (n_, int.from_bytes(uc.mem_read(syms[n_] & 0xFFFF, 2), 'little')) for n_ in ('drc_blocks', 'drc_aot_added', 'drc_aot_drop', 'drc_aot_moved') if n_ in syms))
                     sys.stdout.flush(); os._exit(0)
         cur_file[1] = None
     elif name == 'fail':
@@ -744,6 +746,16 @@ if os.environ.get('GBRUN_WATCHR'):
     uc.hook_add(UC_HOOK_MEM_WRITE, h_wr, None, _lo, _hi)
     def h_started(uc, addr, size, _): st['started'] = 1
     uc.hook_add(UC_HOOK_CODE, h_started, None, syms['gbd_enter'], syms['gbd_enter'])
+# GBRUN_ROCODE=1: the bytes of the ROM's translated code (segments 5-B of
+# every region, banks 45h-7Bh) written from the game's first block on -
+# an image for a cartridge with no RAM there may write none (GB-AOT.md)
+ROCODE = {}
+if os.environ.get('GBRUN_ROCODE'):
+    def h_rocode(uc, addr, size, _):
+        if not ROCODE:
+            for r in (4, 5, 6, 7):
+                for sg in range(5, 0xC): ROCODE[r << 4 | sg] = psram[r << 4 | sg].raw
+    uc.hook_add(UC_HOOK_CODE, h_rocode, None, syms['gbd_enter'], syms['gbd_enter'])
 # GBRUN_PCLOG=n: the Game Boy PC at each of the first n entries into translated code (and A, HL)
 if os.environ.get('GBRUN_PCLOG'):
     _pn = [int(os.environ['GBRUN_PCLOG'])]
@@ -1118,6 +1130,9 @@ if vlines is not None:
     for t in sorted(vlines):
         c = vlines[t]; vis = sum(n for l, n in c.items() if l < 144)
         print('tile %3d: %5d writes, %5d in lines 0-143 (lines %s)' % (t, sum(c.values()), vis, ' '.join(str(l) for l in sorted(c)[:16])))
+if ROCODE:
+    _w = {k: sum(1 for x, y in zip(v, psram[k].raw) if x != y) for k, v in ROCODE.items()}
+    print('code: %d bytes of the ROM\'s blocks written while the game ran%s' % (sum(_w.values()), ''.join(' (bank %02Xh: %d)' % (k, n) for k, n in sorted(_w.items()) if n)))
 if st['fail']: print('fail: ' + st['fail'])
 print('WS frames %d, Game Boy frames %d' % (st['frame'], st['gbframes']))
 if UNRLOG:

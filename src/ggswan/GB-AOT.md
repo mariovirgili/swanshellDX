@@ -151,8 +151,9 @@ ROM bank, the region with its blocks.
   the seven segments the first area gets - the choice that fits the most
   blocks, about 140 bytes a block - the banks packed into the regions in
   the order they first come) and writes markers in the GDYA list:
-  FFFFh, FD00h + n (the first area's blocks end before segment n) and
-  FFFFh, FE00h + C0h (the blocks after it are that region's). At a
+  FFFFh, FD00h + n (the first area's blocks end before segment n),
+  FFFFh, FE00h + C0h (the blocks after it are that region's) and,
+  since patch 449, FFFFh, FC00h (the list again: milestone 4.1). At a
   region's marker the builder copies the plugin's code and the table (the
   first area's blocks only, so far) into it, puts it in view and goes on
   there (`aot_region`); a block with no room is left out. At the end the
@@ -240,7 +241,88 @@ the closure, with other cuts, ZAS and Super Mario Land 2 were the same
 at every frame, Donkey Kong Land but for 1, X but for 4. Not shown: that
 every one of those differences is the cuts' and none a wrong
 translation - a run of the plugin with the image's exact cuts would
-show it, and there is no such run yet.
+show it.
+
+That run, since (patch 449): the image's blocks in the order the builder
+translated them, given to the plugin as a `.dyn`. ZAS: the plugin with
+the image's cuts is the image at all 1,200 frames, and differs from
+itself cold at the image's 116 frames - the cuts, not the translation. X:
+the whole image has 7,154 blocks and the plugin translates some 2,200 of
+a `.dyn` at its start, so the cuts are not the same and the run says
+nothing (310 frames differ); with an image small enough for the plugin to
+take whole (one region, no static walk, 2,217 blocks) the plugin with its
+cuts differs from it in 2 frames of 1,200, where the cold plugin differs
+in 274.
+
+## Milestone 4.1 as done (patch 449): the exits joined by the builder
+
+The plugin joins an exit to a known address the first time it is taken:
+the dispatcher writes the jump into the block's code (`drc_link`). An
+image for a cartridge with its code in flash cannot, and on the nileswan
+every exit's first time is a trip through the dispatcher. So the builder
+translates its list twice (`aot_pass2`, `gb_drc.c`):
+
+- the tools write the list, then FFFFh, FC00h, then the list again
+  (`tools/gb2wsc.py`, `Gb2WscCore.cs`);
+- at the marker the builder goes back to the first segment with the
+  tables as they are. Every block is translated again, in the same order,
+  to the same place: a block counts as there (`find_done`: where a block
+  is cut, what is translated, `aot_want`) only once the second pass has
+  written it - its place is before the place the next block goes - so
+  the cuts and the sizes are the first pass's. DRC_HAS's bits are
+  cleared at the marker and set again block by block for the same
+  reason: `scan_block` asks about an address only where its bit is set,
+  and where it asks, a block next to 4000h ends an instruction sooner
+  (Bugs Bunny Crazy Castle 2: a RET at 3FFDh in the block or not, 14
+  bytes, and the build stopped);
+- an exit to a known address (`exit_to`) is written as the dispatcher
+  would have joined it - `jg` there and a short jump to the way out when
+  it is near, a near jump in the same segment, a far one to another
+  segment - when the address is a block's in the table (of the region in
+  view: the first area's blocks are in every table). The way out for the
+  time used up stays, with nothing for the dispatcher to join. The same
+  bytes in number as the exit not joined;
+- a block of the second pass put elsewhere than in the first, or one
+  more or less, and the builder stops ("AOT LAYOUT": `drc_aot_moved`):
+  the joined exits say where the blocks are.
+
+Marker FC01h does the same and writes the exits to an address in a
+register (`dyn_site`, `dyn_const_site`) as a jump to the table's routine
+from the start, not as the call that makes the dispatcher write where
+the exit went the first time, and their test for that first address as
+a jump past it (the address kept is FFFFh until written: an exit to
+FFFFh would be taken for it): the image then writes nothing into the
+ROM's translated code. Those exits keep their size - the test and the
+far jump never used are still there, to be taken out when the cartridge
+with no RAM for code is done. The tools ask for FC00h (the nileswan's code is in
+RAM, and those exits go where they first went four times in five);
+`gb2wsc.py --ro 1` asks for FC01h.
+
+Measured (the simulator, 1,200 Game Boy frames, the six games of
+milestone 3, against the images of patch 448): Race Drivin', Donkey Kong
+Land, X and Castlevania II the same at every frame, Super Mario Land 2
+but for 1 frame, ZAS but for 13, all six the same at the end (an exit's
+first time through the dispatcher was a place an interrupt could be
+taken with time still left; joined from the start it is not - the cuts
+again). WonderSwan frames taken: Race Drivin' 3,048 (3,088), X 3,917
+(3,944), ZAS 2,517 (2,542), Donkey Kong Land 2,138 (2,164), Castlevania
+II 2,683 (2,693), Super Mario Land 2 1,778 (1,784).
+
+`GBRUN_ROCODE=1` (`gbrun.py`) counts the bytes of the ROM's translated
+code (segments 5-B of every region) that differ at the end from what
+they were at the game's first block. With FC00h: 3,290 to 5,504 in those
+six games (the exits to an address in a register, their first time).
+With FC01h (ZAS, the static walk alone): 0, the same memory at every
+frame as with FC00h, 2,746 WonderSwan frames for 2,729.
+
+Not done: `GBRUN_ROCODE` sees what is different at the end, not a byte
+written and put back (the simulator refusing the writes is the next
+step); a ROM bank change of MBC1's mode 1 in the first area is not
+followed by a joined exit, as it was not by one joined by the dispatcher,
+only now from the first time; the code from the Game Boy's RAM is still translated and
+joined as the game runs (the eighth segment; a cartridge with no RAM
+there gets the interpreter for it); the start still copies the plugin's
+code and the first area's blocks into every region.
 
 ## Milestones
 

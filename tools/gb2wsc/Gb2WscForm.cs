@@ -391,7 +391,7 @@ namespace Gb2Wsc
                 else if (s == "-dyn") { if (o.DynFiles == null) o.DynFiles = new List<string>(); o.DynFiles.Add(args[++i]); }
                 else if (s == "-cfg")
                 {
-                    string[] v = args[++i].Split(',');
+                    string[] v = args[++i].Split(new char[] { ',' });
                     o.Cfg = Cfg.Make(int.Parse(v[0]), int.Parse(v[1]), v[2] != "0", int.Parse(v[3]), v[4] != "0", int.Parse(v[5]));
                 }
                 else if (o.Elf == null) o.Elf = s;

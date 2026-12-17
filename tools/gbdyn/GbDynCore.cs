@@ -30,6 +30,22 @@ using System.Text;
 
 namespace GbDyn
 {
+    // First in, first out. Not System's Queue<T>: an .exe built by Mono
+    // looks for that in mscorlib and Windows has it in System.dll.
+    sealed class LongQueue
+    {
+        readonly List<long> l = new List<long>();
+        int head;
+        public int Count { get { return l.Count - head; } }
+        public void Enqueue(long v) { l.Add(v); }
+        public long Dequeue()
+        {
+            long v = l[head++];
+            if (head > 4096 && head * 2 > l.Count) { l.RemoveRange(0, head); head = 0; }
+            return v;
+        }
+    }
+
     public sealed class DynOptions
     {
         public int Frames = 6000;
@@ -70,7 +86,7 @@ namespace GbDyn
     public static class DynCompiler
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p448";
+        public const string Version = "1.p449";
         public static readonly string[] Extensions = { ".gb", ".gbc" };
 
         public static bool IsGame(string path)
@@ -1489,7 +1505,7 @@ namespace GbDyn
             };
             var starts = new List<uint>();
             var seen = new HashSet<long>();
-            var todo = new Queue<long>();
+            var todo = new LongQueue();
             Action<int, int> add = (p, bank) =>
             {
                 if (p >= 0x8000) return;

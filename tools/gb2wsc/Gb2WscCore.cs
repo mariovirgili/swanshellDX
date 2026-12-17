@@ -526,8 +526,8 @@ namespace Gb2Wsc
         {
             var starts = new List<long>();
             var seen = new HashSet<long>();
-            var todo = new Queue<long>(roots);
-            foreach (long r in roots) { seen.Add(r); starts.Add(r); }
+            var todo = new LongQueue();
+            foreach (long r in roots) { seen.Add(r); starts.Add(r); todo.Enqueue(r); }
             Action<int, int> add = (pc, bank) =>
             {
                 if (pc >= 0x8000) return;
@@ -694,7 +694,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p448";
+        public const string Version = "1.p449";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
         const int SegRoom = 0xF000 - 0x1700, Block = 140;
@@ -842,7 +842,7 @@ namespace Gb2Wsc
             if (b.Length < 4 || b[0] != 'G' || b[1] != 'D' || b[2] != 'Y' || (b[3] != '1' && b[3] != 'A')) throw new Exception(Path.GetFileName(path) + ": not a gbswan .dyn");
             for (int i = 4; i + 4 <= b.Length; i += 4)
             {
-                if (b[i] == 0xFF && b[i + 1] == 0xFF && b[i + 3] >= 0xFD) continue;    // (an older list's markers)
+                if (b[i] == 0xFF && b[i + 1] == 0xFF && b[i + 3] >= 0xFC) continue;    // (an older list's markers)
                 yield return (uint) (b[i] | b[i + 1] << 8 | b[i + 2] << 16 | b[i + 3] << 24);
             }
         }
@@ -960,7 +960,17 @@ namespace Gb2Wsc
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 plan = MakePlan(rom0, banks, romBanks, fill, o.Regions, blocks, nPrio);
-                using (var b = new Builder(elf, rom, DynBytes('A', plan.List), o.Cfg, bezel, cancelled))
+                // (the list twice, FFFFh FC00h between: the plugin's second
+                // pass writes the exits joined - GB-AOT.md, milestone 4.1)
+                // A plugin from before patch 449 has no second pass and would
+                // take the second list for more blocks: it gets the list once)
+                var twice = new List<uint>(plan.List);
+                if (new Elf(elf).Syms.ContainsKey("drc_aot_moved"))
+                {
+                    twice.Add(Marker(0xFC00, 0));
+                    twice.AddRange(plan.List);
+                }
+                using (var b = new Builder(elf, rom, DynBytes('A', twice), o.Cfg, bezel, cancelled))
                 {
                     b.Run();
                     ps = b.Psram; st = b.State;

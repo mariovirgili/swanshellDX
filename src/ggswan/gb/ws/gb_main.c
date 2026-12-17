@@ -1592,7 +1592,12 @@ void gb_emulate(void) {
         gbd_aot_replicate();
         gbd_reg_sync();
     }
-    if (drc_aot == 2) gbd_aot_built();
+    if (drc_aot == 2) {
+        gbd_aot_built();
+        // (GB-AOT.md, milestone 4.1: the second pass has to put every
+        // block where the first did - the joined exits say where)
+        if (drc_aot_moved) fail("AOT LAYOUT", drc_aot_moved);
+    }
     // (tools/gb2wsc.py: the state of a .wsc kept here, before the game's
     // first instruction - the simulator asks for it)
     if (st_req == 1) {

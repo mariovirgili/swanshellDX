@@ -59,6 +59,7 @@ def main():
     ap.add_argument('--keep', help='a folder to keep the simulator\'s files in (in a new folder inside it)')
     ap.add_argument('--fill', type=float, default=0.85, help='how full a region is packed, by the blocks\' estimated size')
     ap.add_argument('--regions', type=int, default=0, help='regions at least (a test: 2 splits even a small game)')
+    ap.add_argument('--ro', type=int, default=0, choices=(0, 1), help='1: no exit keeps where it went first either (a test: code that is never written)')
     a = ap.parse_args()
 
     plugin = open(a.plugin, 'rb').read()
@@ -83,7 +84,7 @@ def main():
             sys.exit('%s: cut short' % d)
         for i in range(4, len(b) - 3, 4):
             # (an older GDYA list's markers left out: the plan makes its own)
-            if b[i:i + 2] == b'\xff\xff' and b[i + 3] >= 0xFD: continue
+            if b[i:i + 2] == b'\xff\xff' and b[i + 3] >= 0xFC: continue
             if b[i:i + 4] not in seen:
                 seen.add(b[i:i + 4]); blocks.append(b[i:i + 4])
         if d is a.dyn[0]: n_first = len(blocks)
@@ -107,8 +108,13 @@ def main():
         dyn = os.path.join(tmp, 'game.dyn')
         # ("GDYA": the builder's list - gb_main.c translates it all, nothing
         # taken for sure of the cartridge's RAM; FFFFh, FE00h + n: the blocks
-        # after it go into the region of port C0h n)
-        open(dyn, 'wb').write(b'GDYA' + b''.join(lst))
+        # after it go into the region of port C0h n; FFFFh, FC00h: the list
+        # again, the second pass - the exits joined. A plugin from before
+        # patch 449 has no second pass: the list once)
+        two = b'drc_aot_moved\0' in open(a.elf, 'rb').read()
+        if a.ro and not two: sys.exit('--ro 1 needs a plugin of patch 449 or later')
+        again = struct.pack('<HH', 0xFFFF, 0xFC00 | a.ro) + b''.join(lst) if two else b''
+        open(dyn, 'wb').write(b'GDYA' + b''.join(lst) + again)
         for f_ in ('game.st0', 'psram.bin'):
             if os.path.exists(os.path.join(tmp, f_)): os.remove(os.path.join(tmp, f_))
         env = {k: v for k, v in os.environ.items() if not k.startswith('GBRUN_')}
@@ -118,7 +124,7 @@ def main():
         r = subprocess.run([sys.executable, GBRUN, a.elf, a.rom, '1', os.path.join(tmp, 'shot')],
                            env=env, capture_output=True, text=True)
         open(os.path.join(tmp, 'gbrun.txt'), 'w').write(r.stdout + r.stderr)
-        if r.returncode or not os.path.exists(env['GBRUN_PSDUMP']):
+        if r.returncode or 'fail: ' in r.stdout or not os.path.exists(env['GBRUN_PSDUMP']):
             sys.exit('the simulator failed: %s' % os.path.join(tmp, 'gbrun.txt'))
         ps = open(env['GBRUN_PSDUMP'], 'rb').read()      # (banks 0-7Fh)
         if len(ps) != 0x800000:
