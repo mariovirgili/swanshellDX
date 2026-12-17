@@ -125,8 +125,8 @@ const char *ui_genre_name(uint8_t genre) {
 }
 
 // The listing's games by category: counts[c] for each (when counts is not
-// NULL); with want, only that category's games kept in the listing (the
-// folders go too). Returns the listing's new count, or 0xFFFF without the
+// NULL); with want, only that category's games kept in the listing, and
+// the folders (the filter goes on inside them). Returns the listing's new count, or 0xFFFF without the
 // file.
 uint16_t ui_genre_scan(uint16_t count, uint8_t want, uint16_t *counts) {
     FIL fp;
@@ -148,7 +148,7 @@ uint16_t ui_genre_scan(uint16_t count, uint8_t want, uint16_t *counts) {
             genre = genre_find(&fp, key);
             if (counts) counts[genre]++;
         }
-        if (want && genre == want) {
+        if (want && (genre == want || (fno->fno.fattrib & AM_DIR))) {
             FILE_SELECTOR_MEMORY_BARRIER();
             outportw(WS_CART_EXTBANK_RAM_PORT, FILE_SELECTOR_INDEX_BANK);
             FILE_SELECTOR_MEMORY_BARRIER();

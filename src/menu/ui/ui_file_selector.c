@@ -268,6 +268,9 @@ void ui_file_selector_draw_icon(uint16_t x, uint16_t y, uint16_t icon_idx, uint1
 static uint8_t listing_list = FAVORITES_LIST_NONE;
 // (SwanShellDX: START + Y1 asked for the category filter's choice)
 static bool genre_pick;
+// (... and the folder's depth it was chosen at: it holds there and in the
+// folders inside, and ends when the list goes up from there)
+static uint8_t genre_depth;
 static uint16_t listing_list_offset = 0;
 // (the folder to return to is kept in FILE_SELECTOR_SCRATCH_SLOT)
 // "File list" mode: slot of the "Favorites" entry added to the root folder
@@ -1717,6 +1720,7 @@ rescan_directory:
                     wait_for_vblank();
             }
             ui_genre_filter = g != 0xFF ? g : genre_db_seen() ? ui_genre_prev : 0;
+            if (g != 0xFF) genre_depth = path_depth_pos;
             config.offset = 0;
         }
         if (ui_genre_filter) {
@@ -1893,6 +1897,8 @@ handle_a:
             strcpy(strbuf, s_dotdot);
             f_chdir(strbuf);
             if (path_depth_pos) path_depth_pos--;
+            // (out of the folder the category was chosen in: all again)
+            if (path_depth_pos < genre_depth) ui_genre_filter = 0;
             reinit_ui = true;
             reinit_dirs = true;
             goto rescan_directory;
