@@ -63,6 +63,16 @@ uc.mem_map_ptr(0x100000, 0x10000, 7, ctypes.addressof(iram))
 # the linear area: the PSRAM banks ((port C0h << 4) | n) & the ROM banks' mask
 # (port E4h: 1Fh as the menu leaves it, so 10h-1Fh; 7Fh from patch 383)
 SEG_MASK = [0x7E1F]
+# GBRUN_IMAGE=file.wsc: a .wsc of tools/gb2wsc.py in the PSRAM from bank 0,
+# as the menu's bootstub loads one (its size a power of two: the ROM
+# banks' mask its banks less one); the plugin's code from the .elf as ever
+IMAGE = open(os.environ['GBRUN_IMAGE'], 'rb').read() if os.environ.get('GBRUN_IMAGE') else None
+if IMAGE:
+    assert len(IMAGE) >= 0x80000 and not (len(IMAGE) & (len(IMAGE) - 1)), 'an image of 512 KiB or more, a power of two'
+    SEG_MASK[0] = 0x7E00 | ((len(IMAGE) >> 16) - 1)
+if IMAGE:
+    for b_ in range(len(IMAGE) >> 16):
+        ctypes.memmove(psram[b_], IMAGE[b_ << 16:(b_ + 1) << 16], 0x10000)
 lin_now = {}
 def LB(n): return ((0x3F0 | n) & SEG_MASK[0] & 0x1FF) & 127   # the PSRAM bank of the linear area's segment n000h
 def lin_map():
@@ -186,6 +196,8 @@ def h_out(uc, port, size, value, _):
     if (port & 0xFF) in (0xE4, 0xE5):
         SEG_MASK[0] = ports[0xE4] | ports[0xE5] << 8; lin_map()
 uc.hook_add(UC_HOOK_INSN, h_in, None, 1, 0, UC_X86_INS_IN)
+if os.environ.get('GBRUN_STREQ') == '0' and 'gb_emulate' in syms:
+    uc.hook_add(UC_HOOK_CODE, lambda uc_, a_, s_, d_: uc_.mem_write(syms['st_req'], b'\x01'), None, syms['gb_emulate'], syms['gb_emulate'])
 # GBRUN_DUMPW=file: the Game Boy's work RAM (C000h-DFFFh) at the end
 if os.environ.get('GBRUN_DUMPW'):
     import atexit
@@ -215,6 +227,9 @@ def h_sd(uc, addr, size, name):
         # (the ROM, or the state's file: GBRUN_STFILE=file is the card's .st0, read if it is there and written)
         path = bytes(uc.mem_read(uc.reg_read(UC_X86_REG_DX), 260)).split(b'\0')[0]
         mode = uc.reg_read(UC_X86_REG_CX) & 0xFF
+        if not path:
+            # (no path: an image of tools/gb2wsc.py has none - FatFs's volume let go)
+            uc.reg_write(UC_X86_REG_AX, 12); retf(); return      # FR_NOT_ENABLED
         if len(path) > 4 and path.lower()[-4:-1] == b'.pf':
             # (PROFILER SAVE: printed when closed)
             cur_file[0] = bytearray(); cur_file[1] = '-'
@@ -285,6 +300,9 @@ def h_sd(uc, addr, size, name):
             print('profile file:'); print(bytes(cur_file[0]).decode('latin1'))
         elif cur_file[1]:
             open(cur_file[1], 'wb').write(bytes(cur_file[0])); print('SD: %d bytes written to %s' % (len(cur_file[0]), cur_file[1]))
+            # GBRUN_PSDUMP=file: with a state's file, the PSRAM banks 70h-7Fh as the state left them (tools/gb2wsc.py)
+            if os.environ.get('GBRUN_PSDUMP') and cur_file[1] == os.environ.get('GBRUN_STFILE'):
+                open(os.environ['GBRUN_PSDUMP'], 'wb').write(b''.join(bytes(psram[i].raw) for i in range(0x70, 0x80)))
         cur_file[1] = None
     elif name == 'fail':
         dx, cx = uc.reg_read(UC_X86_REG_DX), uc.reg_read(UC_X86_REG_CX)
@@ -320,6 +338,10 @@ def h_sd(uc, addr, size, name):
             # GBRUN_PFREQ=frame: PROFILER SAVE asked for at that Game Boy frame
             if os.environ.get('GBRUN_PFREQ') and g == int(os.environ['GBRUN_PFREQ']):
                 uc.mem_write(syms['pf_req'], b'\x01')
+            # GBRUN_STREQ=frame: a state kept at that Game Boy frame (as START + A);
+            # 0: before the game's first instruction (gb_emulate: tools/gb2wsc.py)
+            if os.environ.get('GBRUN_STREQ') and g == int(os.environ['GBRUN_STREQ']) and g:
+                uc.mem_write(syms['st_req'], b'\x01')
             if CYCLES and g == PROF_FROM:
                 prof.clear(); hot.clear(); (CALLS.clear() if CALLS is not None else None); fhot.clear(); fcnt.clear(); prof_gb0[0] = g
                 if callers is not None: callers.clear()
@@ -1077,6 +1099,10 @@ if GBTIME:
     # (the translator's work: the same blocks, byte for byte, from two builds?)
     if os.environ.get('GBRUN_CODEDUMP'): open(os.environ['GBRUN_CODEDUMP'], 'wb').write(b''.join(bytes(psram[LB(i)].raw) for i in range(4, 0xD)))
     print('translated: table %08X code %08X' % (zlib.crc32(bytes(psram[LB(4)].raw)), zlib.crc32(b''.join(bytes(psram[LB(i)].raw) for i in range(5, 0xD)))))
+    if 'drc_aot_miss' in syms and syms.get('drc_aot') is not None:
+        _m = int.from_bytes(uc.mem_read(syms['drc_aot_miss'] & 0xFFFF, 4), 'little')
+        _a = uc.mem_read(syms['drc_aot'] & 0xFFFF, 1)[0]
+        print('aot: mode %d, %d ROM misses run by the interpreter' % (_a, _m))
 if vlines is not None:
     print('tiles written a Game Boy frame: most %d; frames by count: %s' % (max(len(v) for v in vtf.values()), sorted(_c2.Counter(len(v) for v in vtf.values()).items())))
     print('by frame:', ' '.join('%d:%d' % (f, len(v)) for f, v in sorted(vtf.items())))

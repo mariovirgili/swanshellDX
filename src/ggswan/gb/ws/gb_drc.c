@@ -50,6 +50,11 @@ uint16_t drc_ram_seg;
 uint16_t gbf_lc_pos;        // cached gbf_lc_line * 114 for fast pos -> (line, cyc) in gb_drc_asm.s
 uint8_t gbf_lc_line;
 uint16_t drc_blocks, drc_flushes, drc_cold_fails;
+// GB-AOT.md: 2 while the image's builder translates a whole game's blocks
+// (gb_main.c, a "GDYA" list), 1 in the image (nothing translated: what the
+// table has not is the interpreter's, counted in drc_aot_miss)
+uint8_t drc_aot;
+uint32_t drc_aot_miss;
 
 /* ---- the blocks' table and the code ---- */
 
@@ -103,6 +108,12 @@ void gbd_lin_put(uint16_t seg, uint16_t off, const void __far *src, uint16_t n) 
     gbd_lin_close();
 }
 
+// where the next block goes (gb_main.c: an image's state brought back
+// keeps them - the code in the PSRAM is not the state's)
+void gbd_code_pos(uint16_t *seg, uint16_t *top, uint8_t set) {
+    if (set) { code_seg = *seg; code_top = *top; }
+    else { *seg = code_seg; *top = code_top; }
+}
 static void code_bank(uint16_t seg) {
     code_seg = seg;
     gbd_lin_put(seg, 0, drc_stubs, drc_stubs_size);
@@ -618,7 +629,7 @@ static uint8_t operand(uint16_t a, uint8_t n) {
 // N with AF, and the code there then writes it all the same.
 static uint8_t n_dead(uint16_t a) {
     for (uint8_t k = 0; k < 16; k++) {
-        if (a >= 0x7FFE) return 0;
+        if (a >= 0x7FFE || (drc_aot && a >= 0x3FFD && a < 0x4000)) return 0;
         uint8_t op = rb(a);
         uint8_t f = op_flags(op, op == 0xCB ? rb(a + 1) : 0);
         if (f & RD(FH)) return 0;
@@ -2313,8 +2324,14 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
     uint8_t kn[3] = { 0, 0, 0 }, any = 0, has41 = 0;
     uint8_t clo[3], chi[3], ckn[3] = { 0, 0, 0 }, anyc = 0;
     uint16_t tl1 = tlen > 1 ? tlen - 1 : 0;
+    // (an image's block in the first ROM area ends before an instruction
+    // that could reach 4000h: the bytes there are another bank's when it
+    // runs - GB-AOT.md. The interpreter does such an instruction)
+    uint8_t edge = drc_aot && pc < 0x4000;
+    if (edge && tl1 > (uint16_t) (0x3FFD - pc)) tl1 = pc < 0x3FFD ? 0x3FFD - pc : 0;
     scan_tl1 = tl1;
     while (n_ins < MAXI && total < 90) {
+        if (edge && pc >= 0x3FFD && n_ins) break;
         if (!after_ei) {
             scan_pc = pc;
             uint8_t r = gbd_scan_fast();
@@ -2624,7 +2641,12 @@ static blk_t __far *translate(uint16_t pc, uint16_t key);
 // one whose places in the table are all taken (no flush here). 0: the
 // code's room is nearly used up (two segments left to the game), stop.
 uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
-    if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
+    if (drc_aot == 2 && pc >= 0x3FFD && pc < 0x4000) return 1;    // (scan_block: the interpreter's)
+    if (drc_aot == 2) {
+        // (the builder: to the end of the last segment but one, never a
+        // flush; the last is the image's code from the Game Boy's RAM)
+        if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u && code_top > CODE_LIMIT) return 0;
+    } else if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
     if (pc >= 0x8000 || !key || key >= 0x8000) return 1;
     uint16_t old = gb.romx_bank;
     uint8_t moved = 0;
@@ -2652,8 +2674,12 @@ static uint8_t tmpl_forms;      // (the count of forms a block of code in RAM st
 __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t key) {
     for (;;) {
         if (code_top > CODE_LIMIT) {
-            if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u) flush();
-            else code_bank(code_seg + 0x1000);
+            // (an image: its translation is never thrown away - no room,
+            // the interpreter instead)
+            if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u) {
+                if (drc_aot) return 0;
+                flush();
+            } else code_bank(code_seg + 0x1000);
         }
         uint16_t h = hash(pc, key);
         blk_t __far *b = 0;
@@ -2662,6 +2688,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             if (!t->key || (t->pc == pc && t->key == key)) b = t;
         }
         if (!b) {
+            if (drc_aot) return 0;
             flush();
             continue;
         }
@@ -2762,7 +2789,7 @@ void gbd_run_frame(void) {
         // would be longer for nothing and translating them all again is a
         // third of a second.)
         static uint8_t fr;
-        if (drc_cart_req) {
+        if (drc_cart_req && !drc_aot) {
             drc_cartp = 1;
             flush();
             drc_mflush = 1;
@@ -2770,11 +2797,16 @@ void gbd_run_frame(void) {
     }
     while (!gb.frame_done) {
         if (drc_key0_break) {
-            // (the first ROM area has another bank: gbf_plat_map)
+            // (the first ROM area has another bank: gbf_plat_map. In an
+            // image nothing is thrown away: the table's keys say which
+            // bank a block is of)
             drc_key0_break = 0;
-            flush();
-            drc_mflush = 1;
+            if (!drc_aot) {
+                flush();
+                drc_mflush = 1;
+            }
         }
+        if (drc_cart_break && drc_aot) drc_cart_break = 0;
         if (drc_cart_break) {
             // (the cartridge's RAM is no longer what the blocks took it for)
             drc_cart_break = 0;
@@ -2878,6 +2910,7 @@ void gbd_run_frame(void) {
                         tmpl_forms = 0;
                         memset(tmpl_req, 0, 16);
                         if (drc_flushes != flushes) drc_link = 0;
+                        if (!b) goto aot_interp;
                         goto run;
                     }
                     memset(tmpl_req, 0, 16);
@@ -2910,12 +2943,30 @@ void gbd_run_frame(void) {
                     gbd_lin_put(FP_SEG(cnt), FP_OFF(cnt), &more, 1);
                 }
             }
+            if (!b && drc_aot && pc < 0x8000) {
+                // (an image: what was not translated before in the ROM is
+                // the interpreter's, an instruction at a time; code in
+                // the RAM is translated, in the code's last segment, as
+                // long as there is room)
+            aot_interp:
+                drc_aot_miss++;
+                drc_link = 0; drc_dlink = 0;
+                to_gbf();
+                // (EI's delay and HALT's bug are the interpreter's to end:
+                // the next instruction is its too)
+                do {
+                    gb_step();
+                } while ((gb.ei_delay || gb.halt_bug) && !gb.halted && !gb.stopped && !gb.locked);
+                from_gbf();
+                continue;
+            }
             if (!b) {
                 uint16_t flushes = drc_flushes;
                 gb_phase = GB_PHASE_TRANS;
                 b = translate(pc, key);
                 gb_phase = GB_PHASE_DISP;
                 if (drc_flushes != flushes) drc_link = 0;
+                if (!b) goto aot_interp;
             }
         run:
             if (pc < 0x8000) {
