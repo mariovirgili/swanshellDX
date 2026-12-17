@@ -236,6 +236,7 @@ static void text_dec(const char __far *label, uint16_t v) {
 }
 
 static void dyn_save(void);
+static void dyn_read(uint8_t again);
 // back to the menu, as the other plugins
 static void leave(void) {
     dyn_save();         // (the blocks translated since, for the next start: patch 382)
@@ -794,6 +795,7 @@ static void state_load(void) {
     start_used = 1;
     exit_held = 0;
     ia16_enable_irq();
+    dyn_read(1);    // (the .dyn's blocks translated again: the state's load threw them away)
     gbv_resync();
     gbv_note(FS("LOAD"));
 }
@@ -1082,13 +1084,18 @@ static void dyn_ext(uint8_t on) {
 static const uint8_t dyn_magic[4] = { 'G', 'D', 'Y', '1' };
 // at the start: the file's blocks marked seen and translated again
 static void dyn_load(void) {
+    dyn_read(0);
+}
+// again: after a state's load, the blocks translated anew only (the list
+// of those new since the start and the banks' mark as they are)
+static void dyn_read(uint8_t again) {
     unsigned int br;
     uint8_t b[128];
-    gbd_dyn_clear();
+    if (!again) gbd_dyn_clear();
     // (the ROM's banks as they are at the start, now: their first mapping
     // would have everything translated forgotten at the first frame)
     gbf_plat_map();
-    drc_key0_break = 0;
+    if (!again) drc_key0_break = 0;
     dyn_ext(1);
     if (!cfg_dot || f_open(&fp, rom_path, FA_READ | FA_OPEN_EXISTING) != FR_OK) {
         dyn_ext(0);
@@ -1098,14 +1105,14 @@ static void dyn_load(void) {
     uint8_t go = 1;
     if (f_read(&fp, b, 4, &br) == FR_OK && br == 4 && !memcmp(b, dyn_magic, 3)
         && (b[3] == dyn_magic[3] || (b[3] == 'M' && gb_cgb))) {
-        if (b[3] == 'M') gbc_wmap_go();
+        if (b[3] == 'M' && !again) gbc_wmap_go();
         while (f_read(&fp, b, sizeof(b), &br) == FR_OK && br >= 4) {
             // (the card's driver moves the windows: the translator reads
             // the game's code through them)
             cfg_io_end();
             for (uint16_t i = 0; i + 4 <= br; i += 4) {
                 uint16_t pc = b[i] | (b[i + 1] << 8), key = b[i + 2] | (b[i + 3] << 8);
-                gbd_dyn_seed(pc, key);
+                if (!again) gbd_dyn_seed(pc, key);
                 if (go) go = gbd_dyn_pre(pc, key);
             }
         }
