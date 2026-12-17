@@ -158,7 +158,10 @@ drc_stubs:
     .word s_unr_bc - . - 2
     .byte 0xE9
     .word s_delay_bc8 - . - 2
-    nop                         // (4 bytes added: what follows at the addresses' parity it had)
+    .byte 0xE9
+    .word s_copy6 - . - 2
+    nop                         // (8 bytes added: what follows at the addresses' parity it had)
+    nop
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -1793,6 +1796,17 @@ copy_do:
     mov ax, si
     add ax, cx
     jc 8f
+    // (from D000h-DFFFh with the work RAM's banks mapped: gbc_wseg, the
+    // address as the offset - Crystalis copies its rows from there)
+    cmp byte ptr [gbc_wmap], 0
+    je 10f
+    cmp si, 0xD000
+    jb 10f
+    cmp ax, 0xE000
+    ja 10f
+    mov ax, [gbc_wseg]
+    jmp 5f
+10:
     cmp si, 0x8000
     jb 3f
     cmp si, 0xC000              // (not from the video memory: gb_map.h)
@@ -1843,7 +1857,6 @@ copy_do:
     pop cx
     stc
     ret
-
 // src, dst: the pointers' registers; cnt: the count's (8 bits: 0 is 256;
 // 16 bits: 0 is 65536); cyc: the Game Boy's cycles a turn
 .macro COPY_LOOP src, dst, cnt, wide, cyc
@@ -3122,6 +3135,9 @@ s_fill2:
     FILL_LOOP cl
 s_copy5:    // LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ
     COPY_LOOP bx, dx, cl, 0, 10
+// (Crystalis's rows of its maps: 12 cycles a turn)
+s_copy6:    // LD A, (HL+) / LD (DE), A / INC DE / DEC B / LD A, B / OR A / JR NZ
+    COPY_LOOP bx, dx, ch, 0, 12
 // the maps' entries a DMA wrote (gb_video.c, gbv_mp_flush) put in place,
 // block by block; everything kept but the flags
 mp_flush:
@@ -3229,3 +3245,4 @@ drc_stub_offs:
     .word s_unr_de - drc_stubs
     .word s_unr_bc - drc_stubs
     .word s_delay_bc8 - drc_stubs
+    .word s_copy6 - drc_stubs
