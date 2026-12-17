@@ -456,3 +456,12 @@ msgstr "Blu"
 
 msgid "COLOR_PREVIEW"
 msgstr "Anteprima"
+
+msgid "UI_GENRE_ALL"
+msgstr "Tutti"
+
+msgid "UI_GENRE_MORE"
+msgstr "Altre..."
+
+msgid "UI_GENRE_NO_DB"
+msgstr "Manca /NILESWAN/GENRES.DB"

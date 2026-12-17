@@ -413,6 +413,7 @@ own.
   - favorites and recent games;
   - pinned files, kept at the top of their folder with a star (*File... > Pin to top*); optionally the favorites too (*Settings > Interface > Theme > Favorites on top*);
   - a most played list (launch count and last date);
+  - categories: START + Y1 (Y up) in the file list shows only the games of one category (Action, Platform, Shooter, RPG, Puzzle, Sports...), the same keys again pick another or all; the categories come from `/NILESWAN/GENRES.DB`, made from libretro-database's genre data (CC BY-SA 4.0, [misc/genres](misc/genres/README.md));
   - letter jump;
   - extensions shown;
   - a ROM index for faster listing of large folders.

@@ -888,3 +888,12 @@ msgstr "The cartridge's board revision, firmware and MCU protocol versions, cloc
 
 msgid "SETTINGS_ABOUT_HELP"
 msgstr "The menu's name and version, its credits and licence, and the free internal RAM."
+
+msgid "UI_GENRE_ALL"
+msgstr "All"
+
+msgid "UI_GENRE_MORE"
+msgstr "More..."
+
+msgid "UI_GENRE_NO_DB"
+msgstr "No /NILESWAN/GENRES.DB"

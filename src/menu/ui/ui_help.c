@@ -47,6 +47,7 @@ static const char __far s_help_menu_1[] =
     "Y3 (Y down): the game's pictures; A there starts it";
 static const char __far s_help_menu_2[] =
     "SwanShellDX: more\n\n"
+    "START + Y1 (Y up): only one category's games (from /NILESWAN/GENRES.DB); again for another, or all.\n"
     "Y1 (Y up) held when the menu starts: the last game played again.\n"
     "Saves: a game's save is written to its .sav file when the menu starts again.\n"
     "Help on a .gg, .sms, .sg, .sf, .col, .gb, .sna, .z80 or .tap file: that plugin's keys.";

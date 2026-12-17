@@ -41,6 +41,7 @@ jobs:
           set -e
           TAG="${GITHUB_REF_NAME}"
           mkdir -p out
+          cp misc/genres/GENRES.DB dist/NILESWAN/     # (the file list's categories, START + Y1: misc/genres)
           (cd dist && zip -r -9 "../out/SwanShellDX-${TAG}.zip" .)
           # extras: the START+Y1 patch database, the icon sets, the wallpapers, gbswan's border
           mkdir -p extras/NILESWAN/PATCHES extras/NILESWAN/ICONS extras/NILESWAN/WALLPAPERS

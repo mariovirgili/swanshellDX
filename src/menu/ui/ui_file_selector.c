@@ -37,6 +37,7 @@
 #include "ui.h"
 #include "ui/ui_file_selector.h"
 #include "ui_favorites.h"
+#include "ui_genre.h"
 #include "ui_save_backup.h"
 #include "ui_game_images.h"
 #include "ui_icons.h"
@@ -100,6 +101,10 @@ bool ui_file_selector_default_predicate(const FILINFO __far *fno, const char __f
     }
 
     if (!(settings.file_flags & SETTING_FILE_SHOW_SAVES)) {
+        // (SwanShellDX: the "media" folders of the game pictures too, in
+        // every folder)
+        if ((fno->fattrib & AM_DIR) && !strcasecmp(fno->fname, s_media_dir_name))
+            return false;
         if (ext != NULL) {
             if (!strcasecmp(ext, s_file_ext_sram)) return false;
             if (!strcasecmp(ext, s_file_ext_eeprom)) return false;
@@ -261,6 +266,8 @@ void ui_file_selector_draw_icon(uint16_t x, uint16_t y, uint16_t icon_idx, uint1
  * the list was opened from is restored when leaving it with B. */
 
 static uint8_t listing_list = FAVORITES_LIST_NONE;
+// (SwanShellDX: START + Y1 asked for the category filter's choice)
+static bool genre_pick;
 static uint16_t listing_list_offset = 0;
 // (the folder to return to is kept in FILE_SELECTOR_SCRATCH_SLOT)
 // "File list" mode: slot of the "Favorites" entry added to the root folder
@@ -1697,13 +1704,38 @@ rescan_directory:
             goto rescan_directory;
         }
         listing_special_slot = 0xFFFF;
+        // (SwanShellDX: START + Y1, the category filter: chosen now from
+        // the whole listing, and kept for the next folders until chosen
+        // again; its games only)
+        if (genre_pick) {
+            genre_pick = false;
+            ui_selector_clear_selection(&config);
+            uint8_t g = ui_genre_choose(config.count);
+            if (g == 0xFF && !genre_db_seen()) {
+                ui_draw_statusbar(lang_keys[LK_UI_GENRE_NO_DB]);
+                for (uint8_t i = 0; i < 90; i++)
+                    wait_for_vblank();
+            }
+            ui_genre_filter = g != 0xFF ? g : genre_db_seen() ? ui_genre_prev : 0;
+            config.offset = 0;
+        }
+        if (ui_genre_filter) {
+            uint16_t n = ui_genre_scan(config.count, ui_genre_filter, NULL);
+            if (n == 0xFFFF) ui_genre_filter = 0;
+            else {
+                config.count = n;
+                if (config.offset >= n) config.offset = 0;
+            }
+        }
         // (the remembered selection already counts the special entries)
-        if (path_depth_pos == 0 && settings.favorites_mode == SETTING_FAVORITES_FILE_LIST)
+        if (!ui_genre_filter && path_depth_pos == 0 && settings.favorites_mode == SETTING_FAVORITES_FILE_LIST)
             ui_file_selector_add_special_entries(&config.count);
         if (last_file_name[0])
             ui_file_selector_select_last(&config);
     }
-    if (listing_from_index)
+    if (ui_genre_filter && listing_list == FAVORITES_LIST_NONE)
+        ui_draw_titlebar_right(ui_genre_name(ui_genre_filter));
+    else if (listing_from_index)
         ui_draw_titlebar_right(lang_keys[LK_UI_FILE_SELECTOR_INDEX_TAG]);
     reinit_ui = false;
     reinit_dirs = false;
@@ -1866,6 +1898,30 @@ handle_a:
             goto rescan_directory;
         }
 
+        // (SwanShellDX) START + Y1 together: the category filter. START's
+        // own action waits for it to be let go without Y1
+        if ((keys_pressed & WS_KEY_START) && listing_list == FAVORITES_LIST_NONE) {
+            bool pick = false;
+            while (ws_keypad_scan() & WS_KEY_START) {
+                if (ws_keypad_scan() & WS_KEY_Y1) {
+                    pick = true;
+                    break;
+                }
+                wait_for_vblank();
+            }
+            if (pick) {
+                while (ws_keypad_scan() & (WS_KEY_START | WS_KEY_Y1))
+                    wait_for_vblank();
+                input_reset();
+                REMEMBER_OFFSET();
+                genre_pick = true;
+                ui_genre_prev = ui_genre_filter;
+                ui_genre_filter = 0;
+                reinit_ui = true;
+                reinit_dirs = true;
+                goto rescan_directory;
+            }
+        }
         // TODO: temporary
         if ((keys_pressed & WS_KEY_START) && config.count) {
             REMEMBER_OFFSET();
