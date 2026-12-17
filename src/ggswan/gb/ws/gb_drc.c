@@ -410,6 +410,7 @@ static uint8_t i_known;         // (scan_block: the first instruction i_dir and 
 uint8_t i_inf[MAXI];     // (scan_block: each instruction's second byte of op_inf)
 static uint8_t after_ei;    // the instruction after EI: whatever leaves the block goes to the dispatcher
 static uint8_t idle;        // the block is a loop that waits: 1 on memory, 2 on LY, 3 on STAT
+                            // (4 CP (HL) on HL, 5 on the byte at HL)
 static uint8_t idle_i;      // ... and this instruction is its jump back
 static uint8_t cur_i;       // the instruction being translated
 static uint16_t cur_dir;    // the place its access through BC, DE or HL is known to be at (i_dir), or 0
@@ -1374,6 +1375,26 @@ static uint16_t unless(uint8_t c) {
 static void wait_skip(void) {
     mat();
     if (idle == 1) { E(0x31); E(0xFF); }        // xor di, di: no cycles left
+    else if (idle == 5) {
+        // (A read at HL: only in the work RAM or the high RAM is it
+        // memory nothing but an interrupt writes; at STAT, a wait for a
+        // mode: Crystalis's BIT 1, (HL) before each line's colours)
+        E(0x81); E(0xFB); EW(0xFF41);           // cmp bx, FF41h
+        E(0x75); E(0);                          // jne
+        uint16_t j1 = code_top;
+        call_stub(ST_SKIP_MODE);
+        E(0xEB); E(0);                          // jmp: past the rest
+        uint16_t j2 = code_top;
+        code[j1 - 1] = (uint8_t) (code_top - j1);
+        E(0x81); E(0xFB); EW(0xC000);           // cmp bx, C000h
+        E(0x72); E(14);                         // jb: not memory
+        E(0x81); E(0xFB); EW(0xFE00);           // cmp bx, FE00h
+        E(0x72); E(6);                          // jb: the work RAM
+        E(0x81); E(0xFB); EW(0xFF80);           // cmp bx, FF80h
+        E(0x72); E(2);                          // jb: OAM, I/O
+        E(0x31); E(0xFF);                       // xor di, di
+        code[j2 - 1] = (uint8_t) (code_top - j2);
+    }
     else if (idle == 4) call_stub(ST_SKIP_HL);
     else if (idle == 3 && idle_modes) { }       // (its read of STAT does the waiting: io_read)
     else call_stub(idle == 2 ? ST_SKIP_LINE : ST_SKIP_MODE);
@@ -2429,15 +2450,19 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
         idle_modes = 0;
     } else
     if (!in_ram) {
-        uint8_t kind = 1, loaded = 0;
+        uint8_t kind = 1, loaded = 0, at_hl = 0;
         for (uint8_t i = 0; i < n_ins && i < 6; i++) {
             uint8_t op = rb(i_pc[i]), b1 = rb(i_pc[i] + 1);
             if ((op & 0xE7) == 0x20 || (op & 0xE7) == 0xC2 || op == 0x18 || op == 0xC3) {
-                // the first jump: back to the block's start?
                 uint16_t t = (op & 0xC0) ? b1 | (uint16_t) rb(i_pc[i] + 2) << 8 : i_pc[i] + 2 + (int8_t) b1;
+                // (a conditional jump on, out of the loop: the wait goes on
+                // after it. Crystalis waits so for its VBlank: IE's bit 0,
+                // then a byte of the high RAM)
+                if (loaded && ((op & 0xE7) == 0x20 || (op & 0xE7) == 0xC2) && t > i_pc[i]) continue;
+                // the first jump back: to the block's start?
                 // (a jump to itself is a wait too: for an interrupt)
                 if (t == blk_pc && (loaded || (i == 0 && (op == 0x18 || op == 0xC3)))) {
-                    idle = kind;
+                    idle = at_hl ? (kind == 1 ? 5 : 0) : kind;
                     idle_i = i;
                     idle_modes = kind == 3 && op != 0x18 && op != 0xC3 ? wait_modes(0, i + 1) : 0;
                 }
@@ -2447,6 +2472,12 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                 if (a == 0xFF04 || a == 0xFF05) break;
                 if (a == 0xFF44) { if (kind < 2) kind = 2; }
                 else if (a == 0xFF41) kind = 3;
+                loaded = 1;
+            } else if (i == 0 && (op == 0x7E || (op == 0xCB && (b1 & 0xC7) == 0x46))) {
+                // (LD A, (HL) or BIT n, (HL) first: Pokemon Pinball waits
+                // so, Crystalis too, for a byte their interrupts write.
+                // Where HL is, is seen as it runs)
+                at_hl = 1;
                 loaded = 1;
             } else if ((op >= 0xB8 && op <= 0xBF && op != 0xBE) || (op >= 0xA0 && op <= 0xB7 && (op & 7) != 6)
                 || op == 0xFE || op == 0xE6 || op == 0xF6 || op == 0xEE || op == 0x00 || op == 0x2F
