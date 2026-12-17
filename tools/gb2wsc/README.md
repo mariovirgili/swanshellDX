@@ -1,0 +1,64 @@
+# GB2WSC: a Game Boy game as a .wsc of its own
+
+`Gb2Wsc.exe` turns `.gb` games into `.wsc` files for the nileswan with the
+whole game translated before it runs (`src/ggswan/GB-AOT.md`): no plugin
+file, no `.dyn`, nothing translated while playing. A window, or a command
+line; no Python (`tools/gb2wsc.py` is the script it follows: the same
+image, byte for byte, from the same lists).
+
+What it does for each game:
+
+1. finds the code: the game run by GbDyn's Game Boy with its keys pressed
+   (`../gbdyn`), a played `.dyn` beside the game, and the static walk of
+   the ROM (`tools/gb_scan.py`'s three tiers);
+2. runs the plugin's own build (`gbswan.elf`) in Unicorn, as
+   `src/ggswan/host/gbrun.py` does, to translate all of it and keep a
+   state before the game's first instruction;
+3. writes the image: the game, the translation's banks (up to four
+   regions), the plugin (`PLUG_GB.BIN`) with its tag set.
+
+The image is the plugin's work: build the repository's gbswan again and
+make the images again to have a newer plugin in them. The `.elf` and the
+`.BIN` must be of one build (`build/gbswan.elf`,
+`dist/NILESWAN/PLUG_GB.BIN`).
+
+## Building
+
+    build.bat
+
+(the 64-bit `csc.exe` of Windows' .NET Framework 4; `unicorn.dll` -
+Unicorn Engine 2.1.4, Windows x64, unmodified, GPL-2.0 - stays beside
+`Gb2Wsc.exe`). With Mono: the same files with `mcs -platform:x64`, and
+`libunicorn.so` in the library path.
+
+## The window
+
+- **Plugin gbswan.elf / PLUG_GB.BIN**: the plugin's build.
+- **Games' folder**, **.wsc folder**; the games listed are checked one by
+  one, several at once (select them, space bar) or all.
+- **Code found by**: the run's frames and passes (as GbDyn's), the static
+  walk (all of it by default: in an image a block not translated is run
+  by the interpreter, far slower), the played `.dyn` beside the game.
+  When there is more code than the image holds (four regions), the run's
+  and the played blocks go in first.
+- **Settings at the start**: the plugin's menu settings the image starts
+  with - frameskip, volume, sound, palette, refresh, black border - and a
+  bezel file (`GBBEZEL.BIN`). An image reads no file: these are given to
+  the plugin while it builds, and are in the state the image starts from.
+  The menu (START + Y3 (Y down)) still changes them while playing.
+- **at once**: how many games are built side by side.
+
+## The command line
+
+    Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...
+        [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F]
+        [-dyn file]... [-lists folder] [-bezel file]
+        [-cfg frameskip,volume,mute,palette,border,refresh]
+
+`-dyn`: the lists to use in place of the run and the walk (the first
+one's blocks go in first); `-lists`: the lists it made, written as `.dyn`
+files (for `tools/gb2wsc.py`, to compare).
+
+## Version
+
+`1.pNNN`: NNN is the patch of the gbswan series the tool is of.

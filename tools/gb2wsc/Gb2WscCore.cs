@@ -1,0 +1,1030 @@
+// GB2WSC - a Game Boy game as a .wsc of its own, translated before it runs
+// (src/ggswan/GB-AOT.md), as tools/gb2wsc.py makes one, with no Python:
+// - the blocks: the game run by tools/gbdyn's Game Boy (GbDynCore.cs), a
+//   played .dyn beside the game, the static walk of the ROM
+//   (tools/gb_scan.py's three tiers);
+// - the builder: the plugin's own .elf run in Unicorn (unicorn.dll, as
+//   src/ggswan/host/gbrun.py runs it: the cartridge's windows on PSRAM
+//   and SRAM, the linear area by port C0h, the line counter and its
+//   interrupts, the card's file calls answered here), translating the
+//   whole list and keeping a state before the game's first instruction;
+// - the image: the game, the banks of the translation and of the state,
+//   a description, the plugin with its tag set and its footer.
+// The plugin's settings the image starts with (frameskip, volume, palette,
+// border, refresh) are given to the plugin as its .cfg while it builds:
+// they are in the state the image starts from.
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using GbDyn;
+
+namespace Gb2Wsc
+{
+    public sealed class BuildOptions
+    {
+        public string Elf, Plugin;      // build/gbswan.elf, dist/NILESWAN/PLUG_GB.BIN (one build)
+        public int Frames = 6000, Passes = 3;
+        public bool UseOld = true;      // a played .dyn beside the game
+        public int Tiers = 2;           // the static walk: -1 none, 0 the walk, 1 pointers after code, 2 the raw ROM
+        public double Fill = 0.85;
+        public int Regions = 0;         // (a test: regions at least)
+        // the plugin's settings at the start (null: the plugin's own)
+        public byte[] Cfg;
+        public string Bezel;            // a GBBEZEL.BIN, or null
+        public string ListsDir;         // (a test: the lists written there as .dyn files)
+        public List<string> DynFiles;   // (a test: these lists, not the run and the walk)
+    }
+
+    public sealed class BuildResult
+    {
+        public string Rom, Out, Error;
+        public int Given, Done, SizeKb, RomKb;
+        public string Regions = "";
+        public override string ToString()
+        {
+            if (Error != null) return Path.GetFileName(Rom) + ": " + Error;
+            return string.Format("{0}: {1} KiB, the game {2} KiB, {3} blocks given, {4} translated{5}", Path.GetFileName(Out), SizeKb, RomKb,
+                Given, Done, Regions.Length > 0 ? ", regions " + Regions : "");
+        }
+    }
+
+    public static class Cfg
+    {
+        // struct cfg (gb_main.c): "GC", version 1, frameskip, volume, mute,
+        // stretch, profiler, sprites, pad[7] (0 the border black, 1 the
+        // palette, 4 the refresh, 5 PROFILER SAVE, 6 "pad 4 chosen")
+        public static byte[] Make(int frameskip, int volume, bool mute, int palette, bool borderBlack, int refresh)
+        {
+            var c = new byte[16];
+            c[0] = (byte) 'G'; c[1] = (byte) 'C'; c[2] = 1;
+            c[3] = (byte) frameskip; c[4] = (byte) volume; c[5] = (byte) (mute ? 1 : 0);
+            c[9] = (byte) (borderBlack ? 1 : 0);
+            c[10] = (byte) palette;
+            c[13] = (byte) refresh;
+            c[15] = 1;
+            return c;
+        }
+    }
+
+    static class Uc
+    {
+        const string Dll = "unicorn";
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_open(int arch, int mode, out IntPtr uc);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_close(IntPtr uc);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_mem_map_ptr(IntPtr uc, ulong addr, UIntPtr size, uint perms, IntPtr ptr);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_mem_unmap(IntPtr uc, ulong addr, UIntPtr size);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_mem_write(IntPtr uc, ulong addr, byte[] bytes, UIntPtr size);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_mem_read(IntPtr uc, ulong addr, byte[] bytes, UIntPtr size);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_reg_read(IntPtr uc, int regid, ref long value);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_reg_write(IntPtr uc, int regid, ref long value);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_emu_start(IntPtr uc, ulong begin, ulong until, ulong timeout, UIntPtr count);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_emu_stop(IntPtr uc);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int uc_hook_add(IntPtr uc, out IntPtr hh, int type, IntPtr callback, IntPtr userData, ulong begin, ulong end, int extra);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern uint uc_version(IntPtr major, IntPtr minor);
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr uc_strerror(int code);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate uint InCb(IntPtr uc, uint port, int size, IntPtr user);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate void OutCb(IntPtr uc, uint port, int size, uint value, IntPtr user);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate void CodeCb(IntPtr uc, ulong addr, uint size, IntPtr user);
+
+        public const int REG_AX = 3, REG_CX = 12, REG_DX = 18, REG_SP = 47, REG_IP = 34, REG_CS = 11, REG_SS = 49, REG_EFLAGS = 25;
+        public const int HOOK_INSN = 2, HOOK_CODE = 4, INS_IN = 218, INS_OUT = 500;
+
+        public static string Version()
+        {
+            uint v = uc_version(IntPtr.Zero, IntPtr.Zero);
+            return string.Format("{0}.{1}.{2}", v >> 24, (v >> 16) & 255, (v >> 8) & 255);
+        }
+    }
+
+    // an ELF's sections to load and its symbols (ia16-elf-gcc: 32-bit, little-endian)
+    sealed class Elf
+    {
+        public readonly List<KeyValuePair<uint, byte[]>> Load = new List<KeyValuePair<uint, byte[]>>();
+        public readonly Dictionary<string, uint> Syms = new Dictionary<string, uint>();
+        public uint Entry;
+        public Elf(byte[] d)
+        {
+            if (d.Length < 52 || d[0] != 0x7F || d[1] != 'E' || d[2] != 'L' || d[3] != 'F' || d[4] != 1)
+                throw new Exception("not a 32-bit ELF");
+            Entry = BitConverter.ToUInt32(d, 24) & 0xFFFFF;
+            int shoff = BitConverter.ToInt32(d, 32), shentsize = BitConverter.ToUInt16(d, 46), shnum = BitConverter.ToUInt16(d, 48);
+            for (int i = 0; i < shnum; i++)
+            {
+                int h = shoff + i * shentsize;
+                uint type = BitConverter.ToUInt32(d, h + 4), flags = BitConverter.ToUInt32(d, h + 8), addr = BitConverter.ToUInt32(d, h + 12);
+                int off = BitConverter.ToInt32(d, h + 16), size = BitConverter.ToInt32(d, h + 20), link = BitConverter.ToInt32(d, h + 24);
+                if (type == 1 && (flags & 2) != 0 && size > 0)
+                {
+                    var b = new byte[size];
+                    Array.Copy(d, off, b, 0, size);
+                    Load.Add(new KeyValuePair<uint, byte[]>(addr & 0xFFFFF, b));
+                }
+                if (type == 2)
+                {
+                    int sh = shoff + link * shentsize;
+                    int stroff = BitConverter.ToInt32(d, sh + 16);
+                    for (int s = off; s + 16 <= off + size; s += 16)
+                    {
+                        int name = BitConverter.ToInt32(d, s);
+                        uint val = BitConverter.ToUInt32(d, s + 4);
+                        int e = stroff + name;
+                        while (d[e] != 0) e++;
+                        string nm = Encoding.ASCII.GetString(d, stroff + name, e - stroff - name);
+                        if (nm.Length > 0 && !Syms.ContainsKey(nm)) Syms[nm] = val & 0xFFFFF;
+                    }
+                }
+            }
+        }
+    }
+
+    // the plugin's .elf run as the builder (src/ggswan/host/gbrun.py's
+    // machine, what tools/gb2wsc.py asks of it: GBRUN_STREQ=0 and the dump)
+    sealed class Builder : IDisposable
+    {
+        const int LineInsns = 80;
+        IntPtr uc;
+        readonly IntPtr psram, sram, iram;      // 128 and 8 banks of 64 KiB, the internal RAM
+        readonly byte[] ports = new byte[256];
+        int bankRam, bankRom0, bankRom1, segMask = 0x7E1F, c0 = 0x3F;
+        readonly IntPtr[] win = new IntPtr[4];
+        readonly IntPtr[] lin = new IntPtr[16];
+        int line, frame, pend;
+        bool halted, done;
+        string fail;
+        ulong lastAddr;
+        bool lastHlt;
+        readonly Dictionary<ulong, string> hooks = new Dictionary<ulong, string>();
+        readonly Elf elf;
+        readonly byte[] rom, dyn, cfg, bezel;
+        byte[] file;        // the file open (a copy, or the list written)
+        int filePos;
+        bool fileIsState;
+        List<byte> stateFile;
+        public byte[] State, Psram;
+        Uc.InCb inCb; Uc.OutCb outCb; Uc.CodeCb codeCb;
+        readonly Func<bool> cancelled;
+
+        public Builder(byte[] elfBytes, byte[] rom, byte[] dyn, byte[] cfg, byte[] bezel, Func<bool> cancelled)
+        {
+            this.rom = rom; this.dyn = dyn; this.cfg = cfg; this.bezel = bezel; this.cancelled = cancelled;
+            elf = new Elf(elfBytes);
+            psram = Marshal.AllocHGlobal(128 * 0x10000);
+            sram = Marshal.AllocHGlobal(8 * 0x10000);
+            iram = Marshal.AllocHGlobal(0x10000);
+            Zero(psram, 128 * 0x10000); Zero(sram, 8 * 0x10000); Zero(iram, 0x10000);
+        }
+        static void Zero(IntPtr p, int n)
+        {
+            var z = new byte[0x10000];
+            for (int i = 0; i < n; i += 0x10000) Marshal.Copy(z, 0, p + i, 0x10000);
+        }
+        public void Dispose()
+        {
+            if (uc != IntPtr.Zero) { Uc.uc_close(uc); uc = IntPtr.Zero; }
+            Marshal.FreeHGlobal(psram); Marshal.FreeHGlobal(sram); Marshal.FreeHGlobal(iram);
+        }
+
+        static void Check(int e, string what)
+        {
+            if (e != 0) throw new Exception(what + ": " + Marshal.PtrToStringAnsi(Uc.uc_strerror(e)));
+        }
+        long Reg(int r) { long v = 0; Uc.uc_reg_read(uc, r, ref v); return v; }
+        void SetReg(int r, long v) { Uc.uc_reg_write(uc, r, ref v); }
+        byte[] Mem(ulong a, int n) { var b = new byte[n]; Uc.uc_mem_read(uc, a, b, (UIntPtr) n); return b; }
+        int Mem16(ulong a) { var b = Mem(a, 2); return b[0] | b[1] << 8; }
+        void Put(ulong a, byte[] b) { Uc.uc_mem_write(uc, a, b, (UIntPtr) b.Length); }
+
+        IntPtr Ps(int bank) { return psram + (bank & 127) * 0x10000; }
+        void SetWin(int i, IntPtr buf)
+        {
+            if (win[i] == buf) return;
+            ulong b = (ulong) i << 16;
+            if (win[i] != IntPtr.Zero) Uc.uc_mem_unmap(uc, b, (UIntPtr) 0x10000);
+            Check(Uc.uc_mem_map_ptr(uc, b, (UIntPtr) 0x10000, 7, buf), "map");
+            win[i] = buf;
+        }
+        void Remap()
+        {
+            SetWin(1, (ports[0xCE] & 1) != 0 ? Ps(bankRam) : sram + (bankRam & 7) * 0x10000);
+            SetWin(2, Ps(bankRom0));
+            SetWin(3, Ps(bankRom1));
+        }
+        int LB(int n) { return (((c0 << 4) | n) & segMask & 0x1FF) & 127; }
+        void LinMap()
+        {
+            for (int seg = 4; seg < 16; seg++)
+            {
+                IntPtr b = Ps(LB(seg));
+                if (lin[seg] == b) continue;
+                if (lin[seg] != IntPtr.Zero) Uc.uc_mem_unmap(uc, (ulong) seg << 16, (UIntPtr) 0x10000);
+                // (read and run only: on the cartridge a write to the linear area does nothing)
+                Check(Uc.uc_mem_map_ptr(uc, (ulong) seg << 16, (UIntPtr) 0x10000, 5, b), "map");
+                lin[seg] = b;
+            }
+        }
+
+        uint OnIn(IntPtr u, uint port, int size, IntPtr user)
+        {
+            port &= 0xFF;
+            if (port == 0x02) { Uc.uc_emu_stop(uc); return (uint) line; }
+            if (port == 0xB5) return (uint) (ports[0xB5] & 0xF0);       // (no key held)
+            if (port == 0xB4) return (uint) pend;
+            if (port == 0xE4) return (uint) (size == 2 ? segMask : segMask & 0xFF);
+            if (port == 0xC0 && size == 1) return (uint) c0;
+            uint v = ports[port];
+            return size == 2 ? v | (uint) ports[(port + 1) & 0xFF] << 8 : v;
+        }
+        void OnOut(IntPtr u, uint port, int size, uint value, IntPtr user)
+        {
+            for (int i = 0; i < size; i++)
+            {
+                int p = (int) ((port + i) & 255), v = (int) ((value >> (8 * i)) & 255);
+                if (p == 0xB6) { pend &= ~v; continue; }
+                ports[p] = (byte) v;
+                if (p == 0xC0) { c0 = v; LinMap(); }
+                switch (p)
+                {
+                    case 0xC1: case 0xD0: bankRam = (bankRam & 0xFF00) | v; break;
+                    case 0xC2: case 0xD2: bankRom0 = (bankRom0 & 0xFF00) | v; break;
+                    case 0xC3: case 0xD4: bankRom1 = (bankRom1 & 0xFF00) | v; break;
+                    case 0xD1: bankRam = (bankRam & 0xFF) | v << 8; break;
+                    case 0xD3: bankRom0 = (bankRom0 & 0xFF) | v << 8; break;
+                    case 0xD5: bankRom1 = (bankRom1 & 0xFF) | v << 8; break;
+                }
+            }
+            int q = (int) (port & 0xFF);
+            if (q >= 0xC0 && q <= 0xD5) Remap();
+            if (q == 0xE4 || q == 0xE5) { segMask = ports[0xE4] | ports[0xE5] << 8; LinMap(); }
+        }
+
+        void Retf(int pop)
+        {
+            long sp = Reg(Uc.REG_SP);
+            int ip = Mem16((ulong) sp), cs = Mem16((ulong) sp + 2);
+            SetReg(Uc.REG_SP, sp + 4 + pop);
+            SetReg(Uc.REG_CS, cs); SetReg(Uc.REG_IP, ip);
+        }
+        void Ret(int ax, int pop) { SetReg(Uc.REG_AX, ax); Retf(pop); }
+
+        void OnCode(IntPtr u, ulong addr, uint size, IntPtr user)
+        {
+            lastAddr = addr;
+            lastHlt = size == 1 && Marshal.ReadByte(MemPtr(addr)) == 0xF4;
+            string name;
+            if (!hooks.TryGetValue(addr, out name)) return;
+            long ax = Reg(Uc.REG_AX);
+            switch (name)
+            {
+                case "gb_emulate":
+                    // (the state of the image is kept there, before the game's first instruction)
+                    Put(elf.Syms["st_req"], new byte[] { 1 });
+                    return;
+                case "f_open":
+                    {
+                        byte[] pb = Mem((ulong) Reg(Uc.REG_DX), 260);
+                        int n = Array.IndexOf(pb, (byte) 0);
+                        string path = Encoding.ASCII.GetString(pb, 0, n < 0 ? 260 : n);
+                        string low = path.ToLowerInvariant();
+                        int mode = (int) (Reg(Uc.REG_CX) & 0xFF);
+                        fileIsState = false;
+                        if (path.Length == 0) { Ret(12, 0); return; }
+                        if (path.ToUpperInvariant().StartsWith("/NILESWAN/DYN/")) { Ret(4, 0); return; }
+                        if (low.EndsWith(".dyn"))
+                        {
+                            if ((mode & 0x10) == 0 && dyn == null) { Ret(4, 0); return; }
+                            // (written to at the state's keeping: dyn_save - kept nowhere)
+                            file = (byte[]) (dyn ?? new byte[0]).Clone();
+                        }
+                        else if (low.EndsWith(".cfg"))
+                        {
+                            if ((mode & 0x02) != 0) file = new byte[0];
+                            else if (cfg != null && low.EndsWith("/game.cfg")) file = cfg;
+                            else { Ret(4, 0); return; }
+                        }
+                        else if (low.EndsWith("gbbezel.bin"))
+                        {
+                            if (bezel == null) { Ret(4, 0); return; }
+                            file = bezel;
+                        }
+                        else if (low.EndsWith(".st0"))
+                        {
+                            if ((mode & 0x02) == 0) { Ret(4, 0); return; }
+                            fileIsState = true;
+                            stateFile = new List<byte>();
+                            file = new byte[0];
+                        }
+                        else if (low.Length > 4 && low.Substring(low.Length - 4, 3) == ".pf") file = new byte[0];
+                        else file = rom;
+                        Put((ulong) ax + 0xA, BitConverter.GetBytes(file.Length));
+                        filePos = 0;
+                        Ret(0, 0);
+                        return;
+                    }
+                case "f_read":
+                    {
+                        long sp = Reg(Uc.REG_SP);
+                        int n = Mem16((ulong) sp + 4), brp = Mem16((ulong) sp + 6);
+                        int k = Math.Max(0, Math.Min(n, file.Length - filePos));
+                        var d = new byte[k];
+                        Array.Copy(file, filePos, d, 0, k);
+                        filePos += k;
+                        if (k > 0) Put((ulong) Reg(Uc.REG_DX), d);
+                        Put((ulong) brp, new byte[] { (byte) k, (byte) (k >> 8) });
+                        Ret(0, 4);
+                        return;
+                    }
+                case "f_write":
+                    {
+                        long sp = Reg(Uc.REG_SP);
+                        int n = Mem16((ulong) sp + 4), bwp = Mem16((ulong) sp + 6);
+                        if (fileIsState)
+                        {
+                            byte[] d = Mem((ulong) Reg(Uc.REG_DX), n);
+                            while (stateFile.Count < filePos) stateFile.Add(0);
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (filePos + i < stateFile.Count) stateFile[filePos + i] = d[i];
+                                else stateFile.Add(d[i]);
+                            }
+                        }
+                        filePos += n;
+                        Put((ulong) bwp, new byte[] { (byte) n, (byte) (n >> 8) });
+                        Ret(0, 4);
+                        return;
+                    }
+                case "f_lseek":
+                    filePos = (int) (Reg(Uc.REG_DX) | Reg(Uc.REG_CX) << 16);
+                    Ret(0, 0);
+                    return;
+                case "f_stat":
+                    Ret(4, 0);
+                    return;
+                case "f_close":
+                    if (fileIsState)
+                    {
+                        // (what the image is made of: the state's file and the PSRAM as it is now)
+                        State = stateFile.ToArray();
+                        Psram = new byte[128 * 0x10000];
+                        Marshal.Copy(psram, Psram, 0, Psram.Length);
+                        done = true;
+                        Uc.uc_emu_stop(uc);
+                        return;
+                    }
+                    Ret(0, 0);
+                    return;
+                case "fail":
+                    {
+                        byte[] m = Mem((ulong) ((Reg(Uc.REG_DX) << 4) + ax), 24);
+                        int n = Array.IndexOf(m, (byte) 0);
+                        fail = string.Format("the plugin stopped: {0} {1:X4}", Encoding.ASCII.GetString(m, 0, n < 0 ? 24 : n), Reg(Uc.REG_CX) & 0xFFFF);
+                        Uc.uc_emu_stop(uc);
+                        return;
+                    }
+                default:
+                    Ret(0, 0);      // (f_mount, f_truncate)
+                    return;
+            }
+        }
+        IntPtr MemPtr(ulong addr)
+        {
+            int seg = (int) (addr >> 16) & 0x1F, off = (int) (addr & 0xFFFF);
+            if (seg == 0 || seg == 16) return iram + off;
+            if (seg < 4) return win[seg] + off;
+            return lin[seg & 15] + off;
+        }
+
+        bool Irq(int n)
+        {
+            long fl = Reg(Uc.REG_EFLAGS);
+            if ((fl & 0x200) == 0) return false;
+            int vec = ((ports[0xB0] & 0xF8) + n) * 4;
+            int ip = Mem16((ulong) vec), cs = Mem16((ulong) vec + 2);
+            long sp = (Reg(Uc.REG_SP) - 6) & 0xFFFF;
+            long ss = Reg(Uc.REG_SS) << 4;
+            long oip = Reg(Uc.REG_IP), ocs = Reg(Uc.REG_CS);
+            Put((ulong) (ss + sp), new byte[] { (byte) oip, (byte) (oip >> 8), (byte) ocs, (byte) (ocs >> 8), (byte) fl, (byte) (fl >> 8) });
+            SetReg(Uc.REG_SP, sp);
+            SetReg(Uc.REG_EFLAGS, fl & ~0x300L);
+            SetReg(Uc.REG_CS, cs); SetReg(Uc.REG_IP, ip);
+            halted = false;
+            return true;
+        }
+
+        public void Run()
+        {
+            Check(Uc.uc_open(4, 2, out uc), "Unicorn");
+            Check(Uc.uc_mem_map_ptr(uc, 0, (UIntPtr) 0x10000, 7, iram), "map");
+            Check(Uc.uc_mem_map_ptr(uc, 0x100000, (UIntPtr) 0x10000, 7, iram), "map");
+            LinMap();
+            foreach (var s in elf.Load) Put(s.Key, s.Value);
+            // (the path the menu leaves: every SRAM bank's E0h)
+            byte[] path = Encoding.ASCII.GetBytes("/GAME.GB\0");
+            for (int b = 0; b < 8; b++) Marshal.Copy(path, 0, sram + b * 0x10000 + 0xE0, path.Length);
+            ports[0xA0] = 0x86;
+            Remap();
+            inCb = OnIn; outCb = OnOut; codeCb = OnCode;
+            IntPtr hh;
+            Check(Uc.uc_hook_add(uc, out hh, Uc.HOOK_INSN, Marshal.GetFunctionPointerForDelegate(inCb), IntPtr.Zero, 1, 0, Uc.INS_IN), "hook");
+            Check(Uc.uc_hook_add(uc, out hh, Uc.HOOK_INSN, Marshal.GetFunctionPointerForDelegate(outCb), IntPtr.Zero, 1, 0, Uc.INS_OUT), "hook");
+            Check(Uc.uc_hook_add(uc, out hh, Uc.HOOK_CODE, Marshal.GetFunctionPointerForDelegate(codeCb), IntPtr.Zero, 1, 0, 0), "hook");
+            foreach (string n in new[] { "f_mount", "f_open", "f_read", "f_write", "f_close", "f_stat", "f_lseek", "f_truncate", "fail", "gb_emulate" })
+                if (elf.Syms.ContainsKey(n)) hooks[elf.Syms[n]] = n;
+            foreach (string n in new[] { "gb_emulate", "st_req", "f_open", "f_read", "f_close" })
+                if (!elf.Syms.ContainsKey(n)) throw new Exception("the .elf has no " + n + " (not a gbswan build with GB2WSC?)");
+            SetReg(Uc.REG_CS, 0xF000); SetReg(Uc.REG_IP, elf.Entry - 0xF0000);
+            SetReg(Uc.REG_SS, 0); SetReg(Uc.REG_SP, 0x4000);
+            long guard = 0;
+            while (fail == null && !done)
+            {
+                if ((++guard & 0x3FFF) == 0 && cancelled != null && cancelled()) throw new Exception("cancelled");
+                if (frame > 400000) throw new Exception("the plugin never kept its state");
+                if (!halted)
+                {
+                    ulong at = (ulong) ((Reg(Uc.REG_CS) << 4) + Reg(Uc.REG_IP));
+                    lastHlt = false;
+                    int e = Uc.uc_emu_start(uc, at, 0xFFFFFFFF, 0, (UIntPtr) LineInsns);
+                    if (done || fail != null) break;
+                    if (e != 0)
+                        throw new Exception(string.Format("the plugin's run stopped: {0} at {1:X4}:{2:X4}", Marshal.PtrToStringAnsi(Uc.uc_strerror(e)),
+                            Reg(Uc.REG_CS), Reg(Uc.REG_IP)));
+                    ulong now = (ulong) ((Reg(Uc.REG_CS) << 4) + Reg(Uc.REG_IP));
+                    // (Unicorn stops after a HLT: wait for an interrupt)
+                    if (lastHlt && ((now - 1) & 0xFFFFF) == (lastAddr & 0xFFFFF)) halted = true;
+                }
+                line = (line + 1) % (ports[0x16] != 0 ? ports[0x16] + 1 : 159);
+                if (line == 144) { pend |= 0x40; frame++; }
+                if (line == ports[3]) pend |= 0x10;
+                int en = pend & ports[0xB2];
+                for (int n = 7; n >= 0; n--)
+                    if ((en >> n & 1) != 0) { Irq(n); break; }
+            }
+            if (fail != null) throw new Exception(fail);
+            GC.KeepAlive(inCb); GC.KeepAlive(outCb); GC.KeepAlive(codeCb);
+        }
+    }
+
+    // tools/gb_scan.py's static walk, its three tiers
+    public static class FullScan
+    {
+        static readonly int[] Len = MakeLen();
+        static int[] MakeLen()
+        {
+            var t = new int[256];
+            for (int i = 0; i < 256; i++) t[i] = 1;
+            foreach (int o in new int[] { 0x06, 0x0E, 0x16, 0x1E, 0x26, 0x2E, 0x36, 0x3E, 0x18, 0x20, 0x28, 0x30, 0x38,
+                0xC6, 0xCE, 0xD6, 0xDE, 0xE6, 0xEE, 0xF6, 0xFE, 0xE0, 0xF0, 0xE8, 0xF8, 0xCB, 0x10 }) t[o] = 2;
+            foreach (int o in new int[] { 0x01, 0x11, 0x21, 0x31, 0x08, 0xC2, 0xC3, 0xCA, 0xD2, 0xDA, 0xC4, 0xCC, 0xCD, 0xD4, 0xDC,
+                0xEA, 0xFA }) t[o] = 3;
+            return t;
+        }
+        static bool Illegal(int op)
+        {
+            switch (op)
+            {
+                case 0xD3: case 0xDB: case 0xDD: case 0xE3: case 0xE4: case 0xEB: case 0xEC: case 0xED: case 0xF4: case 0xFC: case 0xFD:
+                    return true;
+            }
+            return false;
+        }
+        static bool In(int op, params int[] set) { return Array.IndexOf(set, op) >= 0; }
+
+        sealed class Rom
+        {
+            public byte[] d; public int banks;
+            public int At(int bank, int pc)
+            {
+                int a = pc < 0x4000 ? pc : pc < 0x8000 ? bank * 0x4000 + pc - 0x4000 : -1;
+                return a >= 0 && a < d.Length ? d[a] : -1;
+            }
+        }
+        static long K(int pc, int b) { return (long) b << 16 | (uint) pc; }
+
+        // does the routine at t (bank 0) write A to 2000h-3FFFh before its first RET?
+        static bool Switcher(Rom rom, int t)
+        {
+            int hl = -1;
+            for (int n = 0; n < 16; n++)
+            {
+                int op = rom.At(0, t);
+                if (op < 0 || Illegal(op) || t >= 0x4000) return false;
+                int ln = Len[op];
+                int nn = Math.Max(0, rom.At(0, t + 1)) | Math.Max(0, rom.At(0, t + 2)) << 8;
+                if (op == 0xEA && nn >= 0x2000 && nn < 0x4000) return true;
+                if (op == 0x21) hl = nn;
+                if (op == 0x77 && hl >= 0x2000 && hl < 0x4000) return true;
+                if (In(op, 0xC9, 0xD9, 0xC3, 0x18, 0xE9) || (op & 0xC7) == 0xC7) return false;
+                t += ln;
+            }
+            return false;
+        }
+
+        static List<long> Walk(Rom rom, List<long> roots, HashSet<long> ends)
+        {
+            var starts = new List<long>();
+            var seen = new HashSet<long>();
+            var todo = new Queue<long>(roots);
+            foreach (long r in roots) { seen.Add(r); starts.Add(r); }
+            Action<int, int> add = (pc, bank) =>
+            {
+                if (pc >= 0x8000) return;
+                int b = pc < 0x4000 ? 0 : bank;
+                if (b <= 0 && pc >= 0x4000) return;
+                if (b >= rom.banks) return;
+                if (seen.Add(K(pc, b))) { starts.Add(K(pc, b)); todo.Enqueue(K(pc, b)); }
+            };
+            while (todo.Count > 0)
+            {
+                long k = todo.Dequeue();
+                int pc = (int) (k & 0xFFFF), bank = (int) (k >> 16);
+                int a = -1, hl = -1, cur = bank;
+                for (int n = 0; n < 4096; n++)
+                {
+                    int op = rom.At(bank, pc);
+                    if (op < 0 || Illegal(op)) break;
+                    int ln = Len[op];
+                    int b1 = ln > 1 ? rom.At(bank, pc + 1) : 0, b2 = ln > 2 ? rom.At(bank, pc + 2) : 0;
+                    if (b1 < 0 || b2 < 0) break;
+                    int nn = b1 | b2 << 8, nxt = pc + ln;
+                    if (op == 0x3E) a = b1;
+                    else if (op == 0xAF) a = 0;
+                    else if (op == 0x21) hl = nn;
+                    else if (op == 0xEA && nn >= 0x2000 && nn < 0x4000 && a >= 0) cur = a != 0 ? Math.Max(1, a & 0x7F) : 1;
+                    else if (op == 0x77 && hl >= 0x2000 && hl < 0x4000 && a >= 0) cur = Math.Max(1, a & 0x7F);
+                    else if (op == 0x36 && hl >= 0x2000 && hl < 0x4000) cur = Math.Max(1, b1 & 0x7F);
+                    else
+                    {
+                        if (In(op, 0x3C, 0x3D, 0x0A, 0x1A, 0x2A, 0x3A, 0x7E, 0xF0, 0xFA, 0xF2, 0xF1, 0x1F, 0x17, 0x0F, 0x07, 0x2F, 0x27)
+                            || (op >= 0x78 && op <= 0x7F) || (op >= 0x80 && op < 0xB8) || In(op, 0xC6, 0xCE, 0xD6, 0xDE, 0xE6, 0xEE, 0xF6))
+                            a = -1;
+                        if (In(op, 0x22, 0x2A, 0x32, 0x3A, 0x23, 0x2B, 0x29, 0x09, 0x19, 0x39, 0xE1, 0xF8, 0x2C, 0x2D, 0x24, 0x25, 0x2E, 0x26)
+                            || (op >= 0x60 && op <= 0x6F))
+                            hl = -1;
+                        if (op == 0xCB && (b1 & 7) == 7) a = -1;
+                    }
+                    if (In(op, 0xC3, 0xCD, 0xC2, 0xCA, 0xD2, 0xDA, 0xC4, 0xCC, 0xD4, 0xDC))
+                    {
+                        int tb = nn >= 0x4000 && pc >= 0x4000 && cur == bank ? bank : cur;
+                        if (nn >= 0x4000 && pc < 0x4000 && cur == 0) tb = -1;
+                        add(nn, tb);
+                        if (op == 0xC3) { ends.Add(K(nxt, bank)); break; }
+                        add(nxt, bank);
+                        if (In(op, 0xCD, 0xC4, 0xCC, 0xD4, 0xDC))
+                        {
+                            if (nn < 0x4000 && a >= 0 && Switcher(rom, nn)) cur = Math.Max(1, a & 0x7F);
+                            a = -1; hl = -1;
+                        }
+                    }
+                    else if (In(op, 0x18, 0x20, 0x28, 0x30, 0x38))
+                    {
+                        add((nxt + (b1 > 127 ? b1 - 256 : b1)) & 0xFFFF, bank);
+                        if (op == 0x18) { ends.Add(K(nxt, bank)); break; }
+                        add(nxt, bank);
+                    }
+                    else if ((op & 0xC7) == 0xC7) { add(op & 0x38, 0); add(nxt, bank); a = -1; hl = -1; }
+                    else if (In(op, 0xC9, 0xD9, 0xE9)) { ends.Add(K(nxt, bank)); break; }
+                    else if (In(op, 0xC0, 0xC8, 0xD0, 0xD8, 0x76, 0x10)) add(nxt, bank);
+                    else if (op == 0xFB)
+                    {
+                        int o2 = rom.At(bank, nxt);
+                        if (o2 >= 0 && !Illegal(o2)) add(nxt + Len[o2], bank);
+                    }
+                    pc = nxt;
+                    if (pc >= 0x8000 || (pc == 0x4000 && bank == 0)) break;
+                }
+            }
+            return starts;
+        }
+
+        // the blocks (pc | key << 16), the likelier first: by tier, bank 0's, then the others
+        public static List<uint> Blocks(byte[] data, int tiers)
+        {
+            var rom = new Rom { d = data, banks = Math.Max(2, (data.Length + 0x3FFF) >> 14) };
+            var roots = new List<long> { K(0x100, 0), K(0x40, 0), K(0x48, 0), K(0x50, 0), K(0x58, 0), K(0x60, 0) };
+            // (the banks a 16-bit value is found in, as two bytes anywhere: a bit each, 256 banks)
+            var words = new byte[65536 * 32];
+            for (int i = 0; i < data.Length - 1; i++)
+            {
+                int w = data[i] | data[i + 1] << 8, b = (i >> 14) & 255;
+                words[w * 32 + (b >> 3)] |= (byte) (1 << (b & 7));
+            }
+            Func<int, int, bool> pointed = (pc, b) =>
+            {
+                if (pc < 0x4000)
+                {
+                    for (int i = 0; i < 32; i++) if (words[pc * 32 + i] != 0) return true;
+                    return false;
+                }
+                return (words[pc * 32] & 1) != 0 || (b < 256 && (words[pc * 32 + (b >> 3)] >> (b & 7) & 1) != 0);
+            };
+            var tier = new Dictionary<long, int>();
+            var rootSet = new HashSet<long>(roots);
+            List<long> found;
+            bool rawDone = false;
+            int stage = 0;
+            for (;;)
+            {
+                var ends = new HashSet<long>();
+                found = Walk(rom, roots, ends);
+                foreach (long x in found) if (!tier.ContainsKey(x)) tier[x] = stage;
+                var fs = new HashSet<long>(found);
+                var fresh = new List<long>();
+                foreach (long e in ends)
+                {
+                    int pc = (int) (e & 0xFFFF), b = (int) (e >> 16);
+                    if (pc < 0x8000 && !fs.Contains(e) && !rootSet.Contains(e) && pointed(pc, b)) fresh.Add(e);
+                }
+                fresh.Sort();
+                if (fresh.Count > 0) stage = Math.Max(stage, 1);
+                if (fresh.Count == 0 && !rawDone)
+                {
+                    rawDone = true;
+                    stage = 2;
+                    var d = data;
+                    for (int i = 0; i < d.Length - 3; i++)
+                    {
+                        int o = d[i];
+                        int j = i + (o == 0xC9 || o == 0xD9 ? 1 : o == 0xC3 ? 3 : o == 0x18 ? 2 : 0);
+                        if (j == i || (j >> 14) != (i >> 14)) continue;
+                        int b = j >> 14;
+                        int pc = b == 0 ? j : 0x4000 + (j & 0x3FFF);
+                        long key = K(pc, b);
+                        if (fs.Contains(key) || rootSet.Contains(key)) continue;
+                        if (!pointed(pc, b)) continue;
+                        int k = pc;
+                        bool ok = true;
+                        for (int n = 0; n < 4; n++)
+                        {
+                            int q = rom.At(b, k);
+                            if (q < 0 || Illegal(q) || q == 0xFF) { ok = false; break; }
+                            k += Len[q];
+                        }
+                        if (ok) fresh.Add(key);
+                    }
+                }
+                if (fresh.Count == 0) break;
+                foreach (long e in fresh) if (rootSet.Add(e)) roots.Add(e);
+            }
+            var list = new List<long>();
+            var once = new HashSet<long>();
+            foreach (long x in found) if (once.Add(x) && tier[x] <= tiers) list.Add(x);
+            list.Sort((x, y) =>
+            {
+                int c = tier[x].CompareTo(tier[y]);
+                if (c != 0) return c;
+                int px = (int) (x & 0xFFFF), py = (int) (y & 0xFFFF);
+                c = (px >= 0x4000).CompareTo(py >= 0x4000);
+                if (c != 0) return c;
+                c = (x >> 16).CompareTo(y >> 16);
+                return c != 0 ? c : px.CompareTo(py);
+            });
+            var res = new List<uint>();
+            foreach (long x in list)
+            {
+                int pc = (int) (x & 0xFFFF), b = (int) (x >> 16);
+                res.Add((uint) (pc | ((pc >= 0x4000 ? b : 0) + 1) << 16));
+            }
+            return res;
+        }
+    }
+
+    public static class Gb2WscBuilder
+    {
+        // 1.p and the patch of SwanShellDX's gbswan series it is of
+        public const string Version = "1.p447";
+        static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
+        const int LinFirst = 0x74, LinBanks = 10, Home = 7;
+        const int SegRoom = 0xF000 - 0x1700, Block = 140;
+
+        public static string UnicornVersion() { return Uc.Version(); }
+
+        static string BuildDate(byte[] d)
+        {
+            // "Mmm dd yyyyhh:mm:ss" (the plugin's __DATE__ __TIME__)
+            for (int i = 0; i + 19 <= d.Length; i++)
+            {
+                if (d[i] < 'A' || d[i] > 'Z' || d[i + 3] != ' ' || d[i + 6] != ' ' || d[i + 13] != ':' || d[i + 16] != ':') continue;
+                bool ok = d[i + 1] >= 'a' && d[i + 1] <= 'z' && d[i + 2] >= 'a' && d[i + 2] <= 'z' && (d[i + 4] == ' ' || (d[i + 4] >= '0' && d[i + 4] <= '9'));
+                foreach (int k in new[] { 5, 7, 8, 9, 10, 11, 12, 14, 15, 17, 18 })
+                    if (d[i + k] < '0' || d[i + k] > '9') ok = false;
+                if (ok) return Encoding.ASCII.GetString(d, i, 19);
+            }
+            return null;
+        }
+        static int Find(byte[] d, byte[] p, out int count)
+        {
+            int first = -1;
+            count = 0;
+            for (int i = 0; i + p.Length <= d.Length; i++)
+            {
+                int k = 0;
+                while (k < p.Length && d[i + k] == p[k]) k++;
+                if (k == p.Length) { if (first < 0) first = i; count++; }
+            }
+            return first;
+        }
+        static int Pow2(int x)
+        {
+            foreach (int v in RomSizes) if (v >= x && (v & (v - 1)) == 0) return v <= 64 ? v : -1;
+            return -1;
+        }
+        static uint Marker(int hi, int n) { return (uint) (0xFFFF | (hi | n) << 16); }
+
+        sealed class Plan { public List<uint> List; public List<int> Regs = new List<int>(); public int Size, Lost; }
+
+        // tools/gb2wsc.py, regions_plan
+        static Plan MakePlan(List<uint> rom0, List<KeyValuePair<int, List<uint>>> banks, int romBanks, double fill, int force, List<uint> given, int prio)
+        {
+            var p = new Plan();
+            var order = new Dictionary<uint, int>();
+            for (int i = 0; i < given.Count; i++) order[given[i]] = i;
+            var flat = new List<uint>(rom0);
+            foreach (var kv in banks) flat.AddRange(kv.Value);
+            int perSeg = (int) (SegRoom * fill) / Block;
+            if (force == 0 && flat.Count <= 7 * perSeg)
+            {
+                p.List = flat;
+                p.Size = Pow2(romBanks + LinBanks + 3);
+                if (p.Size < 0) throw new Exception("the game is too big for an image of 4 MiB");
+                return p;
+            }
+            int nReg = 0, size = 0;
+            List<int> regs = null;
+            for (int n = 1; n < 5; n++)
+            {
+                int s = Pow2(romBanks + LinBanks + 8 * (n - 1) + 3);
+                if (s < 0) break;
+                var free = new List<int>();
+                for (int c = 0; c < Home; c++) if (c * 16 + 4 >= s) free.Add(c);
+                if (free.Count < n - 1) break;
+                nReg = n; size = s;
+                regs = free.GetRange(0, n - 1);
+                regs.Add(Home);
+            }
+            if (nReg == 0) throw new Exception("no room for the regions");
+            if (force != 0)
+            {
+                int m = Math.Min(force, nReg);
+                regs = regs.GetRange(regs.Count - m, m);
+                nReg = m;
+            }
+            int p0 = 0;
+            foreach (uint e in rom0) if (order[e] < prio) p0++;
+            int px = Math.Min(prio, given.Count) - p0;
+            int nx = flat.Count - rom0.Count, k = 1;
+            long best = long.MinValue;
+            for (int c = 1; c < 7; c++)
+            {
+                // (the most blocks in; of two the same, the fewer first-area segments)
+                // (first the blocks that count most - the first prio given:
+                // the run's, the played ones - then the walk's)
+                long v = ((long) (Math.Min(p0, c * perSeg) + Math.Min(px, nReg * (7 - c) * perSeg)) * 100000
+                    + Math.Min(rom0.Count, c * perSeg) + Math.Min(nx, nReg * (7 - c) * perSeg)) * 16 - c;
+                if (v > best) { best = v; k = c; }
+            }
+            int own = (7 - k) * perSeg;
+            var groups = new List<List<uint>>();
+            if (force != 0)
+            {
+                for (int i = 0; i < nReg; i++) groups.Add(new List<uint>());
+                for (int i = 0; i < banks.Count; i++) groups[i % nReg].AddRange(banks[i].Value);
+            }
+            else
+            {
+                var cur = new List<uint>();
+                foreach (var kv in banks)
+                {
+                    if (cur.Count > 0 && cur.Count + kv.Value.Count > own) { groups.Add(cur); cur = new List<uint>(); }
+                    cur.AddRange(kv.Value);
+                }
+                if (cur.Count > 0) groups.Add(cur);
+                if (groups.Count > nReg)
+                {
+                    // (more than the regions hold: the banks dealt out, the
+                    // biggest first to the emptiest region, and in each
+                    // region the blocks in the order they were given - the
+                    // run's, the played ones, the walk's by tier - so that
+                    // what is left out is the last)
+                    groups = new List<List<uint>>();
+                    for (int i = 0; i < nReg; i++) groups.Add(new List<uint>());
+                    var sorted = new List<KeyValuePair<int, List<uint>>>(banks);
+                    sorted.Sort((x, y) => x.Value.Count != y.Value.Count ? y.Value.Count.CompareTo(x.Value.Count) : x.Key.CompareTo(y.Key));
+                    foreach (var kv in sorted)
+                    {
+                        var min = groups[0];
+                        foreach (var g in groups) if (g.Count < min.Count) min = g;
+                        min.AddRange(kv.Value);
+                    }
+                    foreach (var g in groups) g.Sort((x, y) => order[x].CompareTo(order[y]));
+                }
+            }
+            p.Lost = Math.Max(0, rom0.Count - k * perSeg);
+            for (int i = 0; i < groups.Count; i++) p.Lost += i < nReg ? Math.Max(0, groups[i].Count - own) : groups[i].Count;
+            p.List = new List<uint> { Marker(0xFD00, 5 + k) };
+            p.List.AddRange(rom0);
+            if (groups.Count < nReg) regs = regs.GetRange(regs.Count - groups.Count, groups.Count);
+            for (int i = 0; i < regs.Count && i < groups.Count; i++)
+            {
+                p.List.Add(Marker(0xFE00, regs[i]));
+                p.List.AddRange(groups[i]);
+            }
+            p.Regs = regs;
+            p.Size = size;
+            return p;
+        }
+
+        static IEnumerable<uint> ReadDyn(string path)
+        {
+            byte[] b = File.ReadAllBytes(path);
+            if (b.Length < 4 || b[0] != 'G' || b[1] != 'D' || b[2] != 'Y' || (b[3] != '1' && b[3] != 'A')) throw new Exception(Path.GetFileName(path) + ": not a gbswan .dyn");
+            for (int i = 4; i + 4 <= b.Length; i += 4)
+            {
+                if (b[i] == 0xFF && b[i + 1] == 0xFF && b[i + 3] >= 0xFD) continue;    // (an older list's markers)
+                yield return (uint) (b[i] | b[i + 1] << 8 | b[i + 2] << 16 | b[i + 3] << 24);
+            }
+        }
+        static byte[] DynBytes(char kind, List<uint> l)
+        {
+            var b = new byte[4 + l.Count * 4];
+            b[0] = (byte) 'G'; b[1] = (byte) 'D'; b[2] = (byte) 'Y'; b[3] = (byte) kind;
+            for (int i = 0; i < l.Count; i++)
+            {
+                b[4 + i * 4] = (byte) l[i]; b[5 + i * 4] = (byte) (l[i] >> 8); b[6 + i * 4] = (byte) (l[i] >> 16); b[7 + i * 4] = (byte) (l[i] >> 24);
+            }
+            return b;
+        }
+
+        public static BuildResult Build(string romPath, string outPath, BuildOptions o, Func<bool> cancelled, Action<string> note)
+        {
+            var res = new BuildResult { Rom = romPath, Out = outPath };
+            try
+            {
+                Run(romPath, outPath, o, cancelled, note ?? (s => { }), res);
+            }
+            catch (DllNotFoundException)
+            {
+                res.Error = "unicorn.dll not found beside the program (64-bit, Unicorn 2)";
+            }
+            catch (Exception e)
+            {
+                res.Error = e.Message;
+            }
+            return res;
+        }
+
+        static void Run(string romPath, string outPath, BuildOptions o, Func<bool> cancelled, Action<string> note, BuildResult res)
+        {
+            byte[] plugin = File.ReadAllBytes(o.Plugin), elf = File.ReadAllBytes(o.Elf), rom = File.ReadAllBytes(romPath);
+            string why = GbMachine.Check(rom);
+            if (why != null) throw new Exception(why);
+            if (rom[0x143] == 0xC0) throw new Exception("for the Game Boy Color only: gbswan does not run it (gbcswan's images are to come)");
+            string bd = BuildDate(plugin);
+            if (bd == null || bd != BuildDate(elf)) throw new Exception("the .elf and the .BIN are not of the same build");
+            if (plugin.Length > 0x20000) throw new Exception("the plugin is over 128 KiB");
+            byte[] tagOff = Encoding.ASCII.GetBytes("GB2WSC1-TAG:off"), tagOn = Encoding.ASCII.GetBytes("GB2WSC1-TAG:on\0");
+            int cnt, tag = Find(plugin, tagOff, out cnt);
+            if (cnt != 1) throw new Exception("no aot_tag in the plugin (a plugin before patch 444?)");
+            plugin = (byte[]) plugin.Clone();
+            Array.Copy(tagOn, 0, plugin, tag, tagOn.Length);
+            string name = Path.GetFileNameWithoutExtension(romPath);
+
+            // the blocks, once each, in their order
+            var blocks = new List<uint>();
+            var seen = new HashSet<uint>();
+            Action<IEnumerable<uint>> take = l => { foreach (uint e in l) if ((e >> 16) != 0 && seen.Add(e)) blocks.Add(e); };
+            int nPrio = 0;      // (the blocks that count most: the run's and the played ones; of lists given, the first's)
+            if (o.DynFiles != null)
+            {
+                foreach (string f in o.DynFiles) { take(ReadDyn(f)); if (nPrio == 0) nPrio = blocks.Count; }
+            }
+            else
+            {
+                var run = new List<uint>();
+                for (int pass = 0; pass < Math.Max(1, o.Passes); pass++)
+                {
+                    if (cancelled != null && cancelled()) throw new Exception("cancelled");
+                    var g = new GbMachine(rom, false);
+                    var rec = new BlockRecorder(g);
+                    g.Rec = rec;
+                    var keys = new KeyPattern(pass);
+                    for (int f = 0; f < o.Frames; f++)
+                    {
+                        if ((f & 255) == 0 && cancelled != null && cancelled()) throw new Exception("cancelled");
+                        g.SetKeys(keys.At(f));
+                        g.RunFrame();
+                        if (g.Locked) break;
+                    }
+                    run.AddRange(rec.Order);
+                }
+                take(run);
+                int nRun = blocks.Count;
+                string beside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(romPath)), name + ".dyn");
+                if (o.UseOld && File.Exists(beside))
+                {
+                    try { take(ReadDyn(beside)); } catch (Exception) { }
+                }
+                int nOld = blocks.Count - nRun;
+                nPrio = blocks.Count;
+                var stat = o.Tiers >= 0 ? FullScan.Blocks(rom, o.Tiers) : new List<uint>();
+                take(stat);
+                note(string.Format("{0}: {1} blocks (run {2}, played {3}, static {4})", name, blocks.Count, nRun, nOld, blocks.Count - nRun - nOld));
+                if (o.ListsDir != null)
+                {
+                    Directory.CreateDirectory(o.ListsDir);
+                    File.WriteAllBytes(Path.Combine(o.ListsDir, name + ".all.dyn"), DynBytes('1', blocks));
+                    File.WriteAllBytes(Path.Combine(o.ListsDir, name + ".prio.dyn"), DynBytes('1', blocks.GetRange(0, nPrio)));
+                    File.WriteAllBytes(Path.Combine(o.ListsDir, name + ".static.dyn"), DynBytes('1', stat));
+                }
+            }
+
+            int romBanks = (rom.Length + 0xFFFF) >> 16;
+            var rom0 = new List<uint>();
+            var banks = new List<KeyValuePair<int, List<uint>>>();
+            var byKey = new Dictionary<int, List<uint>>();
+            foreach (uint e in blocks)
+            {
+                if ((e & 0xFFFF) < 0x4000) { rom0.Add(e); continue; }
+                int key = (int) (e >> 16);
+                List<uint> l;
+                if (!byKey.TryGetValue(key, out l)) { l = new List<uint>(); byKey[key] = l; banks.Add(new KeyValuePair<int, List<uint>>(key, l)); }
+                l.Add(e);
+            }
+            byte[] bezel = o.Bezel != null && File.Exists(o.Bezel) ? File.ReadAllBytes(o.Bezel) : null;
+            double fill = o.Fill;
+            Plan plan = null;
+            byte[] ps = null, st = null;
+            var doneSet = new HashSet<uint>();
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                plan = MakePlan(rom0, banks, romBanks, fill, o.Regions, blocks, nPrio);
+                using (var b = new Builder(elf, rom, DynBytes('A', plan.List), o.Cfg, bezel, cancelled))
+                {
+                    b.Run();
+                    ps = b.Psram; st = b.State;
+                }
+                // (each region's table, bank n4h: 8192 places of pc, key, off, seg)
+                doneSet.Clear();
+                var tabs = new List<int> { Home };
+                foreach (int c in plan.Regs) if (c != Home) tabs.Add(c);
+                foreach (int c in tabs)
+                {
+                    int t = (c * 16 + 4) << 16;
+                    for (int i = 0; i < 0x10000; i += 8)
+                        if ((ps[t + i + 2] | ps[t + i + 3]) != 0)
+                            doneSet.Add((uint) (ps[t + i] | ps[t + i + 1] << 8 | ps[t + i + 2] << 16 | ps[t + i + 3] << 24));
+                }
+                int have = 0;
+                foreach (uint e in blocks) if (doneSet.Contains(e)) have++;
+                res.Done = have;
+                int lost = blocks.Count - have;
+                if (plan.Regs.Count == 0 || lost <= plan.Lost + blocks.Count / 20 || fill <= 0.55) break;
+                fill -= 0.15;
+                note(string.Format("{0}: {1} blocks left out: the regions again, {2}% full", name, lost, (int) (fill * 100)));
+            }
+            if (st == null || st.Length < 16 || st[0] != 'G' || st[1] != 'B' || st[2] != 'S' || st[3] != 'T') throw new Exception("no state was kept");
+
+            int nb = plan.Size;
+            var img = new byte[nb << 16];
+            for (int i = 0; i < img.Length; i++) img[i] = 0xFF;
+            Array.Copy(rom, img, rom.Length);
+            var secs = new List<byte>();
+            int at = romBanks, nsec = 0;
+            Array.Copy(ps, (Home * 16 + 4) << 16, img, at << 16, LinBanks << 16);
+            secs.AddRange(new byte[] { (byte) at, 4, LinBanks }); nsec++; at += LinBanks;
+            foreach (int c in plan.Regs)
+            {
+                if (c == Home) continue;
+                Array.Copy(ps, (c * 16 + 4) << 16, img, at << 16, 8 << 16);
+                secs.AddRange(new byte[] { (byte) at, (byte) (c * 16 + 4), 8 }); nsec++; at += 8;
+            }
+            if (at > nb - 3) throw new Exception("the image has no room for its sections");
+            var desc = new List<byte>(Encoding.ASCII.GetBytes("GB2WSC1\0"));
+            for (int i = 0; i < 16; i++) desc.Add(st[i]);
+            desc.AddRange(BitConverter.GetBytes(rom.Length));
+            desc.Add((byte) nsec);
+            desc.AddRange(secs);
+            desc.CopyTo(img, (nb - 3) << 16);
+            Array.Copy(plugin, 0, img, img.Length - plugin.Length, plugin.Length);
+            // the footer: this image's size, SRAM for a game with a battery, the checksum
+            bool batt = Array.IndexOf(new byte[] { 0x03, 0x06, 0x09, 0x0D, 0x0F, 0x10, 0x13, 0x1B, 0x1E, 0x22, 0xFF }, rom[0x147]) >= 0;
+            int f0 = img.Length - 16;
+            img[f0 + 10] = (byte) Array.IndexOf(RomSizes, nb);
+            img[f0 + 11] = (byte) (batt ? 0x02 : 0x00);
+            int sum = 0;
+            for (int i = 0; i < img.Length - 2; i++) sum += img[i];
+            img[img.Length - 2] = (byte) sum; img[img.Length - 1] = (byte) (sum >> 8);
+            string dir = Path.GetDirectoryName(outPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllBytes(outPath, img);
+            res.Given = blocks.Count;
+            res.SizeKb = img.Length >> 10;
+            res.RomKb = rom.Length >> 10;
+            var sb = new StringBuilder();
+            foreach (int c in plan.Regs) sb.Append(sb.Length > 0 ? " " : "").Append(c.ToString("X")).Append('h');
+            res.Regions = sb.ToString();
+        }
+    }
+}

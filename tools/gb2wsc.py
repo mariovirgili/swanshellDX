@@ -74,6 +74,7 @@ def main():
 
     # the .dyn files' blocks, once each, in their order
     seen, blocks = set(), []
+    n_first = 0         # (the first file's blocks: the ones that count most)
     for d in a.dyn:
         b = open(d, 'rb').read()
         if b[:4] not in (b'GDY1', b'GDYA'):
@@ -85,6 +86,7 @@ def main():
             if b[i:i + 2] == b'\xff\xff' and b[i + 3] >= 0xFD: continue
             if b[i:i + 4] not in seen:
                 seen.add(b[i:i + 4]); blocks.append(b[i:i + 4])
+        if d is a.dyn[0]: n_first = len(blocks)
 
     # (a folder of its own: inside --keep, never the files already there)
     if a.keep:
@@ -101,7 +103,7 @@ def main():
         if pc >= 0x4000: banks.setdefault(key, []).append(e)
     fill = a.fill
     for attempt in range(3):
-        lst, regs, img_banks, planned = regions_plan(rom0, banks, rom_banks, fill, a.regions)
+        lst, regs, img_banks, planned = regions_plan(rom0, banks, rom_banks, fill, a.regions, blocks, n_first)
         dyn = os.path.join(tmp, 'game.dyn')
         # ("GDYA": the builder's list - gb_main.c translates it all, nothing
         # taken for sure of the cartridge's RAM; FFFFh, FE00h + n: the blocks
@@ -178,11 +180,12 @@ def main():
 # bytes on average for Bugs Bunny Crazy Castle 2's first area)
 SEG_ROOM = 0xF000 - 0x1700
 BLOCK = 140
-def regions_plan(rom0, banks, rom_banks, fill, force):
+def regions_plan(rom0, banks, rom_banks, fill, force, given, prio):
     """the list for the builder, the regions (port C0h values, the plugin's
     own last), the image's size in 64 KiB banks and the blocks the plan
     leaves out"""
     flat = rom0 + [e for v in banks.values() for e in v]
+    order = {e: i for i, e in enumerate(given)}
     per_seg = int(SEG_ROOM * fill) // BLOCK
     # (all in the plugin's own region: seven segments, as milestone 1)
     if not force and len(flat) <= 7 * per_seg:
@@ -204,7 +207,12 @@ def regions_plan(rom0, banks, rom_banks, fill, force):
     nx = len(flat) - len(rom0)
     # the first area's segments (every region's: k of the seven) against
     # the regions' own: the most blocks in
-    k = max(range(1, 7), key=lambda k: (min(len(rom0), k * per_seg) + min(nx, n_reg * (7 - k) * per_seg), -k))
+    # (first the blocks that count most - the first prio given: the run's,
+    # the played ones - then the walk's)
+    p0 = sum(1 for e in rom0 if order[e] < prio)
+    px = min(prio, len(given)) - p0
+    k = max(range(1, 7), key=lambda k: (min(p0, k * per_seg) + min(px, n_reg * (7 - k) * per_seg),
+                                        min(len(rom0), k * per_seg) + min(nx, n_reg * (7 - k) * per_seg), -k))
     own = (7 - k) * per_seg
     groups, cur = [], []
     if force:
@@ -217,9 +225,16 @@ def regions_plan(rom0, banks, rom_banks, fill, force):
                 groups.append(cur); cur = []
             cur += v
         if cur: groups.append(cur)
+        if len(groups) > n_reg:
+            # (more than the regions hold: the banks dealt out, the biggest
+            # first to the emptiest region, and in each region the blocks
+            # in the order they were given - the run's, the played ones,
+            # the walk's by tier - so that what is left out is the last)
+            groups = [[] for _ in range(n_reg)]
+            for key, v in sorted(banks.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+                min(groups, key=len).extend(v)
+            for g in groups: g.sort(key=order.get)
     lost = max(0, len(rom0) - k * per_seg) + sum(max(0, len(g) - own) for g in groups[:n_reg]) + sum(len(g) for g in groups[n_reg:])
-    if len(groups) > n_reg:
-        print('%d groups of banks for %d regions: the rest left out' % (len(groups), n_reg))
     lst = [struct.pack('<HH', 0xFFFF, 0xFD00 | (5 + k))] + list(rom0)
     regs = regs[len(regs) - min(n_reg, len(groups)):] if len(groups) < n_reg else regs
     for c0, g in zip(regs, groups):

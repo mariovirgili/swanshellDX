@@ -29,7 +29,7 @@ namespace GbDyn
 
         public MainForm()
         {
-            Text = "GbDyn - .dyn files for gbswan and gbcswan";
+            Text = "GbDyn " + DynCompiler.Version + " - .dyn files for gbswan and gbcswan";
             ClientSize = new Size(760, 600);
             MinimumSize = new Size(560, 460);
             Font = new Font("Segoe UI", 9f);

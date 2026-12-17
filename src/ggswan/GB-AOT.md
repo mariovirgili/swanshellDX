@@ -190,6 +190,20 @@ and a stack in the work RAM's echo (E000h-FDFFh: the internal RAM's
 
 Not yet: joins written before the game runs (flash), the plain cartridge.
 
+## GB2WSC.exe (patch 447)
+
+`tools/gb2wsc`: the builder as a Windows program with a window (C# 5,
+`build.bat`, the csc of .NET Framework 4), `unicorn.dll` beside it in
+place of Python's Unicorn: the part of `gbrun.py` the builder needs, the
+static walk's three tiers, `regions_plan`, the image. From the same lists
+it writes the image `tools/gb2wsc.py` writes, byte for byte (Super Mario
+Land, Castlevania Legends), in seconds (the hooks are compiled code). The
+plugin's settings the image starts with are given to the plugin as its
+`.cfg` while it builds. When the regions cannot hold everything, the
+plan keeps the blocks that count most (the run's, the played ones): the
+banks dealt out over the regions and each region's blocks in the order
+given, the first area's share chosen for them first.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:
