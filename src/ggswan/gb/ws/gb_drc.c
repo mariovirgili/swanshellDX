@@ -741,7 +741,9 @@ static void dyn_const_site(uint16_t target, uint8_t has_cyc) {
 static uint16_t loop_body;  // in a block that starts with a call for a whole loop: where the loop's own code starts (0: no such call)
 // leave for a known address; link: the dispatcher may join the jump to
 // the block there
+static void aot_want(uint16_t target);
 static void exit_to(uint16_t target, uint8_t extra) {
+    if (drc_aot == 2) aot_want(target);
     mat();
     uint8_t link = in_ram ? target == blk_pc : (target < 0x4000 || (blk_pc >= 0x4000 && target >= 0x4000 && target < 0x8000));
     if (!(link && !in_ram && !after_ei && nst >= 0 && nst != nmem && n_dead(target))) nflush();
@@ -2701,6 +2703,24 @@ static blk_t __far *translate(uint16_t pc, uint16_t key);
 // one whose places in the table are all taken (no flush here). 0: the
 // code's room is nearly used up (two segments left to the game), stop.
 uint16_t drc_aot_drop;      // (the builder: blocks left out, their region full)
+// The builder's blocks closed over their own exits: where a block goes on
+// (its 40 instructions or its cost used up, a jump, the way past a call)
+// has to be a block too, or the image's interpreter is called there every
+// time - the list's starts are another run's cuts (tools/gbdyn's), not
+// these blocks'. Each such address in the ROM waits here (internal RAM
+// 9DA0h-9DFFh: 24 of address and key) and is translated after its block.
+#define AOT_WANT ((uint16_t*) 0x9DA0)
+#define AOT_WANT_MAX 24
+static uint8_t aot_want_n, aot_draining;
+uint16_t drc_aot_added;     // (blocks added so)
+static void aot_want(uint16_t target) {
+    if (in_ram || target >= 0x8000 || aot_want_n >= AOT_WANT_MAX) return;
+    // (the second area from the first: the bank is not known)
+    if (target >= 0x4000 && blk_pc < 0x4000) return;
+    AOT_WANT[aot_want_n * 2] = target;
+    AOT_WANT[aot_want_n * 2 + 1] = target < 0x4000 ? drc_key0 : drc_keyx;
+    aot_want_n++;
+}
 static uint8_t aot_rx_lim = 0xC;    // (the builder: the first area's blocks before this segment)
 static void aot_region(uint8_t c0);
 uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
@@ -2748,6 +2768,22 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         for (i = 0; i < PROBES; i++)
             if (!TABLE[PLACE(h, i)].key) break;
         if (i < PROBES) translate(pc, key);
+    }
+    if (drc_aot == 2 && !aot_draining) {
+        // (the blocks this one goes on to, and theirs: the last wanted
+        // first, a few thousand at most for one of the list's)
+        aot_draining = 1;
+        uint16_t guard = 4000;
+        while (aot_want_n && guard--) {
+            aot_want_n--;
+            uint16_t wpc = AOT_WANT[aot_want_n * 2], wkey = AOT_WANT[aot_want_n * 2 + 1];
+            if (find(wpc, wkey)) continue;
+            uint16_t before = drc_blocks;
+            gbd_dyn_pre(wpc, wkey);
+            if (drc_blocks != before) drc_aot_added++;
+        }
+        aot_want_n = 0;
+        aot_draining = 0;
     }
     if (moved) {
         gb.romx_bank = old;

@@ -54,7 +54,7 @@ extern uint8_t drc_must, drc_ram_ok;
 extern uint8_t drc_cart_assumed, drc_cart_break, drc_cart_unsure;
 #define AOT_REG ((uint8_t*) 0x9C00)  // GB-AOT.md: by ROM bank, the port C0h value of the region with its blocks (0: none)
 extern uint8_t drc_rx_seg, drc_reg_c0, drc_reg_n, drc_reg_list[8];
-extern uint16_t drc_aot_drop;
+extern uint16_t drc_aot_drop, drc_aot_added;
 void gbd_reg_sync(void);
 void gbd_bank_open(uint16_t bank);  // the RAM window on a PSRAM bank (gbd_lin_close after)
 void gbd_aot_replicate(void);

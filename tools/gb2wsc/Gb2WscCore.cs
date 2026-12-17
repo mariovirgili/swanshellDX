@@ -694,7 +694,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p447";
+        public const string Version = "1.p448";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
         const int SegRoom = 0xF000 - 0x1700, Block = 140;

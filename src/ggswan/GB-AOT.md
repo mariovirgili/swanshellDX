@@ -204,6 +204,44 @@ plan keeps the blocks that count most (the run's, the played ones): the
 banks dealt out over the regions and each region's blocks in the order
 given, the first area's share chosen for them first.
 
+## Milestone 3 as done (patch 448): the hard games, the blocks closed over their exits
+
+Six games built by GB2WSC.exe (the run, the whole static walk) and run in
+the simulator for 1,200 Game Boy frames against the plugin (cold, the same
+keys): Super Mario Land 2 (the stack in the cartridge's RAM, s_far), Race
+Drivin' (code rewritten in RAM), Donkey Kong Land, X (MBC2, some 27
+region moves a frame), ZAS, Castlevania II. None stops or goes astray.
+
+Found: the image's interpreter was called tens of times a frame (Race
+Drivin' 61,370 instructions in 1,200 frames, X 12,746) for the same few
+addresses: where a block of the builder's ends by its 40 instructions or
+its cost, the next address has to be a block's start, and the list's
+starts are another run's cuts (tools/gbdyn's recorder), not the
+builder's. So the builder closes its blocks over their own exits
+(`aot_want`, `gb_drc.c`): every address in the ROM a block goes on to
+(`exit_to`: the block's end, a jump, the way past a call; not the second
+area from the first, whose bank is not known) is translated after it,
+and theirs. After: Race Drivin' 335, X 11, Super Mario Land 2 311,
+Donkey Kong Land, ZAS and Castlevania II 0; Race Drivin' takes 3,088
+WonderSwan frames for the 1,200 (the image before 4,510, the plugin cold
+3,463).
+
+Against the plugin's memory at each frame: Super Mario Land 2 the same at
+all 1,200. The others differ in some frames (Castlevania II 19, Donkey
+Kong Land 9, ZAS 116, X 272, Race Drivin' 341) and three end the same;
+ZAS ends with nine bytes of the work RAM and one of the OAM different (an
+object's place, 3 pixels), X with its work RAM different. Where blocks
+are cut decides where an interrupt can be taken (between blocks), and the
+image's cuts are not the cold plugin's: the plugin itself, given the
+same game's list as a `.dyn`, differs from itself cold (Race Drivin' at
+the same frames as the image; X in 4 frames). ZAS at its first differing
+frame: 8 bytes below the stack pointer (what interrupts pushed). Before
+the closure, with other cuts, ZAS and Super Mario Land 2 were the same
+at every frame, Donkey Kong Land but for 1, X but for 4. Not shown: that
+every one of those differences is the cuts' and none a wrong
+translation - a run of the plugin with the image's exact cuts would
+show it, and there is no such run yet.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:
