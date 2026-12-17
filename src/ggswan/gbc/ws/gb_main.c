@@ -1086,27 +1086,14 @@ static const uint8_t dyn_magic[4] = { 'G', 'D', 'Y', '1' };
 static void dyn_load(void) {
     dyn_read(0);
 }
-// again: after a state's load, the blocks translated anew only (the list
-// of those new since the start and the banks' mark as they are)
-static void dyn_read(uint8_t again) {
+// one .dyn's blocks (go: the room is not used up yet); b, 128 bytes, the
+// buffer (the path may be in it: f_open is done with it first)
+static uint8_t dyn_read_one(const char *path, uint8_t again, uint8_t go, uint8_t *b) {
     unsigned int br;
-    uint8_t b[128];
-    if (!again) gbd_dyn_clear();
-    // (the ROM's banks as they are at the start, now: their first mapping
-    // would have everything translated forgotten at the first frame)
-    gbf_plat_map();
-    if (!again) drc_key0_break = 0;
-    dyn_ext(1);
-    if (!cfg_dot || f_open(&fp, rom_path, FA_READ | FA_OPEN_EXISTING) != FR_OK) {
-        dyn_ext(0);
-        cfg_io_end();
-        return;
-    }
-    uint8_t go = 1;
+    if (f_open(&fp, path, FA_READ | FA_OPEN_EXISTING) != FR_OK) return go;
     if (f_read(&fp, b, 4, &br) == FR_OK && br == 4 && !memcmp(b, dyn_magic, 3)
         && (b[3] == dyn_magic[3] || (b[3] == 'M' && gb_cgb))) {
-        if (b[3] == 'M' && !again) gbc_wmap_go();
-        while (f_read(&fp, b, sizeof(b), &br) == FR_OK && br >= 4) {
+        while (f_read(&fp, b, 128, &br) == FR_OK && br >= 4) {
             // (the card's driver moves the windows: the translator reads
             // the game's code through them)
             cfg_io_end();
@@ -1118,6 +1105,54 @@ static void dyn_read(uint8_t again) {
         }
     }
     f_close(&fp);
+    return go;
+}
+// the .dyn files that come with SwanShellDX (made by tools/gbdyn without
+// playing): /NILESWAN/DYN/ and the game's name, read after the one beside
+// the game (which gets only the blocks neither has: dyn_save). Patch 443
+static const char __far dyn_dir[] = "/NILESWAN/DYN/";
+// its path in b (128 bytes), from rom_path (the extension "dyn"): 0 if
+// the name is too long for it
+static uint8_t dyn_dist_path(uint8_t *b) {
+    uint16_t s = 0, n;
+    for (n = 0; rom_path[n]; n++)
+        if (rom_path[n] == '/') s = n + 1;
+    if (sizeof(dyn_dir) - 1 + (n - s) >= 128) return 0;
+    _fmemcpy(b, dyn_dir, sizeof(dyn_dir) - 1);
+    memcpy(b + sizeof(dyn_dir) - 1, rom_path + s, n - s + 1);
+    return 1;
+}
+// a .dyn that says the work RAM's banks were mapped ("GDYM")
+static uint8_t dyn_is_m(const char *path, uint8_t *b) {
+    unsigned int br;
+    if (f_open(&fp, path, FA_READ | FA_OPEN_EXISTING) != FR_OK) return 0;
+    uint8_t m = f_read(&fp, b, 4, &br) == FR_OK && br == 4 && !memcmp(b, dyn_magic, 3) && b[3] == 'M';
+    f_close(&fp);
+    return m;
+}
+// again: after a state's load, the blocks translated anew only (the list
+// of those new since the start and the banks' mark as they are)
+static void dyn_read(uint8_t again) {
+    uint8_t b[128];
+    if (!again) gbd_dyn_clear();
+    // (the ROM's banks as they are at the start, now: their first mapping
+    // would have everything translated forgotten at the first frame)
+    gbf_plat_map();
+    if (!again) drc_key0_break = 0;
+    dyn_ext(1);
+    if (cfg_dot) {
+        // (mapped if either says so, before a block is translated: mapping
+        // them later would leave blocks that reach D000h-DFFFh at the
+        // rule's place)
+        if (!again && gb_cgb && !gbc_wmap
+            && (dyn_is_m(rom_path, b) || (dyn_dist_path(b) && dyn_is_m((const char*) b, b))))
+        {
+            cfg_io_end();       // (the card's driver moved the windows)
+            gbc_wmap_go();
+        }
+        uint8_t go = dyn_read_one(rom_path, again, 1, b);
+        if (dyn_dist_path(b)) dyn_read_one((const char*) b, again, go, b);
+    }
     dyn_ext(0);
     cfg_io_end();
 }

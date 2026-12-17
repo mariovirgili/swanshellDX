@@ -218,6 +218,13 @@ def h_sd(uc, addr, size, name):
         if len(path) > 4 and path.lower()[-4:-1] == b'.pf':
             # (PROFILER SAVE: printed when closed)
             cur_file[0] = bytearray(); cur_file[1] = '-'
+        elif path.upper().startswith(b'/NILESWAN/DYN/'):
+            # (GBRUN_DYNDIST=file: the card's /NILESWAN/DYN/ .dyn, the one that comes with SwanShellDX: read only)
+            ddf = os.environ.get('GBRUN_DYNDIST')
+            if not ddf or not os.path.exists(ddf) or mode & 0x02:
+                uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
+            cur_file[0] = bytearray(open(ddf, 'rb').read()); cur_file[1] = None
+            print('SD: %s opened, %d bytes' % (path.decode('latin1'), len(cur_file[0])))
         elif path.lower().endswith(b'.dyn'):
             # (GBRUN_DYNFILE=file: the card's .dyn, read if it is there, written when closed)
             dyf = os.environ.get('GBRUN_DYNFILE')
