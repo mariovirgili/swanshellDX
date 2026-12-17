@@ -1444,8 +1444,21 @@ void gb_emulate(void) {
     bezel_load();   // (the border's bezel, if the card has one: patch 391)
     gbv_sides();
     dyn_load();     // (the blocks of the last times, translated now: patch 382)
+    uint8_t dyn_again = 0;
     for (;;) {
         gbd_run_frame();
+        // (everything translated thrown away for a change of mode - the
+        // work RAM's banks mapped, the cartridge's RAM through pointers,
+        // another bank in the first ROM area: the .dyn's blocks
+        // translated again at once, a few times at most)
+        if (drc_mflush) {
+            drc_mflush = 0;
+            if (dyn_again < 4) {
+                dyn_again++;
+                dyn_read(1);
+                gbv_resync();
+            }
+        }
         if (menu_req) {
             menu_req = 0;
             menu_run();

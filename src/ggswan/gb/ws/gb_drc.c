@@ -2740,6 +2740,9 @@ static void from_gbf(void) {
     drc_n = (gb.f & GB_FLAG_N) ? 0x40 : 0;
 }
 
+// a flush for a change of mode (not for the room): gb_main.c reads the
+// .dyn again then (patch 440)
+uint8_t drc_mflush;
 void gbd_init(void) {
     for (uint8_t i = 0; i < ST_COUNT; i++) stub_off[i] = drc_stub_offs[i];
     flush();
@@ -2762,6 +2765,7 @@ void gbd_run_frame(void) {
         if (drc_cart_req) {
             drc_cartp = 1;
             flush();
+            drc_mflush = 1;
         } else if (!(++fr & 31)) drc_cart_n = 3000;
     }
     while (!gb.frame_done) {
@@ -2769,6 +2773,7 @@ void gbd_run_frame(void) {
             // (the first ROM area has another bank: gbf_plat_map)
             drc_key0_break = 0;
             flush();
+            drc_mflush = 1;
         }
         if (drc_cart_break) {
             // (the cartridge's RAM is no longer what the blocks took it for)
@@ -2777,6 +2782,7 @@ void gbd_run_frame(void) {
             drc_cart_assumed = 0;
             drc_cart_breaks++;
             flush();
+            drc_mflush = 1;
         }
         // (the event that ends the frame may have been done by the routine
         // that leaves a block, gb_drc_asm.s, s_exit: it comes back here

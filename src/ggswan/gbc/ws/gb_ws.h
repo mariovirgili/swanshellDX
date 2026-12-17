@@ -55,5 +55,6 @@ enum { GBV_PF_SECOND, GBV_PF_FPS, GBV_PF_SKIP, GBV_PF_SAMPLES, GBV_PF_PHASE,
 extern uint16_t gbv_pf[GBV_PF_N];
 extern volatile uint8_t gb_phase;
 extern uint16_t drc_blocks, drc_flushes;
+extern uint8_t drc_mflush;
 
 #endif
