@@ -66,10 +66,10 @@ namespace GbDyn
             list.View = View.Details;
             list.CheckBoxes = true;
             list.FullRowSelect = true;
-            list.Columns.Add("Game", 470);
+            list.Columns.Add("Game", 440);
             list.Columns.Add("Type", 60);
             list.Columns.Add(".dyn beside it", 100);
-            list.Columns.Add("Result", 100);
+            list.Columns.Add("Result", 130);
             list.ItemChecked += delegate { Count(); };
             list.KeyDown += (s, ev) =>
             {
@@ -262,11 +262,14 @@ namespace GbDyn
                 kept.Add(it);
                 it.SubItems[3].Text = "...";
             }
+            int before = jobs.Count;
             jobs = kept;
             if (jobs.Count == 0) { running = false; SetBusy(false); return; }
             bar.Maximum = jobs.Count;
             Log(string.Format("{0} games, {1} frames each, {2} passes, to {3}", jobs.Count, o.Frames, o.Passes, dst));
             int done = 0, ok = 0;
+            var results = new List<DynResult>();
+            int leftOut = before - jobs.Count;
             var t = new Thread(() =>
             {
                 var po = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
@@ -279,17 +282,19 @@ namespace GbDyn
                     catch (Exception e) { r = new DynResult { Rom = rom, Error = e.Message }; }
                     Interlocked.Increment(ref done);
                     if (r.Error == null) Interlocked.Increment(ref ok);
+                    lock (results) results.Add(r);
                     Log(r.ToString());
                     var item = jobs[i];
                     BeginInvoke(new Action(() =>
                     {
-                        item.SubItems[3].Text = r.Error == null ? r.Total + " blocks" : "failed";
+                        item.SubItems[3].Text = r.Error == null ? r.Total + " blocks" + (r.Hang != null ? ", astray" : "") : r.Refused ? "refused" : "failed";
                         bar.Value = Math.Min(bar.Maximum, done);
                     }));
                 });
                 BeginInvoke(new Action(() =>
                 {
                     Log(string.Format("Done: {0} .dyn written, {1} not{2}.", ok, done - ok, stop ? " (stopped)" : ""));
+                    if (results.Count + leftOut > 1) Log(DynCompiler.Summary(results, leftOut));
                     foreach (var it in jobs) if (it.SubItems[3].Text == "...") it.SubItems[3].Text = "";
                     running = false;
                     SetBusy(false);
@@ -366,7 +371,8 @@ namespace GbDyn
                 }
                 else roms.Add(p);
             }
-            int bad = 0;
+            int bad = 0, leftOut = 0;
+            var results = new List<DynResult>();
             var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string rom in roms)
             {
@@ -376,18 +382,24 @@ namespace GbDyn
                 {
                     Console.WriteLine(Path.GetFileName(rom) + ": left out, its .dyn would replace the one of " + other);
                     bad++;
+                    leftOut++;
                     continue;
                 }
                 if (!taken.Add(outp))
                 {
                     Console.WriteLine(Path.GetFileName(rom) + ": left out, another game's .dyn has its name");
                     bad++;
+                    leftOut++;
                     continue;
                 }
-                var r = DynCompiler.Compile(rom, outp, o, null);
+                DynResult r;
+                try { r = DynCompiler.Compile(rom, outp, o, null); }
+                catch (Exception e) { r = new DynResult { Rom = rom, Error = e.Message }; }
                 if (r.Error != null) bad++;
+                results.Add(r);
                 Console.WriteLine(r);
             }
+            if (results.Count + leftOut > 1) Console.WriteLine(DynCompiler.Summary(results, leftOut));
             return bad == 0 ? 0 : 1;
         }
     }

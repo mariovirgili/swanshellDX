@@ -69,6 +69,36 @@ or by hand:
   seconds; Crystalis' 1,836: 13). The plugin stops at some 2,200 blocks
   anyway (its room for code nearly full).
 
+## The log
+
+One line a game, and at the end of a batch a summary: how many games of
+each outcome (written, written but the program went astray, refused by the
+plugin and why, left out).
+
+- **refused**: the plugin would not run it either (`gb_cart.c`,
+  `gb_cart_header`): a cartridge type it does not do (named when known:
+  MMM01, MBC6, MBC7, HuC1, HuC3, TAMA5, Pocket Camera; an unknown type is
+  a bootleg's, or not a Game Boy ROM), a file shorter than its header says
+  (a bad dump, or a bootleg's header), a ROM or RAM size the header does
+  not say, less than 32 KiB. No `.dyn` is written.
+- **the program went astray**: the CPU met an opcode the SM83 has not
+  (D3h, DBh, DDh, E3h, E4h, EBh-EDh, F4h, FCh, FDh), where and at which
+  frame. The plugin stops there too (`gb_cpu.c`, `gb.locked`): the game
+  cannot be played past it on the card either. The pass ends there; what
+  it found before is kept (a `.dyn` is written).
+  When the program had asked the cartridge for what the header's mapper
+  does not do, the line says so: *the cartridge's mapper is likely not the
+  header's* (writes at 6000h-7FFFh, where the MBC5 has no register; a bank
+  number with more bits than the MBC1 or MBC3 has; a file longer than its
+  header says). Taiwanese and Chinese unlicensed games declare an MBC5 or
+  MBC1 and have a mapper of their own (bank numbers scrambled, registers
+  at 7000h); some prototypes have a header that is not their cartridge's
+  (Zelda no Densetsu - Yume o Miru Shima DX's betas and demos: an MBC1
+  header, MBC5 code). The plugin runs only the header's mapper, so it goes
+  astray where GbDyn does. *earlier: ROM bank NNh asked for, past the
+  header's size*: a bank the ROM has not, which may be a bootleg's mapper
+  or only the program already on a wrong path.
+
 From a command line, no window:
 
     GbDyn.exe -cli <.dyn folder> <game or folder> ... [-frames N] [-passes N] [-max N] [-static] [-noold] [-r]

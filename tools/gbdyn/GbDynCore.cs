@@ -42,14 +42,28 @@ namespace GbDyn
 
     public sealed class DynResult
     {
-        public string Rom, Out, Error, Note;
-        public int Old, Run, Static, Total;
-        public bool Color, Mapped;
+        public string Rom, Out, Error, Note, Hang, HangClue;
+        public int Old, Run, Static, Total, HungPasses, Passes;
+        public bool Color, Mapped, Refused, MapperSuspect;
+        // what the batch's summary counts it as
+        public string Kind
+        {
+            get
+            {
+                if (Error != null) return Refused ? "refused (the plugin would not run it)" : "failed";
+                if (Hang == null) return "written";
+                return MapperSuspect ? "written, the program went astray (mapper likely not the header's)" : "written, the program went astray";
+            }
+        }
         public override string ToString()
         {
             if (Error != null) return Path.GetFileName(Rom) + ": " + Error;
+            string n = Hang;
+            if (n != null && Passes > 1) n += string.Format(" ({0} of {1} passes went astray)", HungPasses, Passes);
+            if (n != null && HangClue != null) n += "; " + HangClue;
+            if (Note != null) n = n != null ? n + "; " + Note : Note;
             return string.Format("{0}: {1} blocks (played {2}, run {3}, static {4}){5}{6}", Path.GetFileName(Out), Total, Old, Run, Static,
-                Mapped ? ", work RAM banks mapped (GDYM)" : "", Note != null ? "; " + Note : "");
+                Mapped ? ", work RAM banks mapped (GDYM)" : "", n != null ? "; " + n : "");
         }
     }
 
@@ -82,6 +96,58 @@ namespace GbDyn
             return r;
         }
 
+        // the batch's last lines: how many of each outcome
+        public static string Summary(ICollection<DynResult> all, int leftOut)
+        {
+            var n = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            var refused = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (DynResult r in all)
+            {
+                string k = r.Kind;
+                int c;
+                n.TryGetValue(k, out c);
+                n[k] = c + 1;
+                if (r.Refused)
+                {
+                    // (the reason without its numbers: "cartridge type 22h (...)" as one)
+                    string why = r.Error;
+                    int i = why.IndexOf(": ");
+                    if (i >= 0) why = why.Substring(i + 2);
+                    i = why.IndexOf(" (it runs");
+                    if (why.StartsWith("cartridge type")) why = i >= 0 ? why.Substring(0, i) : why;
+                    else if (why.StartsWith("the file")) why = "file shorter than its header says";
+                    else if (why.Contains("too short")) why = "too short for a Game Boy ROM";
+                    else if (why.StartsWith("ROM size")) why = "ROM size not known";
+                    else if (why.StartsWith("RAM size")) why = "RAM size not known";
+                    refused.TryGetValue(why, out c);
+                    refused[why] = c + 1;
+                }
+            }
+            var sb = new StringBuilder();
+            sb.AppendFormat("Summary: {0} games", all.Count + leftOut);
+            foreach (var kv in n)
+            {
+                sb.AppendFormat("{0}  {1,5}  {2}", Environment.NewLine, kv.Value, kv.Key);
+                if (kv.Key.StartsWith("refused"))
+                    foreach (var rv in refused) sb.AppendFormat("{0}           {1,5}  {2}", Environment.NewLine, rv.Value, rv.Key);
+            }
+            if (leftOut > 0) sb.AppendFormat("{0}  {1,5}  left out (see above)", Environment.NewLine, leftOut);
+            return sb.ToString();
+        }
+
+        // what the log says of a pass the program went astray in
+        static void Hang(DynResult res, GbMachine g, int pass, int frame)
+        {
+            string at = g.LockBank >= 0 ? string.Format("{0:X2}:{1:X4}", g.LockBank, g.LockPc) : string.Format("{0:X4}", g.LockPc);
+            res.Hang = string.Format("pass {0}: the program went astray at frame {1} (opcode {2:X2}h at {3}, which the SM83 has not; the plugin stops there too)",
+                pass + 1, frame, g.LockOp, at);
+            bool strong;
+            string clue = g.Clue(out strong);
+            res.MapperSuspect = strong;
+            if (strong) res.HangClue = "the cartridge's mapper is likely not the header's (a bootleg's or a prototype's): " + clue;
+            else if (clue.Length > 0) res.HangClue = "earlier: " + clue;
+        }
+
         public static DynResult Compile(string romPath, string outPath, DynOptions o, Func<bool> cancelled)
         {
             var res = new DynResult();
@@ -91,7 +157,7 @@ namespace GbDyn
             try { rom = File.ReadAllBytes(romPath); }
             catch (Exception e) { res.Error = e.Message; return res; }
             string why = GbMachine.Check(rom);
-            if (why != null) { res.Error = why; return res; }
+            if (why != null) { res.Error = why; res.Refused = true; return res; }
             string ext = Path.GetExtension(romPath).ToLowerInvariant();
             // (gbcswan runs a Color program in the Color's mode; gbswan, which
             // the menu gives .gb files to, a DMG one - and refuses one for the
@@ -110,7 +176,8 @@ namespace GbDyn
                     if ((e >> 16) != 0 && have.Add(e)) { outList.Add(e); res.Old++; }
                 if (m && color) mapped = true;
             }
-            for (int pass = 0; pass < Math.Max(1, o.Passes); pass++)
+            res.Passes = Math.Max(1, o.Passes);
+            for (int pass = 0; pass < res.Passes; pass++)
             {
                 if (cancelled != null && cancelled()) { res.Error = "cancelled"; return res; }
                 var g = new GbMachine(rom, color);
@@ -124,7 +191,8 @@ namespace GbDyn
                     g.RunFrame();
                     if (g.Locked)
                     {
-                        if (res.Note == null) res.Note = string.Format("pass {0}: the CPU hung (an opcode the SM83 has not) at frame {1}", pass + 1, f);
+                        if (res.Hang == null) Hang(res, g, pass, f);
+                        res.HungPasses++;
                         break;
                     }
                 }
@@ -394,10 +462,11 @@ namespace GbDyn
         public BlockRecorder Rec;
         bool mapChanged;
 
-        // why the plugin would not run it (gb_cart.c, gb_cart_header), or null
+        // why the plugin would not run it (gb_cart.c, gb_cart_header: the
+        // same refusals), or null
         public static string Check(byte[] r)
         {
-            if (r.Length < 0x8000) return "too short for a Game Boy ROM";
+            if (r.Length < 0x8000) return string.Format("not run by the plugin: {0} bytes, too short for a Game Boy ROM (32 KiB at least)", r.Length);
             int type = r[0x147];
             switch (type)
             {
@@ -405,11 +474,30 @@ namespace GbDyn
                 case 0x11: case 0x12: case 0x0F: case 0x10: case 0x13:
                 case 0x19: case 0x1A: case 0x1C: case 0x1D: case 0x1B: case 0x1E:
                     break;
-                default: return string.Format("cartridge type {0:X2}h: not one the plugin runs", type);
+                default:
+                    string name = CartName(type);
+                    return string.Format("not run by the plugin: cartridge type {0:X2}h{1} (only no mapper, MBC1, MBC2, MBC3 and MBC5 are)",
+                        type, name != null ? " (" + name + ")" : " (unknown: a bootleg's, or not a Game Boy ROM)");
             }
-            if (r[0x148] > 8) return "a ROM size the header does not say";
-            if (r.Length < (2 << r[0x148]) * 0x4000) return "shorter than its header says";
-            if (r[0x149] > 5) return "a RAM size the header does not say";
+            if (r[0x148] > 8) return string.Format("not run by the plugin: ROM size {0:X2}h in the header, not one it knows", r[0x148]);
+            int want = (2 << r[0x148]) * 0x4000;
+            if (r.Length < want)
+                return string.Format("not run by the plugin: the file ({0} KiB) is shorter than its header says ({1} KiB): a bad dump, or a bootleg's header", r.Length >> 10, want >> 10);
+            if (r[0x149] > 5) return string.Format("not run by the plugin: RAM size {0:X2}h in the header, not one it knows", r[0x149]);
+            return null;
+        }
+        static string CartName(int type)
+        {
+            switch (type)
+            {
+                case 0x0B: case 0x0C: case 0x0D: return "MMM01";
+                case 0x20: return "MBC6";
+                case 0x22: return "MBC7, tilt sensor";
+                case 0xFC: return "Pocket Camera";
+                case 0xFD: return "Bandai TAMA5";
+                case 0xFE: return "Hudson HuC3";
+                case 0xFF: return "Hudson HuC1";
+            }
             return null;
         }
 
@@ -432,6 +520,7 @@ namespace GbDyn
             ramBanks = mbc == 2 ? 0 : ramSizes[rom[0x149]];
             ramFixed = ramBanks == 0 && mbc != 0 && mbc != 2;
             if (ramFixed) ramBanks = 1;
+            if (rom.Length > RomBanks * 0x4000) Clues |= ClueFileLonger;
             Map();
 
             a = 0x01; f = 0xB0; b = 0x00; c = 0x13; d = 0x00; e = 0xD8; h = 0x01; l = 0x4D;
@@ -488,8 +577,68 @@ namespace GbDyn
             if (r0 != Rom0Bank || rx != RomxBank) mapChanged = true;
         }
 
+        // ---- when the program goes astray ----
+        // where the CPU met an opcode the SM83 has not (the plugin's gb_cpu.c
+        // stops there too: gb.locked), and what the program did to the
+        // cartridge that the header's mapper does not explain: clues of a
+        // bootleg mapper (the plugin, like GbDyn, runs only the header's)
+        public int LockOp = -1, LockPc, LockBank;
+        public const int ClueBankBits = 1, ClueBankPast = 2, ClueNoRegister = 4, ClueFileLonger = 8;
+        public int Clues;
+        int clueVal = -1, clueAdr = -1, clueBank = -1;
+        void Lock(int op)
+        {
+            Locked = true;
+            LockOp = op;
+            LockPc = (pc - 1) & 0xFFFF;
+            LockBank = LockPc < 0x4000 ? Rom0Bank : LockPc < 0x8000 ? RomxBank : -1;
+        }
+        // what the cartridge's registers were asked that the header's mapper
+        // does not do: strong (a bootleg's mapper, most likely) and weak (a
+        // ROM bank past the header's size: a bootleg's too, or only the
+        // program on a wrong path writing what it should not)
+        public string Clue(out bool strong)
+        {
+            var l = new List<string>();
+            string[] names = { "", "MBC1", "MBC2", "MBC3", "", "MBC5" };
+            if ((Clues & ClueBankBits) != 0)
+                l.Add(string.Format("ROM bank {0:X2}h written, more bits than the header's {1} has", clueVal, names[mbc]));
+            if ((Clues & ClueNoRegister) != 0)
+                l.Add(string.Format("writes at {0:X4}h, where the header's {1} has no register", clueAdr, names[mbc]));
+            if ((Clues & ClueFileLonger) != 0)
+                l.Add(string.Format("the file ({0} KiB) is longer than its header says ({1} KiB)", rom.Length >> 10, RomBanks * 16));
+            strong = l.Count > 0;
+            if ((Clues & ClueBankPast) != 0)
+                l.Add(string.Format("ROM bank {0:X2}h asked for, past the header's {1} KiB", clueBank, RomBanks * 16));
+            return string.Join("; ", l.ToArray());
+        }
+        // a write to the cartridge's registers: what it says of the mapper
+        void CartClue(int adr, byte v)
+        {
+            int bank = -1;
+            switch (mbc)
+            {
+                case 1:
+                    if ((adr >> 13) == 1) { if ((v & 0xE0) != 0 && clueVal < 0) { Clues |= ClueBankBits; clueVal = v; } bank = v & 0x1F; }
+                    break;
+                case 2:
+                    if (adr < 0x4000 && (adr & 0x100) != 0) bank = v & 15;
+                    break;
+                case 3:
+                    if ((adr >> 13) == 1) { if ((v & 0x80) != 0 && clueVal < 0) { Clues |= ClueBankBits; clueVal = v; } bank = v & 0x7F; }
+                    break;
+                case 5:
+                    if ((adr >> 12) == 2) bank = (mbc1Mode & 1) << 8 | v;
+                    else if ((adr >> 12) == 3) bank = (v & 1) << 8 | bankLo;
+                    else if (adr >= 0x6000 && clueAdr < 0) { Clues |= ClueNoRegister; clueAdr = adr; }
+                    break;
+            }
+            if (bank >= RomBanks && clueBank < 0) { Clues |= ClueBankPast; clueBank = bank; }
+        }
+
         void CartWrite(int adr, byte v)
         {
+            CartClue(adr, v);
             switch (mbc)
             {
                 case 1:
@@ -1267,11 +1416,11 @@ namespace GbDyn
                     else if (y == 1) OpCb(Imm8());
                     else if (y == 6) { ime = false; eiDelay = false; }
                     else if (y == 7) { if (!ime) eiDelay = true; }
-                    else Locked = true;
+                    else Lock(op);
                     return;
                 case 4:
                     if (y < 4) { w = Imm16(); if (Cond(y)) { Idle(); Push16(pc); pc = (ushort) w; } }
-                    else Locked = true;
+                    else Lock(op);
                     return;
                 case 5:
                     if ((op & 8) == 0)
@@ -1286,7 +1435,7 @@ namespace GbDyn
                         }
                     }
                     else if (p == 0) { w = Imm16(); Idle(); Push16(pc); pc = (ushort) w; }
-                    else Locked = true;
+                    else Lock(op);
                     return;
                 case 6:
                     Alu(y, Imm8());
