@@ -42,6 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 GBRUN = os.path.join(HERE, '..', 'src', 'ggswan', 'host', 'gbrun.py')
 ROM_SIZES = [2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024]     # (the footer's codes: 64 KiB banks)
 LIN_FIRST, LIN_BANKS = 0x74, 10          # PSRAM banks 74h-7Dh: the linear area's segments 4000h-D000h in the simulator
+HOME = 7                                 # (the plugin's own region: port C0h 7, banks 70h-7Fh)
 TAG_OFF, TAG_ON = b'GB2WSC1-TAG:off', b'GB2WSC1-TAG:on\0'
 
 def build_date(data):
@@ -56,6 +57,8 @@ def main():
     ap.add_argument('--dyn', action='append', default=[])
     ap.add_argument('-o', '--out', required=True)
     ap.add_argument('--keep', help='a folder to keep the simulator\'s files in (in a new folder inside it)')
+    ap.add_argument('--fill', type=float, default=0.85, help='how full a region is packed, by the blocks\' estimated size')
+    ap.add_argument('--regions', type=int, default=0, help='regions at least (a test: 2 splits even a small game)')
     a = ap.parse_args()
 
     plugin = open(a.plugin, 'rb').read()
@@ -78,6 +81,8 @@ def main():
         if (len(b) - 4) % 4:
             sys.exit('%s: cut short' % d)
         for i in range(4, len(b) - 3, 4):
+            # (an older GDYA list's markers left out: the plan makes its own)
+            if b[i:i + 2] == b'\xff\xff' and b[i + 3] >= 0xFD: continue
             if b[i:i + 4] not in seen:
                 seen.add(b[i:i + 4]); blocks.append(b[i:i + 4])
 
@@ -87,39 +92,70 @@ def main():
         tmp = tempfile.mkdtemp(prefix='gb2wsc-', dir=a.keep)
     else:
         tmp = tempfile.mkdtemp(prefix='gb2wsc')
-    dyn = os.path.join(tmp, 'game.dyn')
-    # ("GDYA": the builder's list - gb_main.c translates it all, to the
-    # code's last segment, nothing taken for sure of the cartridge's RAM)
-    open(dyn, 'wb').write(b'GDYA' + b''.join(blocks))
-    env = {k: v for k, v in os.environ.items() if not k.startswith('GBRUN_')}
-    env.update(GBRUN_GBTIME='1', GBRUN_DYNFILE=dyn, GBRUN_STREQ='0',
-               GBRUN_STFILE=os.path.join(tmp, 'game.st0'), GBRUN_PSDUMP=os.path.join(tmp, 'psram.bin'))
-    env['GBRUN_SHOTS'] = ''       # (no pictures: the screen may not be set up yet)
-    r = subprocess.run([sys.executable, GBRUN, a.elf, a.rom, '1', os.path.join(tmp, 'shot')],
-                       env=env, capture_output=True, text=True)
-    open(os.path.join(tmp, 'gbrun.txt'), 'w').write(r.stdout + r.stderr)
-    if r.returncode or not os.path.exists(env['GBRUN_PSDUMP']):
-        sys.exit('the simulator failed: %s' % os.path.join(tmp, 'gbrun.txt'))
-    ps = open(env['GBRUN_PSDUMP'], 'rb').read()      # (banks 70h-7Fh)
-    if len(ps) != 0x100000:
-        sys.exit('the PSRAM dump is cut short')
-    lin = ps[(LIN_FIRST - 0x70) << 16:(LIN_FIRST - 0x70 + LIN_BANKS) << 16]
-    # (the table, bank 74h: 8192 places of pc, key, off, seg)
-    done = sum(1 for i in range(0, 0x10000, 8) if lin[i + 2] | lin[i + 3])
+
+    rom_banks = (len(rom) + 0xFFFF) >> 16
+    rom0 = [e for e in blocks if struct.unpack('<H', e[:2])[0] < 0x4000]
+    banks = {}                          # (the second area's blocks by bank, in the order the banks come)
+    for e in blocks:
+        pc, key = struct.unpack('<HH', e)
+        if pc >= 0x4000: banks.setdefault(key, []).append(e)
+    fill = a.fill
+    for attempt in range(3):
+        lst, regs, img_banks, planned = regions_plan(rom0, banks, rom_banks, fill, a.regions)
+        dyn = os.path.join(tmp, 'game.dyn')
+        # ("GDYA": the builder's list - gb_main.c translates it all, nothing
+        # taken for sure of the cartridge's RAM; FFFFh, FE00h + n: the blocks
+        # after it go into the region of port C0h n)
+        open(dyn, 'wb').write(b'GDYA' + b''.join(lst))
+        for f_ in ('game.st0', 'psram.bin'):
+            if os.path.exists(os.path.join(tmp, f_)): os.remove(os.path.join(tmp, f_))
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GBRUN_')}
+        env.update(GBRUN_GBTIME='1', GBRUN_DYNFILE=dyn, GBRUN_STREQ='0',
+                   GBRUN_STFILE=os.path.join(tmp, 'game.st0'), GBRUN_PSDUMP=os.path.join(tmp, 'psram.bin'))
+        env['GBRUN_SHOTS'] = ''       # (no pictures: the screen may not be set up yet)
+        r = subprocess.run([sys.executable, GBRUN, a.elf, a.rom, '1', os.path.join(tmp, 'shot')],
+                           env=env, capture_output=True, text=True)
+        open(os.path.join(tmp, 'gbrun.txt'), 'w').write(r.stdout + r.stderr)
+        if r.returncode or not os.path.exists(env['GBRUN_PSDUMP']):
+            sys.exit('the simulator failed: %s' % os.path.join(tmp, 'gbrun.txt'))
+        ps = open(env['GBRUN_PSDUMP'], 'rb').read()      # (banks 0-7Fh)
+        if len(ps) != 0x800000:
+            sys.exit('the PSRAM dump is cut short')
+        # (each region's table, bank n4h: 8192 places of pc, key, off, seg;
+        # the first area's blocks are in all of them)
+        def table(c0):
+            t = ps[(c0 * 16 + 4) << 16:(c0 * 16 + 5) << 16]
+            return set(t[i:i + 4] for i in range(0, 0x10000, 8) if t[i + 2] | t[i + 3])
+        done = set()
+        for c0 in [HOME] + [c for c in regs if c != HOME]:
+            done |= table(c0)
+        lost = len(blocks) - len(done & set(blocks))
+        if not regs or lost <= planned + len(blocks) // 20 or fill <= 0.55:
+            break
+        fill -= 0.15          # (blocks left out: the regions packed less full)
+        print('%d blocks left out: the regions again, %d%% full' % (lost, fill * 100))
     st = open(env['GBRUN_STFILE'], 'rb').read()
     if st[:4] != b'GBST':
         sys.exit('no state was kept: %s' % os.path.join(tmp, 'gbrun.txt'))
     head = st[:16]
 
-    rom_banks = (len(rom) + 0xFFFF) >> 16
-    need = rom_banks + LIN_BANKS + 3
-    n = next((x for x in ROM_SIZES if x >= need and not (x & (x - 1))), None)
-    if n is None or n > 128:
-        sys.exit('the game is too big for an image of 8 MiB')
+    n = img_banks
     img = bytearray(b'\xFF' * (n << 16))
     img[:len(rom)] = rom
-    img[rom_banks << 16:(rom_banks + LIN_BANKS) << 16] = lin
-    desc = b'GB2WSC1\0' + head + struct.pack('<I', len(rom)) + bytes([1, rom_banks, LIN_FIRST - 0x70, LIN_BANKS])
+    secs = []
+    at = rom_banks
+    lin = ps[(HOME * 16 + 4) << 16:(HOME * 16 + 4 + LIN_BANKS) << 16]
+    img[at << 16:(at + LIN_BANKS) << 16] = lin
+    secs.append((at, 4, LIN_BANKS)); at += LIN_BANKS
+    for c0 in regs:
+        if c0 == HOME: continue
+        # (a region's table and its own code: banks n4h-nBh; its first
+        # area's segments and the plugin's code are copied from the
+        # plugin's own region at the start, gbd_aot_replicate)
+        img[at << 16:(at + 8) << 16] = ps[(c0 * 16 + 4) << 16:(c0 * 16 + 12) << 16]
+        secs.append((at, c0 * 16 + 4, 8)); at += 8
+    assert at <= n - 3
+    desc = b'GB2WSC1\0' + head + struct.pack('<I', len(rom)) + bytes([len(secs)]) + b''.join(bytes(x) for x in secs)
     img[(n - 3) << 16:((n - 3) << 16) + len(desc)] = desc
     img[len(img) - len(plugin):] = plugin
     # the footer: this image's size, SRAM for a game with a battery
@@ -132,9 +168,71 @@ def main():
     img[-2:] = struct.pack('<H', s)
     assert len(img) == n << 16
     open(a.out, 'wb').write(img)
-    print('%s: %d KiB, the game %d KiB, %d blocks given, %d translated' % (a.out, len(img) >> 10, len(rom) >> 10, len(blocks), done))
+    print('%s: %d KiB, the game %d KiB, %d blocks given, %d translated%s' % (a.out, len(img) >> 10, len(rom) >> 10,
+          len(blocks), len(done & set(blocks)), ', regions %s' % ' '.join('%Xh' % c for c in regs) if regs else ''))
     if not a.keep:
         shutil.rmtree(tmp)
+
+# the code's room in a segment (64 KiB less the routines at its start and
+# the 4 KiB a block may take), and a block's size, about (measured: 133
+# bytes on average for Bugs Bunny Crazy Castle 2's first area)
+SEG_ROOM = 0xF000 - 0x1700
+BLOCK = 140
+def regions_plan(rom0, banks, rom_banks, fill, force):
+    """the list for the builder, the regions (port C0h values, the plugin's
+    own last), the image's size in 64 KiB banks and the blocks the plan
+    leaves out"""
+    flat = rom0 + [e for v in banks.values() for e in v]
+    per_seg = int(SEG_ROOM * fill) // BLOCK
+    # (all in the plugin's own region: seven segments, as milestone 1)
+    if not force and len(flat) <= 7 * per_seg:
+        return flat, [], pow2(rom_banks + LIN_BANKS + 3), 0
+    # the regions there can be: the image (the game, the plugin's
+    # region's banks, 8 banks a region more, the description and the
+    # plugin) below them, the plugin's own region above
+    best = None
+    for n_reg in range(1, 5):
+        size = pow2(rom_banks + LIN_BANKS + 8 * (n_reg - 1) + 3, quiet=True)
+        if size is None: break
+        free = [c for c in range(0, HOME) if c * 16 + 4 >= size]
+        if len(free) < n_reg - 1: break
+        best = (n_reg, size, free[:n_reg - 1] + [HOME])
+    if best is None:
+        sys.exit('no room for the regions')
+    n_reg, size, regs = best
+    if force: n_reg, regs = min(force, n_reg), regs[-min(force, n_reg):]
+    nx = len(flat) - len(rom0)
+    # the first area's segments (every region's: k of the seven) against
+    # the regions' own: the most blocks in
+    k = max(range(1, 7), key=lambda k: (min(len(rom0), k * per_seg) + min(nx, n_reg * (7 - k) * per_seg), -k))
+    own = (7 - k) * per_seg
+    groups, cur = [], []
+    if force:
+        # (a test: the banks dealt out to the regions in turn)
+        groups = [[] for _ in range(n_reg)]
+        for i, v in enumerate(banks.values()): groups[i % n_reg] += v
+    else:
+        for key, v in banks.items():
+            if cur and len(cur) + len(v) > own:
+                groups.append(cur); cur = []
+            cur += v
+        if cur: groups.append(cur)
+    lost = max(0, len(rom0) - k * per_seg) + sum(max(0, len(g) - own) for g in groups[:n_reg]) + sum(len(g) for g in groups[n_reg:])
+    if len(groups) > n_reg:
+        print('%d groups of banks for %d regions: the rest left out' % (len(groups), n_reg))
+    lst = [struct.pack('<HH', 0xFFFF, 0xFD00 | (5 + k))] + list(rom0)
+    regs = regs[len(regs) - min(n_reg, len(groups)):] if len(groups) < n_reg else regs
+    for c0, g in zip(regs, groups):
+        lst.append(struct.pack('<HH', 0xFFFF, 0xFE00 | c0))
+        lst += g
+    return lst, regs, size, lost
+
+def pow2(x, quiet=False):
+    n = next((v for v in ROM_SIZES if v >= x and not (v & (v - 1))), None)
+    if n is None or n > 64:
+        if quiet: return None
+        sys.exit('the game is too big for an image of 4 MiB')
+    return n
 
 if __name__ == '__main__':
     main()

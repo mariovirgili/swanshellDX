@@ -91,21 +91,81 @@ static uint8_t *code;
 // Between gbd_lin_open and gbd_lin_close the cartridge's RAM is not at
 // 1000h: nothing of the Game Boy's may be read or written.
 uint16_t drc_lin_hi, drc_lin_mask = 0xFFFF;     // (gb_main.c: port C0h << 4, the ROM banks' mask)
+
+/* Regions (GB-AOT.md, milestone 2): an image whose code is more than the
+ * linear area holds has it in several of its 1 MiB areas (port C0h), each
+ * with the plugin's code (E000h-F000h), a table (4000h) and the code
+ * segments: the first ones (5000h up to drc_rx_seg) the blocks of the
+ * first ROM area, the same in all; then the blocks of the second ROM
+ * area's banks that region has (AOT_REG: its port C0h value for each
+ * bank); the last (C000h) the code from the Game Boy's RAM, the same in
+ * all. The region in view is the one of the bank in view (gbd_reg_sync,
+ * gb_drc_asm.s reg_switch): a block runs only while its region is in view
+ * - its own bank's, or a first area's, which every region has at the same
+ * place. drc_lin_hi stays the plugin's own region (the state, the .dyn's
+ * bits). */
+uint8_t drc_rx_seg;     // (the first segment of a region's own blocks >> 12; 0: no regions)
+uint8_t drc_reg_c0;     // (the region in view)
+uint8_t drc_reg_n, drc_reg_list[8];     // (all of them, the plugin's own last)
+static uint8_t seg_own(uint16_t seg) {
+    uint8_t s = seg >> 12;
+    return drc_rx_seg && (s == 4 || (s >= drc_rx_seg && s < 0xC));
+}
+static uint8_t seg_shared(uint16_t seg) {
+    uint8_t s = seg >> 12;
+    return drc_rx_seg && ((s >= 5 && s < drc_rx_seg) || s == 0xC);
+}
 static uint16_t lin_prev;
-void gbd_lin_open(uint16_t seg) {
+static void lin_open_hi(uint16_t hi, uint16_t seg);
+// the plugin's own region in view (gb_main.c: the state is read there
+// through its segment D000h)
+void gbd_reg_home(void) {
+    uint8_t home = drc_lin_hi >> 4;
+    if (!drc_rx_seg || drc_reg_c0 == home) return;
+    drc_reg_c0 = home;
+    outportb(0xC0, home);
+}
+static void lin_open_hi(uint16_t hi, uint16_t seg) {
     lin_prev = inportw(WS_CART_EXTBANK_RAM_PORT);
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-    outportw(WS_CART_EXTBANK_RAM_PORT, (drc_lin_hi | seg >> 12) & drc_lin_mask);
+    outportw(WS_CART_EXTBANK_RAM_PORT, (hi | seg >> 12) & drc_lin_mask);
+}
+void gbd_bank_open(uint16_t bank) {
+    lin_open_hi(bank & 0xFFF0, (bank & 0xF) << 12);
+}
+void gbd_lin_open(uint16_t seg) {
+    lin_open_hi(seg_own(seg) ? (uint16_t) drc_reg_c0 << 4 : drc_lin_hi, seg);
 }
 void gbd_lin_close(void) {
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, lin_prev);
 }
-// (src: not in the RAM window)
+// (src: not in the RAM window) a segment every region has the same: into all
+static void lin_put_all(uint16_t seg, uint16_t off, const void __far *src, uint16_t n) {
+    for (uint8_t i = 0; i < drc_reg_n; i++) {
+        lin_open_hi((uint16_t) drc_reg_list[i] << 4, seg);
+        _fmemcpy(MK_FP(0x1000, off), src, n);
+        gbd_lin_close();
+    }
+}
 void gbd_lin_put(uint16_t seg, uint16_t off, const void __far *src, uint16_t n) {
+    if (seg_shared(seg)) {
+        lin_put_all(seg, off, src, n);
+        return;
+    }
     gbd_lin_open(seg);
     _fmemcpy(MK_FP(0x1000, off), src, n);
     gbd_lin_close();
+}
+// the region of the bank in view, in view (not while a block runs: its
+// own code would move - gb_drc_asm.s, reg_switch, does it there)
+void gbd_reg_sync(void) {
+    if (!drc_rx_seg || drc_aot == 2) return;    // (the builder chooses its region itself)
+    uint8_t r = AOT_REG[gb.romx_bank & 0xFF];
+    if (r && r != drc_reg_c0) {
+        drc_reg_c0 = r;
+        outportb(0xC0, r);
+    }
 }
 
 // where the next block goes (gb_main.c: an image's state brought back
@@ -2640,12 +2700,38 @@ static blk_t __far *translate(uint16_t pc, uint16_t key);
 // time; not one of the first area under another bank (MBC1's mode), nor
 // one whose places in the table are all taken (no flush here). 0: the
 // code's room is nearly used up (two segments left to the game), stop.
+uint16_t drc_aot_drop;      // (the builder: blocks left out, their region full)
+static uint8_t aot_rx_lim = 0xC;    // (the builder: the first area's blocks before this segment)
+static void aot_region(uint8_t c0);
 uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
+    if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFE00) {
+        // (tools/gb2wsc.py: the blocks after this go into the region of
+        // port C0h's value key & FFh)
+        aot_region(key & 0xFF);
+        return 1;
+    }
+    if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFD00) {
+        // (... and the first area's blocks end before segment key & 0Fh:
+        // the rest are the regions' own)
+        aot_rx_lim = key & 0xF;
+        return 1;
+    }
     if (drc_aot == 2 && pc >= 0x3FFD && pc < 0x4000) return 1;    // (scan_block: the interpreter's)
     if (drc_aot == 2) {
         // (the builder: to the end of the last segment but one, never a
-        // flush; the last is the image's code from the Game Boy's RAM)
-        if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u && code_top > CODE_LIMIT) return 0;
+        // flush; the last is the image's code from the Game Boy's RAM.
+        // A block that does not fit is left out and the list goes on: a
+        // next region's blocks may come after)
+        if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u && code_top > CODE_LIMIT) {
+            drc_aot_drop++;
+            return 1;
+        }
+        if (!drc_rx_seg && aot_rx_lim < 0xC && code_seg >= (uint16_t) (aot_rx_lim - 1) << 12 && code_top > CODE_LIMIT) {
+            drc_aot_drop++;
+            return 1;
+        }
+        if (drc_rx_seg && pc < 0x4000) { drc_aot_drop++; return 1; }    // (the first area's blocks come first)
+        if (drc_rx_seg && pc >= 0x4000 && key - 1 < 0x100) AOT_REG[key - 1] = drc_reg_c0;
     } else if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
     if (pc >= 0x8000 || !key || key >= 0x8000) return 1;
     uint16_t old = gb.romx_bank;
@@ -2668,6 +2754,94 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         gbf_plat_map();
     }
     return 1;
+}
+
+// the builder starts a region (its port C0h value): the plugin's code and
+// the table as the first area's blocks left it (the plugin's own region,
+// which gets its own blocks last) copied there, the region put in view,
+// its own segments begun
+// a segment of the plugin's own region copied to another region's
+static void seg_copy(uint8_t seg, uint8_t c0) {
+    for (uint8_t k = 0; k < 32; k++) {
+        uint16_t off = (uint16_t) k << 11;
+        // (2 KiB at a time through DRC_EBUF: the RAM window shows one bank at a time)
+        lin_open_hi(drc_lin_hi, (uint16_t) seg << 12);
+        _fmemcpy((void*) DRC_EBUF, MK_FP(0x1000, off), 0x800);
+        gbd_lin_close();
+        lin_open_hi((uint16_t) c0 << 4, (uint16_t) seg << 12);
+        _fmemcpy(MK_FP(0x1000, off), (void*) DRC_EBUF, 0x800);
+        gbd_lin_close();
+    }
+}
+// a block of the Game Boy's RAM into the other regions' tables (translate:
+// the one in view has it): at the first place of its probes that is
+// free, or its own; none, and that region does without it (the
+// dispatcher there translates it again)
+static void aot_ram_entry(const blk_t *nb, uint16_t h) {
+    for (uint8_t r = 0; r < drc_reg_n; r++) {
+        uint8_t c0 = drc_reg_list[r];
+        if (c0 == drc_reg_c0) continue;
+        lin_open_hi((uint16_t) c0 << 4, DRC_TABLE_SEG);
+        blk_t __far *t = MK_FP(0x1000, 0);
+        for (uint8_t i = 0; i < PROBES; i++) {
+            blk_t __far *e = &t[PLACE(h, i)];
+            if (!e->key || (e->pc == nb->pc && e->key == nb->key)) {
+                *e = *nb;
+                break;
+            }
+        }
+        gbd_lin_close();
+    }
+}
+// the builder's end: the code the image translates from the Game Boy's
+// RAM goes into the last segment (every region's), not after the blocks
+void gbd_aot_built(void) {
+    code_bank(DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u);
+}
+// an image's start (gb_main.c): what every region has the same - the
+// plugin's code, the first area's blocks, the RAM's segment - copied from
+// the plugin's own region (the image has it there only)
+void gbd_aot_replicate(void) {
+    uint8_t home = drc_lin_hi >> 4;
+    for (uint8_t i = 0; i < drc_reg_n; i++) {
+        uint8_t c0 = drc_reg_list[i];
+        if (c0 == home) continue;
+        seg_copy(0xE, c0);
+        seg_copy(0xF, c0);
+        for (uint8_t sg = 5; sg < drc_rx_seg; sg++) seg_copy(sg, c0);
+        seg_copy(0xC, c0);
+    }
+}
+static void aot_region(uint8_t c0) {
+    uint16_t home = drc_lin_hi >> 4;
+    if (drc_reg_n >= sizeof(drc_reg_list)) return;
+    if (!drc_rx_seg) {
+        // (the first: the segments so far are the first area's, every
+        // region's)
+        drc_rx_seg = (code_seg >> 12) + (code_top > drc_stubs_size);
+        if (aot_rx_lim < 0xC) drc_rx_seg = aot_rx_lim;
+        drc_reg_n = 0;
+        memset(AOT_REG, 0, 0x100);
+    }
+    drc_reg_list[drc_reg_n++] = c0;
+    if (c0 != home) {
+        seg_copy(4, c0);
+        seg_copy(0xE, c0);
+        seg_copy(0xF, c0);
+    }
+    ia16_disable_irq();
+    drc_reg_c0 = c0;
+    outportb(0xC0, c0);
+    ia16_enable_irq();
+    memset((uint8_t*) DRC_RC0, 0xFF, 0x2000);   // (the small tables: another region's blocks)
+    drc_link = 0;
+    drc_dlink = 0;
+    // (the routines at the start of every segment of the region's own,
+    // used or not: a block in another region's segment there may move to
+    // this one inside a routine - reg_switch - and go on in it)
+    for (uint8_t sg = drc_rx_seg + 1; sg < 0xC; sg++)
+        gbd_lin_put((uint16_t) sg << 12, 0, drc_stubs, drc_stubs_size);
+    code_bank((uint16_t) drc_rx_seg << 12);
 }
 
 static uint8_t tmpl_forms;      // (the count of forms a block of code in RAM starts with)
@@ -2723,6 +2897,9 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             nb.off = code_top;
             nb.seg = code_seg;
             gbd_lin_put(DRC_TABLE_SEG, FP_OFF(b), &nb, sizeof(nb));
+            // (a block of the Game Boy's RAM: in every region's table, at
+            // a free place of each - their places are not the same)
+            if (in_ram && drc_rx_seg) aot_ram_entry(&nb, h);
         }
         if (pc < 0x8000) DRC_HAS[h >> 3] |= bit_of[h & 7];
         cold_off = in_ram;
@@ -3010,22 +3187,22 @@ void gbd_run_frame(void) {
                 uint8_t j[3];
                 uint16_t rel = stub_off[ST_LOOKUP / 3] - r;
                 j[0] = 0xE9; j[1] = rel & 0xFF; j[2] = rel >> 8;
-                gbd_lin_open(sg);
+                // (gbd_lin_put: into every region when the block is in
+                // a segment they all have)
                 if (pc < 0x8000) {
-                    _fmemcpy(MK_FP(0x1000, joff), jmp, jlen);
+                    gbd_lin_put(sg, joff, jmp, jlen);
                     if (drc_dlink_l == 2) {
-                        _fmemcpy(MK_FP(0x1000, r - 15), &key, 2);
+                        gbd_lin_put(sg, r - 15, &key, 2);
                     } else if (drc_dlink_l == 1) {
                         if (pc >= 0x4000)
-                            _fmemcpy(MK_FP(0x1000, r - 12), &key, 2);
-                        _fmemcpy(MK_FP(0x1000, r - 20), &pc, 2);
+                            gbd_lin_put(sg, r - 12, &key, 2);
+                        gbd_lin_put(sg, r - 20, &pc, 2);
                     } else {
-                        _fmemcpy(MK_FP(0x1000, r - 12), &pc, 2);
+                        gbd_lin_put(sg, r - 12, &pc, 2);
                     }
                 }
                 // (from now on the other addresses go by the tables)
-                _fmemcpy(MK_FP(0x1000, r - 3), j, 3);
-                gbd_lin_close();
+                gbd_lin_put(sg, r - 3, j, 3);
                 drc_dlink = 0;
             }
             if (drc_link) {
@@ -3057,6 +3234,7 @@ void gbd_run_frame(void) {
                 }
                 drc_link = 0;
             }
+            gbd_reg_sync();
             gb_phase = GB_PHASE_RUN;
             gbd_enter(b->off, b->seg);
             gb_phase = GB_PHASE_DISP;

@@ -74,7 +74,10 @@ if IMAGE:
     for b_ in range(len(IMAGE) >> 16):
         ctypes.memmove(psram[b_], IMAGE[b_ << 16:(b_ + 1) << 16], 0x10000)
 lin_now = {}
-def LB(n): return ((0x3F0 | n) & SEG_MASK[0] & 0x1FF) & 127   # the PSRAM bank of the linear area's segment n000h
+# (port C0h: the linear area's 1 MiB - 3Fh as the menu leaves it; an image's
+# regions move it, GB-AOT.md)
+C0 = [0x3F]
+def LB(n): return (((C0[0] << 4) | n) & SEG_MASK[0] & 0x1FF) & 127   # the PSRAM bank of the linear area's segment n000h
 def lin_map():
     for seg in range(4, 16):
         b = psram[LB(seg)]
@@ -179,7 +182,7 @@ def h_in(uc, port, size, _):
         return (g & 0xF0) | (k & 15 if g & 0x10 else 0) | ((k >> 4) & 15 if g & 0x20 else 0) | ((k >> 8) & 15 if g & 0x40 else 0)
     if port == 0xB4: return st['pend']
     if port == 0xE4: return SEG_MASK[0] if size == 2 else SEG_MASK[0] & 0xFF   # (7E1Fh at the start, as read on the cartridge)
-    if port == 0xC0 and size == 1: return 0x3F
+    if port == 0xC0 and size == 1: return C0[0]
     v = ports[port]
     return v | ports[(port + 1) & 0xFF] << 8 if size == 2 else v
 def h_out(uc, port, size, value, _):
@@ -188,6 +191,9 @@ def h_out(uc, port, size, value, _):
         if p == 0xB6:
             st['pend'] &= ~v; continue
         ports[p] = v
+        if p == 0xC0:
+            if v != C0[0]: st['c0_moves'] = st.get('c0_moves', 0) + 1
+            C0[0] = v; lin_map()
         if p in (0xC1, 0xC2, 0xC3, 0xD0, 0xD2, 0xD4):
             bank[BANKPORT[p]] = (bank[BANKPORT[p]] & 0xFF00) | v
         elif p in (0xD1, 0xD3, 0xD5):
@@ -300,9 +306,12 @@ def h_sd(uc, addr, size, name):
             print('profile file:'); print(bytes(cur_file[0]).decode('latin1'))
         elif cur_file[1]:
             open(cur_file[1], 'wb').write(bytes(cur_file[0])); print('SD: %d bytes written to %s' % (len(cur_file[0]), cur_file[1]))
-            # GBRUN_PSDUMP=file: with a state's file, the PSRAM banks 70h-7Fh as the state left them (tools/gb2wsc.py)
+            # GBRUN_PSDUMP=file: with a state's file, the PSRAM banks 0-7Fh as the state left them (tools/gb2wsc.py)
             if os.environ.get('GBRUN_PSDUMP') and cur_file[1] == os.environ.get('GBRUN_STFILE'):
-                open(os.environ['GBRUN_PSDUMP'], 'wb').write(b''.join(bytes(psram[i].raw) for i in range(0x70, 0x80)))
+                open(os.environ['GBRUN_PSDUMP'], 'wb').write(b''.join(bytes(psram[i].raw) for i in range(0, 0x80)))
+                if os.environ.get('GBRUN_STREQ') == '0':
+                    # (tools/gb2wsc.py has what it wants: the builder's run goes no further)
+                    sys.stdout.flush(); os._exit(0)
         cur_file[1] = None
     elif name == 'fail':
         dx, cx = uc.reg_read(UC_X86_REG_DX), uc.reg_read(UC_X86_REG_CX)
@@ -963,7 +972,7 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
                 uc.emu_start((cs << 4) + ip, 0xFFFFFFFF, count=LINE_INSNS)
         except UcError as x:
             cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
-            print('stopped: %s at %04X:%04X' % (x, cs, ip))
+            print('stopped: %s at %04X:%04X (port C0h %02X)' % (x, cs, ip, C0[0]))
             if TRAIL is not None:
                 print('last: ' + ' '.join('%05X' % a for a in TRAIL))
                 for a in sorted(set(a & ~0xF for a in TRAIL)):
@@ -1102,7 +1111,7 @@ if GBTIME:
     if 'drc_aot_miss' in syms and syms.get('drc_aot') is not None:
         _m = int.from_bytes(uc.mem_read(syms['drc_aot_miss'] & 0xFFFF, 4), 'little')
         _a = uc.mem_read(syms['drc_aot'] & 0xFFFF, 1)[0]
-        print('aot: mode %d, %d ROM misses run by the interpreter' % (_a, _m))
+        print('aot: mode %d, %d ROM misses run by the interpreter, %d region moves' % (_a, _m, st.get('c0_moves', 0)))
 if vlines is not None:
     print('tiles written a Game Boy frame: most %d; frames by count: %s' % (max(len(v) for v in vtf.values()), sorted(_c2.Counter(len(v) for v in vtf.values()).items())))
     print('by frame:', ' '.join('%d:%d' % (f, len(v)) for f, v in sorted(vtf.items())))

@@ -52,6 +52,14 @@ extern uint16_t drc_key0, drc_keyx;     // the table's key of the ROM bank at 00
 extern uint16_t drc_hash0, drc_hashx, drc_tseg;     // the keys' part of the table's hash; the table's segment
 extern uint8_t drc_must, drc_ram_ok;
 extern uint8_t drc_cart_assumed, drc_cart_break, drc_cart_unsure;
+#define AOT_REG ((uint8_t*) 0x9C00)  // GB-AOT.md: by ROM bank, the port C0h value of the region with its blocks (0: none)
+extern uint8_t drc_rx_seg, drc_reg_c0, drc_reg_n, drc_reg_list[8];
+extern uint16_t drc_aot_drop;
+void gbd_reg_sync(void);
+void gbd_bank_open(uint16_t bank);  // the RAM window on a PSRAM bank (gbd_lin_close after)
+void gbd_aot_replicate(void);
+void gbd_aot_built(void);
+void gbd_reg_home(void);            // the plugin's own region in view (the state's segment D000h)           // the builder's end: the RAM's code into the last segment       // an image's start: what all regions have the same, into each            // the region of the bank in view, in view
 extern uint8_t drc_aot;            // GB-AOT.md: 2 building an image, 1 running one
 extern uint32_t drc_aot_miss;
 void gbd_code_pos(uint16_t *seg, uint16_t *top, uint8_t set);    // (the code's next place: read, or set)      // (the image's instructions run by the interpreter)

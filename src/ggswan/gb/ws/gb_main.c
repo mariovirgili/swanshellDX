@@ -70,6 +70,9 @@ void gbf_plat_map(void) {
     drc_keyx = gb.romx_bank + 1;
     drc_hash0 = drc_key0 << 5;      // (their part of the table's hash)
     drc_hashx = drc_keyx << 5;
+    // (an image's regions: the bank's, unless a block runs - gb_drc_asm.s
+    // does it there, where the block's own code is no longer needed)
+    if (gb_phase != GB_PHASE_RUN) gbd_reg_sync();
     gbf_plat_ram();
     // the write that changes the second ROM area's bank (gb_drc_asm.s:
     // s_wrt): 2000h up to drc_mbc_top (its high byte), the bits of the
@@ -718,6 +721,7 @@ static void state_path(void) {
 static void cfg_io_end(void);
 static void state_save(void) {
     ia16_disable_irq();
+    gbd_reg_home();     // (an image's regions: segment D000h is the plugin's own region's)
     gbd_lin_put(ST_SEG, 0x0040, MK_FP(0x0000, 0x0040), 0xFFC0);
     // the cartridge's RAM and the PSRAM are both reached through the RAM
     // window: 2 KiB at a time through the internal RAM (ST_BUF: as it was,
@@ -764,6 +768,8 @@ static void state_load_x(uint8_t aot) {
     uint8_t keep_pos = !aot && drc_aot;
     uint16_t pos_seg, pos_top;
     gbd_code_pos(&pos_seg, &pos_top, 0);
+    gbd_reg_home();     // (an image's regions: segment D000h is the plugin's own region's)
+    uint8_t c0_now = drc_reg_c0;    // (the region in view: the console's, not the state's)
     ia16_disable_irq();
     // the cartridge's RAM first, 2 KiB at a time through the internal RAM
     // (ST_BUF: written over by the internal RAM's copy just after). Not
@@ -789,6 +795,7 @@ static void state_load_x(uint8_t aot) {
         drc_lin_mask = lin_mask;
     }
     if (keep_pos) gbd_code_pos(&pos_seg, &pos_top, 1);
+    drc_reg_c0 = c0_now;
     gbf_plat_map();
     if (!aot && !drc_aot) gbd_flush();     // (an image's translation is never thrown away)
     gb_sound_resync();          // (its record of the sound ports is the saved one: write them all again)
@@ -1515,7 +1522,7 @@ static void bezel_load(void) {
 static const volatile char __far aot_tag[16] = "GB2WSC1-TAG:off";   // (":on" in a .wsc: tools/gb2wsc.py)
 #define AOT_SECS 8
 static uint8_t aot_n;                   // sections: 0 not a .wsc of these
-static uint8_t aot_sec[AOT_SECS][3];    // the image's bank, the linear area's segment (2-Dh), banks
+static uint8_t aot_sec[AOT_SECS][3];    // the image's bank, the linear area's segment (2-Dh) or a PSRAM bank (40h-6Fh: a region's), banks
 static uint32_t aot_size;               // the game's ROM
 static void aot_find(uint16_t banks) {
     aot_n = 0;
@@ -1532,7 +1539,9 @@ static void aot_find(uint16_t banks) {
     // linear area below this plugin's code)
     for (uint8_t i = 0; i < n; i++) {
         const uint8_t __far *e = d + 29 + i * 3;
-        if (e[0] < rom_banks || !e[2] || e[0] + e[2] > banks - 3 || e[1] < 2 || e[1] + e[2] > 0xE) return;
+        if (e[0] < rom_banks || !e[2] || e[0] + e[2] > banks - 3) return;
+        // (a region's: above the image, below the plugin's own region)
+        if (e[1] >= 0x10 ? e[1] < banks || e[1] + e[2] > 0x70 : e[1] < 2 || e[1] + e[2] > 0xE) return;
     }
     if (!size || rom_banks > banks - 3) return;
     aot_size = size;
@@ -1546,7 +1555,8 @@ static void aot_copy(void) {
     for (uint8_t i = 0; i < aot_n; i++)
         for (uint8_t b = 0; b < aot_sec[i][2]; b++) {
             outportw(WS_CART_EXTBANK_ROM0_PORT, aot_sec[i][0] + b);
-            gbd_lin_open((uint16_t) (aot_sec[i][1] + b) << 12);
+            if (aot_sec[i][1] >= 0x10) gbd_bank_open(aot_sec[i][1] + b);
+            else gbd_lin_open((uint16_t) (aot_sec[i][1] + b) << 12);
             _fmemcpy(MK_FP(0x1000, 0), MK_FP(0x2000, 0), 0x8000);
             _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(0x2000, 0x8000), 0x8000);
             gbd_lin_close();
@@ -1578,7 +1588,11 @@ void gb_emulate(void) {
         aot_copy();
         state_load_x(1);
         drc_aot = 1;        // (the builder's 2 came back with the state)
+        drc_reg_c0 = drc_lin_hi >> 4;   // (in view now: the plugin's own region)
+        gbd_aot_replicate();
+        gbd_reg_sync();
     }
+    if (drc_aot == 2) gbd_aot_built();
     // (tools/gb2wsc.py: the state of a .wsc kept here, before the game's
     // first instruction - the simulator asks for it)
     if (st_req == 1) {
