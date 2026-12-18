@@ -69,6 +69,11 @@ or by hand:
   seconds; Crystalis' 1,836: 13). The plugin stops at some 2,200 blocks
   anyway (its room for code nearly full).
 
+The folders and every choice of the window are kept in `GbDyn.cfg`
+beside the program (a text file, name=value a line) when the window
+closes or a run starts, and read back at the next start. Delete it for
+the defaults.
+
 ## The log
 
 One line a game, and at the end of a batch a summary: how many games of

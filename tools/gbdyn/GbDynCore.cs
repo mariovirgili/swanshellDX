@@ -30,6 +30,80 @@ using System.Text;
 
 namespace GbDyn
 {
+    // The window's choices, kept from one run of the program to the next
+    // in a text file beside the .exe (GbDyn.cfg, Gb2Wsc.cfg: name=value a
+    // line). Read when the window is made, written when it closes and
+    // when a run starts. A folder that cannot be written: nothing kept,
+    // nothing said. GB2WSC uses it too.
+    sealed class ToolSettings
+    {
+        readonly List<KeyValuePair<string, System.Windows.Forms.Control>> items = new List<KeyValuePair<string, System.Windows.Forms.Control>>();
+        readonly System.Windows.Forms.Form form;
+        readonly string path;
+        public ToolSettings(System.Windows.Forms.Form f)
+        {
+            form = f;
+            path = Path.ChangeExtension(System.Windows.Forms.Application.ExecutablePath, ".cfg");
+        }
+        public void Add(string name, System.Windows.Forms.Control c) { items.Add(new KeyValuePair<string, System.Windows.Forms.Control>(name, c)); }
+        public void Load()
+        {
+            var v = new Dictionary<string, string>();
+            try
+            {
+                foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq > 0) v[line.Substring(0, eq)] = line.Substring(eq + 1);
+                }
+            }
+            catch (Exception) { return; }
+            string s;
+            foreach (var kv in items)
+            {
+                if (!v.TryGetValue(kv.Key, out s)) continue;
+                try
+                {
+                    var num = kv.Value as System.Windows.Forms.NumericUpDown;
+                    var chk = kv.Value as System.Windows.Forms.CheckBox;
+                    var cmb = kv.Value as System.Windows.Forms.ComboBox;
+                    if (num != null) num.Value = Math.Max(num.Minimum, Math.Min(num.Maximum, decimal.Parse(s, System.Globalization.CultureInfo.InvariantCulture)));
+                    else if (chk != null) chk.Checked = s == "1";
+                    else if (cmb != null) { int n = int.Parse(s); if (n >= 0 && n < cmb.Items.Count) cmb.SelectedIndex = n; }
+                    else kv.Value.Text = s;
+                }
+                catch (Exception) { }
+            }
+            if (v.TryGetValue("window", out s))
+            {
+                try
+                {
+                    string[] p = s.Split(new char[] { ',' });
+                    int w = int.Parse(p[0]), h = int.Parse(p[1]);
+                    if (w >= form.MinimumSize.Width && h >= form.MinimumSize.Height && w < 10000 && h < 10000) form.Size = new System.Drawing.Size(w, h);
+                }
+                catch (Exception) { }
+            }
+        }
+        public void Save()
+        {
+            var sb = new StringBuilder();
+            foreach (var kv in items)
+            {
+                var num = kv.Value as System.Windows.Forms.NumericUpDown;
+                var chk = kv.Value as System.Windows.Forms.CheckBox;
+                var cmb = kv.Value as System.Windows.Forms.ComboBox;
+                string s = num != null ? num.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : chk != null ? (chk.Checked ? "1" : "0") : cmb != null ? cmb.SelectedIndex.ToString() : kv.Value.Text.Replace("\r", "").Replace("\n", "");
+                sb.Append(kv.Key).Append('=').Append(s).Append("\r\n");
+            }
+            var size = form.WindowState == System.Windows.Forms.FormWindowState.Normal ? form.Size : form.RestoreBounds.Size;
+            sb.Append("window=").Append(size.Width).Append(',').Append(size.Height).Append("\r\n");
+            try { File.WriteAllText(path, sb.ToString(), Encoding.UTF8); }
+            catch (Exception) { }
+        }
+    }
+
     // First in, first out. Not System's Queue<T>: an .exe built by Mono
     // looks for that in mscorlib and Windows has it in System.dll.
     sealed class LongQueue
@@ -86,7 +160,7 @@ namespace GbDyn
     public static class DynCompiler
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p451";
+        public const string Version = "1.p452";
         public static readonly string[] Extensions = { ".gb", ".gbc" };
 
         public static bool IsGame(string path)

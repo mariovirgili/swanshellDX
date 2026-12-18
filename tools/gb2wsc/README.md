@@ -53,6 +53,11 @@ Unicorn Engine 2.1.4, Windows x64, unmodified, GPL-2.0 - stays beside
   The menu (START + Y3 (Y down)) still changes them while playing.
 - **at once**: how many games are built side by side.
 
+The files, the folders and every choice of the window are kept in
+`Gb2Wsc.cfg` beside the program (a text file, name=value a line) when
+the window closes or a build starts, and read back at the next start.
+Delete it for the defaults.
+
 ## The command line
 
     Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...

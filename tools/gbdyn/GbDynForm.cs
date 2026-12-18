@@ -26,6 +26,7 @@ namespace GbDyn
         readonly Label countLbl = new Label();
         volatile bool stop;
         bool running;
+        readonly ToolSettings settings;
 
         public MainForm()
         {
@@ -136,7 +137,14 @@ namespace GbDyn
             Controls.AddRange(new Control[] { lbl1, srcBox, srcBtn, lbl2, dstBox, dstBtn, subBox, mirrorBox, listBtn, list,
                 allBtn, noneBtn, countLbl, lbl3, framesBox, lbl4, passesBox, lbl5, maxBox, oldBox, staticBox, goBtn, stopBtn, bar, log });
             srcBox.Leave += delegate { Fill(); };
-            FormClosing += (s, ev) => { if (running) { stop = true; ev.Cancel = true; } };
+            FormClosing += (s, ev) => { if (running) { stop = true; ev.Cancel = true; } else settings.Save(); };
+            // (GbDyn.cfg beside the program: the folders and the choices of the last time)
+            settings = new ToolSettings(this);
+            settings.Add("games", srcBox); settings.Add("dyn", dstBox); settings.Add("subfolders", subBox); settings.Add("mirror", mirrorBox);
+            settings.Add("frames", framesBox); settings.Add("passes", passesBox); settings.Add("max", maxBox);
+            settings.Add("played", oldBox); settings.Add("static", staticBox);
+            settings.Load();
+            Fill();
         }
 
         void Pick(TextBox box, bool isSrc)
@@ -211,6 +219,7 @@ namespace GbDyn
             var jobs = new List<ListViewItem>();
             foreach (ListViewItem it in list.CheckedItems) jobs.Add(it);
             if (jobs.Count == 0) { MessageBox.Show(this, "Check at least one game.", Text); return; }
+            settings.Save();
             var o = new DynOptions
             {
                 Frames = (int) framesBox.Value,

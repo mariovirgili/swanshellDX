@@ -27,6 +27,7 @@ namespace Gb2Wsc
         readonly ListView list = new ListView();
         readonly Button goBtn = new Button(), stopBtn = new Button();
         readonly ProgressBar bar = new ProgressBar();
+        ToolSettings settings;
         readonly TextBox log = new TextBox();
         readonly Label countLbl = new Label();
         volatile bool stop;
@@ -174,8 +175,17 @@ namespace Gb2Wsc
             log.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             log.Font = new Font(FontFamily.GenericMonospace, 8.5f);
             Controls.Add(log);
+            FormClosing += (s, ev) => { if (running) { stop = true; ev.Cancel = true; } else settings.Save(); };
+            // (Gb2Wsc.cfg beside the program: the files, the folders and the choices of the last time)
+            settings = new ToolSettings(this);
+            settings.Add("elf", elfBox); settings.Add("plugin", binBox); settings.Add("games", srcBox); settings.Add("wsc", dstBox);
+            settings.Add("subfolders", subBox); settings.Add("frames", framesBox); settings.Add("passes", passesBox);
+            settings.Add("scan", scanBox); settings.Add("played", oldBox); settings.Add("jobs", jobsBox);
+            settings.Add("settings", cfgBox); settings.Add("frameskip", fsBox); settings.Add("volume", volBox); settings.Add("mute", muteBox);
+            settings.Add("palette", palBox); settings.Add("refresh", refBox); settings.Add("border", borderBox); settings.Add("bezel", bezelBox);
+            settings.Load();
             CfgEnable();
-            FormClosing += (s, ev) => { if (running) { stop = true; ev.Cancel = true; } };
+            Fill();
             Shown += delegate
             {
                 try { Log("GB2WSC " + Gb2WscBuilder.Version + ", Unicorn " + Gb2WscBuilder.UnicornVersion()); }
@@ -287,6 +297,7 @@ namespace Gb2Wsc
 
         void Go()
         {
+            settings.Save();
             string src = srcBox.Text.Trim(), dst = dstBox.Text.Trim();
             if (!File.Exists(elfBox.Text) || !File.Exists(binBox.Text)) { MessageBox.Show(this, "Choose the plugin's gbswan.elf and PLUG_GB.BIN (of one build).", Text); return; }
             if (!Directory.Exists(src)) { MessageBox.Show(this, "Choose the games' folder.", Text); return; }
