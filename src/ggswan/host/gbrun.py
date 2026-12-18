@@ -196,6 +196,8 @@ def h_out(uc, port, size, value, _):
             C0[0] = v; lin_map()
         if p in (0xC1, 0xC2, 0xC3, 0xD0, 0xD2, 0xD4):
             bank[BANKPORT[p]] = (bank[BANKPORT[p]] & 0xFF00) | v
+            # (C1h-C3h are the low bytes of D0h, D2h, D4h: one register read back either way)
+            ports[{0xC1: 0xD0, 0xC2: 0xD2, 0xC3: 0xD4, 0xD0: 0xC1, 0xD2: 0xC2, 0xD4: 0xC3}[p]] = v
         elif p in (0xD1, 0xD3, 0xD5):
             k = BANKPORT[p - 1]; bank[k] = (bank[k] & 0xFF) | v << 8
     if 0xC0 <= (port & 0xFF) <= 0xD5: remap()
@@ -1134,6 +1136,8 @@ if vlines is not None:
 if ROCODE:
     _w = {k: sum(1 for x, y in zip(v, psram[k].raw) if x != y) for k, v in ROCODE.items()}
     print('code: %d bytes of the ROM\'s blocks written while the game ran%s' % (sum(_w.values()), ''.join(' (bank %02Xh: %d)' % (k, n) for k, n in sorted(_w.items()) if n)))
+# GBRUN_PSEND=file: the PSRAM banks 0-7Fh at the end
+if os.environ.get('GBRUN_PSEND'): open(os.environ['GBRUN_PSEND'], 'wb').write(b''.join(bytes(psram[i].raw) for i in range(0, 0x80)))
 if st['fail']: print('fail: ' + st['fail'])
 print('WS frames %d, Game Boy frames %d' % (st['frame'], st['gbframes']))
 if UNRLOG:

@@ -107,7 +107,7 @@ def main():
     fill = a.fill
     k_min = n0_max = again0 = 0
     for attempt in range(8):
-        lst, regs, img_banks, planned, k, n0, core0 = regions_plan(rom0, banks, rom_banks, fill, a.regions, blocks, n_first, k_min, a.core, n0_max)
+        lst, regs, img_banks, planned, k, n0, core0, cap0 = regions_plan(rom0, banks, rom_banks, fill, a.regions, blocks, n_first, k_min, a.core, n0_max)
         # (FFFFh, FB00h + n: what a run of the game saw of the cartridge's RAM)
         if a.hints: lst = [struct.pack('<HH', 0xFFFF, 0xFB00 | a.hints)] + lst
         dyn = os.path.join(tmp, 'game.dyn')
@@ -149,9 +149,9 @@ def main():
             again0 += 1
             # (a segment more for the first area if the blocks left out
             # are the ones that count, else fewer of the raw ROM's)
-            if n0 <= core0 and k < 5: k_min = k + 1
+            if k < 5 and (n0 <= core0 or len(rom0) <= (k + 1) * cap0): k_min = k + 1
             else: n0_max = max(1, n0 - lost0 - 8)
-            print('%d blocks of the first area left out: again, %s' % (lost0, '%d of them given' % n0_max if n0_max else '%d segments for it' % k_min))
+            print('%d blocks of the first area left out: again, %s' % (lost0, '%d segments for it' % k_min if k_min > k else '%d of them given' % n0_max))
             continue
         if not regs or lost <= planned + len(blocks) // 20 or fill <= 0.55:
             break
@@ -165,19 +165,19 @@ def main():
     n = img_banks
     img = bytearray(b'\xFF' * (n << 16))
     img[:len(rom)] = rom
-    secs = []
-    at = rom_banks
-    lin = ps[(HOME * 16 + 4) << 16:(HOME * 16 + 4 + LIN_BANKS) << 16]
-    img[at << 16:(at + LIN_BANKS) << 16] = lin
-    secs.append((at, 4, LIN_BANKS)); at += LIN_BANKS
+    # (a region's table and its own code: banks n4h-nBh; its first area's
+    # segments and the plugin's code are copied from the plugin's own
+    # region at the start, gbd_aot_replicate. A region inside the image has
+    # those banks where they are, with no section: nothing to copy)
+    secs = sections(rom_banks, n, regs, k)
+    assert secs is not None
+    for at, to, cnt in secs:
+        src = HOME * 16 + to if to < 0x10 else to
+        img[at << 16:(at + cnt) << 16] = ps[src << 16:(src + cnt) << 16]
     for c0 in regs:
-        if c0 == HOME: continue
-        # (a region's table and its own code: banks n4h-nBh; its first
-        # area's segments and the plugin's code are copied from the
-        # plugin's own region at the start, gbd_aot_replicate)
-        img[at << 16:(at + 8) << 16] = ps[(c0 * 16 + 4) << 16:(c0 * 16 + 12) << 16]
-        secs.append((at, c0 * 16 + 4, 8)); at += 8
-    assert at <= n - 3
+        if c0 != HOME and c0 * 16 + 4 < n:
+            for to, cnt in ((c0 * 16 + 4, 1), (c0 * 16 + 5 + k, 7 - k)):
+                img[to << 16:(to + cnt) << 16] = ps[to << 16:(to + cnt) << 16]
     desc = b'GB2WSC1\0' + head + struct.pack('<I', len(rom)) + bytes([len(secs)]) + b''.join(bytes(x) for x in secs)
     img[(n - 3) << 16:((n - 3) << 16) + len(desc)] = desc
     img[len(img) - len(plugin):] = plugin
@@ -201,7 +201,8 @@ def main():
 # bytes on average for Bugs Bunny Crazy Castle 2's first area)
 SEG_ROOM = 0xF000 - 0x1700
 BLOCK = 140
-BLOCK0 = 120
+BLOCK0 = 100
+BLOCK0_MIN = 84
 def regions_plan(rom0, banks, rom_banks, fill, force, given, prio, k_min=0, core=None, n0_max=0):
     """the list for the builder, the regions (port C0h values, the plugin's
     own last), the image's size in 64 KiB banks and the blocks the plan
@@ -211,21 +212,7 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio, k_min=0, core
     per_seg = int(SEG_ROOM * fill) // BLOCK
     # (all in the plugin's own region: seven segments, as milestone 1)
     if not force and len(flat) <= 7 * per_seg:
-        return flat, [], pow2(rom_banks + LIN_BANKS + 3), 0, 0, len(rom0), len(rom0)
-    # the regions there can be: the image (the game, the plugin's
-    # region's banks, 8 banks a region more, the description and the
-    # plugin) below them, the plugin's own region above
-    best = None
-    for n_reg in range(1, 5):
-        size = pow2(rom_banks + LIN_BANKS + 8 * (n_reg - 1) + 3, quiet=True)
-        if size is None: break
-        free = [c for c in range(0, HOME) if c * 16 + 4 >= size]
-        if len(free) < n_reg - 1: break
-        best = (n_reg, size, free[:n_reg - 1] + [HOME])
-    if best is None:
-        sys.exit('no room for the regions')
-    n_reg, size, regs = best
-    if force: n_reg, regs = min(force, n_reg), regs[-min(force, n_reg):]
+        return flat, [], pow2(rom_banks + LIN_BANKS + 3), 0, 0, len(rom0), len(rom0), 0
     # the first area's segments (every region's: k of the seven) against
     # the regions' own: the most blocks in
     # (first the blocks that count most - the first prio given: the run's,
@@ -246,9 +233,26 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio, k_min=0, core
     core0 = len(rom0) if core is None else sum(1 for e in rom0 if order[e] < core)
     k = min(5, max(1, k_min, (core0 + per0 - 1) // per0))
     all0 = len(rom0)
-    n0 = min(all0, k * (int(SEG_ROOM * fill) // 100))
+    cap0 = int(SEG_ROOM * fill) // BLOCK0_MIN
+    n0 = min(all0, k * cap0)
     if n0_max: n0 = min(n0, n0_max)
     rom0 = sorted(rom0[:n0], key=lambda e: (struct.unpack('<HH', e)[1], -struct.unpack('<HH', e)[0]))
+    # The regions there can be, in an image of 4 MiB (PSRAM banks 0-3Fh,
+    # the plugin's own region at 70h-7Fh). Inside the image first: port
+    # C0h 1 to 3, banks n4h-nBh of the file itself above the game - the
+    # builder's banks written where they are, nothing copied at the start.
+    # Then above it, C0h 4 to 6, as many as the file has room to keep
+    # (their own banks, copied up at the start).
+    size = IMG_BANKS
+    if rom_banks + LIN_BANKS + 3 > size: sys.exit('the game is too big for an image of 4 MiB')
+    low = [c for c in (1, 2, 3) if c * 16 + 4 >= rom_banks]
+    high = [4, 5, 6]
+    while high and sections(rom_banks, size, low + high + [HOME], k) is None: high.pop()
+    if sections(rom_banks, size, low + [HOME], k) is None: sys.exit('no room for the regions')
+    cands = low + high
+    regs = cands + [HOME]
+    n_reg = len(regs)
+    if force: n_reg = min(force, n_reg); regs = cands[:n_reg - 1] + [HOME]
     own = (7 - k) * per_seg
     groups, cur = [], []
     if force:
@@ -262,21 +266,63 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio, k_min=0, core
             cur += v
         if cur: groups.append(cur)
         if len(groups) > n_reg:
-            # (more than the regions hold: the banks dealt out, the biggest
-            # first to the emptiest region, and in each region the blocks
-            # in the order they were given - the run's, the played ones,
-            # the walk's by tier - so that what is left out is the last)
+            # (more than the regions hold: the banks still in the order
+            # they first come - the run's order, so banks used one after
+            # the other are in one region and the region changes less
+            # often (dealt out by size, Super Mario Land 2 changed region
+            # 56,247 times in 1,900 frames for 4,271) - cut into as many
+            # runs as there are regions, each with its share of the blocks
+            # that count (the first `core` given); in each region the
+            # blocks in the order they were given - the run's, the played
+            # ones, the walk's by tier - so that what is left out is the
+            # last)
+            wt = [sum(1 for e in v if core is None or order[e] < core) or 1 for v in banks.values()]
+            total, acc, gi = sum(wt), 0, 0
             groups = [[] for _ in range(n_reg)]
-            for key, v in sorted(banks.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-                min(groups, key=len).extend(v)
+            for v, w in zip(banks.values(), wt):
+                while gi < n_reg - 1 and (2 * acc + w) * n_reg > 2 * total * (gi + 1): gi += 1
+                groups[gi] += v
+                acc += w
+            groups = [g for g in groups if g]
             for g in groups: g.sort(key=order.get)
     lost = all0 - n0 + sum(max(0, len(g) - own) for g in groups[:n_reg]) + sum(len(g) for g in groups[n_reg:])
     lst = [struct.pack('<HH', 0xFFFF, 0xFD00 | (5 + k))] + list(rom0)
-    regs = regs[len(regs) - min(n_reg, len(groups)):] if len(groups) < n_reg else regs
+    if len(groups) < n_reg: regs = regs[:len(groups) - 1] + [HOME]     # (fewer: those inside the image first)
     for c0, g in zip(regs, groups):
         lst.append(struct.pack('<HH', 0xFFFF, 0xFE00 | c0))
         lst += g
-    return lst, regs, size, lost, k, n0, core0
+    return lst, regs, size, lost, k, n0, core0, cap0
+
+IMG_BANKS = 64
+SECS_MAX = 16
+
+def sections(rom_banks, size, regs, k=0):
+    """where the image keeps what is copied at its start - the plugin's own
+    region's banks (to the linear area's segments 4h-Dh) and, of the
+    regions above the image, each one's own banks: its table (n4h) and
+    its code after the first area's k segments, which gbd_aot_replicate
+    copies from the plugin's region. (file bank, segment or PSRAM bank,
+    banks), in pieces where the room is in pieces. The room: after the
+    game, before the description, but for the own banks of the regions
+    inside the image. None: no room"""
+    used = set(range(rom_banks)) | set(range(size - 3, size))
+    want = [(4, LIN_BANKS)]
+    for c0 in regs:
+        if c0 == HOME: continue
+        own = [(c0 * 16 + 4, 1), (c0 * 16 + 5 + k, 7 - k)]
+        if c0 * 16 + 4 < size:
+            for to, cnt in own: used |= set(range(to, to + cnt))
+        else: want += own
+    secs, at = [], 0
+    for to, cnt in want:
+        while cnt:
+            while at < size and at in used: at += 1
+            if at >= size: return None
+            n = 0
+            while n < cnt and at + n < size and at + n not in used: n += 1
+            secs.append((at, to, n))
+            at += n; to += n; cnt -= n
+    return secs if len(secs) <= SECS_MAX else None
 
 def pow2(x, quiet=False):
     n = next((v for v in ROM_SIZES if v >= x and not (v & (v - 1))), None)

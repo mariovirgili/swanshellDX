@@ -1520,9 +1520,9 @@ static void bezel_load(void) {
  * (aot_tag: the PSRAM keeps an old .wsc's banks when the plugin is
  * started from the menu after it). GB-AOT.md. */
 static const volatile char __far aot_tag[16] = "GB2WSC1-TAG:off";   // (":on" in a .wsc: tools/gb2wsc.py)
-#define AOT_SECS 8
+#define AOT_SECS 16
 static uint8_t aot_n;                   // sections: 0 not a .wsc of these
-static uint8_t aot_sec[AOT_SECS][3];    // the image's bank, the linear area's segment (2-Dh) or a PSRAM bank (40h-6Fh: a region's), banks
+static uint8_t aot_sec[AOT_SECS][3];    // the image's bank, the linear area's segment (2-Dh) or a PSRAM bank (40h-6Fh: a region's above the image), banks; in pieces (gb2wsc.py, sections)
 static uint32_t aot_size;               // the game's ROM
 static void aot_find(uint16_t banks) {
     aot_n = 0;

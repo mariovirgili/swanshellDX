@@ -36,7 +36,7 @@ namespace Gb2Wsc
         public string Bezel;            // a GBBEZEL.BIN, or null
         public string ListsDir;         // (a test: the lists written there as .dyn files)
         public List<string> DynFiles;   // (a test: these lists, not the run and the walk)
-        public int Hints = 0;           // (a test) 1 the stack in the cartridge's RAM, 2 the cartridge's RAM through pointers; -1: as the run saw
+        public int Hints = -1;          // 1 the stack in the cartridge's RAM, 2 the cartridge's RAM through pointers; -1: as the run saw
     }
 
     public sealed class BuildResult
@@ -695,10 +695,10 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p450";
+        public const string Version = "1.p451";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
-        const int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 120;
+        const int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 100, Block0Min = 84;
 
         public static string UnicornVersion() { return Uc.Version(); }
 
@@ -732,9 +732,42 @@ namespace Gb2Wsc
             foreach (int v in RomSizes) if (v >= x && (v & (v - 1)) == 0) return v <= 64 ? v : -1;
             return -1;
         }
+        const int ImgBanks = 64, SecsMax = 16;
+        // tools/gb2wsc.py, sections: where the image keeps what is copied
+        // at its start, { file bank, segment or PSRAM bank, banks }
+        static List<int[]> Sections(int romBanks, int size, List<int> regs, int k)
+        {
+            var used = new bool[size];
+            for (int i = 0; i < romBanks && i < size; i++) used[i] = true;
+            for (int i = size - 3; i < size; i++) used[i] = true;
+            var want = new List<int[]> { new[] { 4, LinBanks } };
+            foreach (int c in regs)
+            {
+                if (c == Home) continue;
+                // (its own banks: the table, the code after the first area's k segments)
+                if (c * 16 + 4 < size) { used[c * 16 + 4] = true; for (int i = c * 16 + 5 + k; i < c * 16 + 12; i++) used[i] = true; }
+                else { want.Add(new[] { c * 16 + 4, 1 }); want.Add(new[] { c * 16 + 5 + k, 7 - k }); }
+            }
+            var secs = new List<int[]>();
+            int at = 0;
+            foreach (int[] w in want)
+            {
+                int to = w[0], cnt = w[1];
+                while (cnt > 0)
+                {
+                    while (at < size && used[at]) at++;
+                    if (at >= size) return null;
+                    int n = 0;
+                    while (n < cnt && at + n < size && !used[at + n]) n++;
+                    secs.Add(new[] { at, to, n });
+                    at += n; to += n; cnt -= n;
+                }
+            }
+            return secs.Count <= SecsMax ? secs : null;
+        }
         static uint Marker(int hi, int n) { return (uint) (0xFFFF | (hi | n) << 16); }
 
-        sealed class Plan { public List<uint> List; public List<int> Regs = new List<int>(); public int Size, Lost, K, N0; }
+        sealed class Plan { public List<uint> List; public List<int> Regs = new List<int>(); public int Size, Lost, K, N0, Cap0; }
 
         // tools/gb2wsc.py, regions_plan
         static Plan MakePlan(List<uint> rom0, List<KeyValuePair<int, List<uint>>> banks, int romBanks, double fill, int force, List<uint> given, int prio, int kMin, int core, int n0Max)
@@ -751,26 +784,6 @@ namespace Gb2Wsc
                 p.Size = Pow2(romBanks + LinBanks + 3);
                 if (p.Size < 0) throw new Exception("the game is too big for an image of 4 MiB");
                 return p;
-            }
-            int nReg = 0, size = 0;
-            List<int> regs = null;
-            for (int n = 1; n < 5; n++)
-            {
-                int s = Pow2(romBanks + LinBanks + 8 * (n - 1) + 3);
-                if (s < 0) break;
-                var free = new List<int>();
-                for (int c = 0; c < Home; c++) if (c * 16 + 4 >= s) free.Add(c);
-                if (free.Count < n - 1) break;
-                nReg = n; size = s;
-                regs = free.GetRange(0, n - 1);
-                regs.Add(Home);
-            }
-            if (nReg == 0) throw new Exception("no room for the regions");
-            if (force != 0)
-            {
-                int m = Math.Min(force, nReg);
-                regs = regs.GetRange(regs.Count - m, m);
-                nReg = m;
             }
             // The first area's segments (every region's: k of the seven):
             // as many as all its blocks take, five at most. That area is
@@ -793,10 +806,39 @@ namespace Gb2Wsc
             int per0 = (int) (SegRoom * fill) / Block0, core0 = 0;
             foreach (uint e in rom0) if (order[e] < core) core0++;
             int k = Math.Min(5, Math.Max(Math.Max(1, kMin), (core0 + per0 - 1) / per0));
-            int n0 = Math.Min(rom0.Count, k * ((int) (SegRoom * fill) / 100));
+            int n0 = Math.Min(rom0.Count, k * ((int) (SegRoom * fill) / Block0Min));
             if (n0Max > 0) n0 = Math.Min(n0, n0Max);
             int all0 = rom0.Count;
             rom0 = rom0.GetRange(0, n0);
+            // The regions there can be, in an image of 4 MiB (PSRAM banks
+            // 0-3Fh, the plugin's own region at 70h-7Fh). Inside the image
+            // first: port C0h 1 to 3, banks n4h-nBh of the file itself
+            // above the game - the builder's banks written where they
+            // are, nothing copied at the start. Then above it, C0h 4 to
+            // 6, as many as the file has room to keep (their own banks,
+            // copied up at the start).
+            int size = ImgBanks;
+            if (romBanks + LinBanks + 3 > size) throw new Exception("the game is too big for an image of 4 MiB");
+            var cands = new List<int>();
+            for (int c = 1; c <= 3; c++) if (c * 16 + 4 >= romBanks) cands.Add(c);
+            int nLow = cands.Count;
+            for (int nh = 3; nh >= 0; nh--)
+            {
+                var t = new List<int>(cands.GetRange(0, nLow));
+                for (int c = 4; c < 4 + nh; c++) t.Add(c);
+                t.Add(Home);
+                if (Sections(romBanks, size, t, k) != null) { cands = t.GetRange(0, t.Count - 1); break; }
+                if (nh == 0) throw new Exception("no room for the regions");
+            }
+            var regs = new List<int>(cands);
+            regs.Add(Home);
+            int nReg = regs.Count;
+            if (force != 0)
+            {
+                nReg = Math.Min(force, nReg);
+                regs = cands.GetRange(0, nReg - 1);
+                regs.Add(Home);
+            }
             rom0.Sort((x, y) => (x >> 16) != (y >> 16) ? (x >> 16).CompareTo(y >> 16) : (y & 0xFFFF).CompareTo(x & 0xFFFF));
             int own = (7 - k) * perSeg;
             var groups = new List<List<uint>>();
@@ -816,30 +858,42 @@ namespace Gb2Wsc
                 if (cur.Count > 0) groups.Add(cur);
                 if (groups.Count > nReg)
                 {
-                    // (more than the regions hold: the banks dealt out, the
-                    // biggest first to the emptiest region, and in each
-                    // region the blocks in the order they were given - the
-                    // run's, the played ones, the walk's by tier - so that
-                    // what is left out is the last)
+                    // (more than the regions hold: the banks still in the
+                    // order they first come - the run's, so banks used one
+                    // after the other are in one region and the region
+                    // changes less often - cut into as many runs as there
+                    // are regions, each with its share of the blocks that
+                    // count (the first `core` given); in each region the
+                    // blocks in the order they were given, so that what is
+                    // left out is the last)
+                    var wt = new List<long>();
+                    long total = 0, acc = 0;
+                    foreach (var kv in banks)
+                    {
+                        long w = 0;
+                        foreach (uint e in kv.Value) if (order[e] < core) w++;
+                        if (w == 0) w = 1;
+                        wt.Add(w); total += w;
+                    }
                     groups = new List<List<uint>>();
                     for (int i = 0; i < nReg; i++) groups.Add(new List<uint>());
-                    var sorted = new List<KeyValuePair<int, List<uint>>>(banks);
-                    sorted.Sort((x, y) => x.Value.Count != y.Value.Count ? y.Value.Count.CompareTo(x.Value.Count) : x.Key.CompareTo(y.Key));
-                    foreach (var kv in sorted)
+                    int gi = 0;
+                    for (int i = 0; i < banks.Count; i++)
                     {
-                        var min = groups[0];
-                        foreach (var g in groups) if (g.Count < min.Count) min = g;
-                        min.AddRange(kv.Value);
+                        while (gi < nReg - 1 && (2 * acc + wt[i]) * nReg > 2 * total * (gi + 1)) gi++;
+                        groups[gi].AddRange(banks[i].Value);
+                        acc += wt[i];
                     }
+                    groups.RemoveAll(g => g.Count == 0);
                     foreach (var g in groups) g.Sort((x, y) => order[x].CompareTo(order[y]));
                 }
             }
             p.Lost = all0 - n0;
-            p.K = k; p.N0 = n0;
+            p.K = k; p.N0 = n0; p.Cap0 = (int) (SegRoom * fill) / Block0Min;
             for (int i = 0; i < groups.Count; i++) p.Lost += i < nReg ? Math.Max(0, groups[i].Count - own) : groups[i].Count;
             p.List = new List<uint> { Marker(0xFD00, 5 + k) };
             p.List.AddRange(rom0);
-            if (groups.Count < nReg) regs = regs.GetRange(regs.Count - groups.Count, groups.Count);
+            if (groups.Count < nReg) { regs = regs.GetRange(0, groups.Count - 1); regs.Add(Home); }     // (fewer: those inside the image first)
             for (int i = 0; i < regs.Count && i < groups.Count; i++)
             {
                 p.List.Add(Marker(0xFE00, regs[i]));
@@ -1028,10 +1082,10 @@ namespace Gb2Wsc
                     // go in: a segment more for it if those are the ones
                     // that count, else fewer of the raw ROM's)
                     again0++;
-                    if (plan.N0 <= core0 && plan.K < 5) kMin = plan.K + 1;
+                    if (plan.K < 5 && (plan.N0 <= core0 || rom0.Count <= (plan.K + 1) * plan.Cap0)) kMin = plan.K + 1;
                     else n0Max = Math.Max(1, plan.N0 - lost0 - 8);
                     note(string.Format("{0}: {1} blocks of the first area left out: again, {2}", name, lost0,
-                        n0Max > 0 ? n0Max + " of them given" : kMin + " segments for it"));
+                        kMin > plan.K ? kMin + " segments for it" : n0Max + " of them given"));
                     continue;
                 }
                 if (plan.Regs.Count == 0 || lost <= plan.Lost + blocks.Count / 20 || fill <= 0.55) break;
@@ -1044,17 +1098,24 @@ namespace Gb2Wsc
             var img = new byte[nb << 16];
             for (int i = 0; i < img.Length; i++) img[i] = 0xFF;
             Array.Copy(rom, img, rom.Length);
+            // (a region's table and its own code: banks n4h-nBh; a region
+            // inside the image has them where they are, with no section)
             var secs = new List<byte>();
-            int at = romBanks, nsec = 0;
-            Array.Copy(ps, (Home * 16 + 4) << 16, img, at << 16, LinBanks << 16);
-            secs.AddRange(new byte[] { (byte) at, 4, LinBanks }); nsec++; at += LinBanks;
-            foreach (int c in plan.Regs)
+            var sl = Sections(romBanks, nb, plan.Regs, plan.K);
+            if (sl == null) throw new Exception("the image has no room for its sections");
+            int nsec = sl.Count;
+            foreach (int[] e in sl)
             {
-                if (c == Home) continue;
-                Array.Copy(ps, (c * 16 + 4) << 16, img, at << 16, 8 << 16);
-                secs.AddRange(new byte[] { (byte) at, (byte) (c * 16 + 4), 8 }); nsec++; at += 8;
+                int src = e[1] < 0x10 ? Home * 16 + e[1] : e[1];
+                Array.Copy(ps, src << 16, img, e[0] << 16, e[2] << 16);
+                secs.AddRange(new byte[] { (byte) e[0], (byte) e[1], (byte) e[2] });
             }
-            if (at > nb - 3) throw new Exception("the image has no room for its sections");
+            foreach (int c in plan.Regs)
+                if (c != Home && c * 16 + 4 < nb)
+                {
+                    Array.Copy(ps, (c * 16 + 4) << 16, img, (c * 16 + 4) << 16, 1 << 16);
+                    Array.Copy(ps, (c * 16 + 5 + plan.K) << 16, img, (c * 16 + 5 + plan.K) << 16, (7 - plan.K) << 16);
+                }
             var desc = new List<byte>(Encoding.ASCII.GetBytes("GB2WSC1\0"));
             for (int i = 0; i < 16; i++) desc.Add(st[i]);
             desc.AddRange(BitConverter.GetBytes(rom.Length));

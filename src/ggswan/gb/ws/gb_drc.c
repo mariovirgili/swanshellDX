@@ -2929,15 +2929,33 @@ void gbd_aot_built(void) {
 // an image's start (gb_main.c): what every region has the same - the
 // plugin's code, the first area's blocks, the RAM's segment - copied from
 // the plugin's own region (the image has it there only)
+// (the same at an image's start, a bank at once: the plugin's own
+// region's bank read through the first ROM window, which the game's
+// mapping sets again after - seg_copy's two copies of every 2 KiB were
+// most of the seconds the image takes to start)
+static void bank_copy(uint8_t seg, uint8_t c0) {
+    // (volatile: read here, before the port is written - the compiler
+    // put the read after it)
+    volatile uint16_t rom0 = inportw(WS_CART_EXTBANK_ROM0_PORT);
+    ia16_disable_irq();
+    outportw(WS_CART_EXTBANK_ROM0_PORT, (drc_lin_hi | seg) & drc_lin_mask);
+    lin_open_hi((uint16_t) c0 << 4, (uint16_t) seg << 12);
+    _fmemcpy(MK_FP(0x1000, 0), MK_FP(0x2000, 0), 0x8000);
+    _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(0x2000, 0x8000), 0x8000);
+    gbd_lin_close();
+    outportw(WS_CART_EXTBANK_ROM0_PORT, rom0);
+    ia16_enable_irq();
+}
 void gbd_aot_replicate(void) {
     uint8_t home = drc_lin_hi >> 4;
     for (uint8_t i = 0; i < drc_reg_n; i++) {
         uint8_t c0 = drc_reg_list[i];
         if (c0 == home) continue;
-        seg_copy(0xE, c0);
-        seg_copy(0xF, c0);
-        for (uint8_t sg = 5; sg < drc_rx_seg; sg++) seg_copy(sg, c0);
-        seg_copy(0xC, c0);
+        bank_copy(0xE, c0);
+        bank_copy(0xF, c0);
+        for (uint8_t sg = 5; sg < drc_rx_seg; sg++) bank_copy(sg, c0);
+        // (the RAM's segment has nothing yet but the routines at its start)
+        bank_copy(0xC, c0);
     }
 }
 static void aot_region(uint8_t c0) {

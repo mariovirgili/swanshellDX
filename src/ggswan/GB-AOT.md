@@ -392,6 +392,75 @@ Not solved, and why the structure changes next:
   interpreted, 4,619 WonderSwan frames) and gains 4% on the map: no use
   until there is room.
 
+## Regions inside the image (patch 451)
+
+The first area's blocks are in every region, and a region had to be
+above the image: three of them and the plugin's own, so four segments
+for the first area left twelve for the banks. Now:
+
+- a region can be inside the image: port C0h 1 to 3, PSRAM banks n4h-nBh
+  - the file's own banks above the game (the menu loads the .wsc from
+  bank 0). The builder's banks of such a region are written into the
+  file where they are (`sections`, `gb2wsc.py`, `Gb2WscCore.cs`):
+  nothing to copy at the start, no section for it. Its own banks only -
+  the table (n4h) and the code after the first area's k segments; the
+  rest of its banks (the first area's segments, the RAM's, the plugin's
+  code) the start fills from the plugin's own region as it does for
+  every region (`gbd_aot_replicate`), and until then the file keeps
+  there the sections of the regions above. Region 3's last banks are
+  the description and the plugin's own file image, read before;
+- the regions above the image (C0h 4 to 6) keep in the file their own
+  banks only too, in pieces where the room is in pieces (16 sections at
+  most, `AOT_SECS`);
+- so up to seven regions in an image of 4 MiB: Super Mario Land 2, four
+  segments for the first area, 21 for the banks (12 before);
+- `gbd_aot_replicate` copies a bank at once, the plugin's region read
+  through the first ROM window (`bank_copy`), not 2 KiB at a time
+  through the internal RAM twice: the image starts sooner than patch
+  450's with almost twice the banks to fill;
+- the banks go to the regions in the order they first come (the run's),
+  cut into as many runs as there are regions by the blocks that count,
+  not dealt out by size;
+- Gb2Wsc.exe's run of the game says where the cartridge's RAM is used
+  (markers FFFFh FB00h+n, patch 450) and the builder writes the stack's
+  code and the pointers' in the blocks: on by default (`-hints 0`: off).
+
+Measured, Super Mario Land 2, the 1,900 frames to the first level:
+WonderSwan frames 3,343 with 56 instructions interpreted (patch 450:
+3,882; patch 449: 5,867; the plugin: 3,229); without the hints 3,821.
+After the start the image keeps the plugin's pace (30 to 60 frames a
+second where the plugin has 39 to 58).
+
+The six games on their 1,200 frames, WonderSwan frames (patch 450, the
+plugin cold): Race Drivin' 2,990 (3,075, 3,463), Donkey Kong Land 2,147
+(2,241, 2,403), X 4,013 (4,060, 4,165), ZAS 2,472 (2,576, 2,595),
+Castlevania II 2,659 (2,761, 2,649), Super Mario Land 2 1,769 (1,842,
+1,704). Bugs Bunny Crazy Castle 2 (five regions) is the plugin at all of
+400 frames. The frames that differ from the cold plugin are as with
+patch 450's cuts.
+
+Found on the way:
+- the compiler put `bank_copy`'s read of the ROM window's port after
+  the write to it (the port functions are inline assembly with nothing
+  that says they depend on each other): the window stayed on the last
+  bank copied and the game read its own ROM as zeros - it never set its
+  routine in the high RAM, ran from FFA0h through zeros to 0000h and
+  started again, for ever or once. The read is into a volatile now.
+  `gbrun.py` answered a read of D2h with what was last written to D2h
+  only, not to C2h, the same register's low byte: both now;
+- a routine in RAM met in more than six forms is the interpreter's from
+  then on (RAM_FORMS). With the bug above the first form of Super Mario
+  Land 2's routine at FFA0h was 30 bytes of zeros, the next six its
+  real ones, and the seventh page it copies sprites from was
+  interpreted: 26,580 turns of its loop in 800 frames. Not seen since,
+  but the count of forms is never taken back in an image, which never
+  throws its translation away.
+
+Not done: a game over 1.25 MiB has fewer regions inside (its ROM is in
+their banks); the image still copies at its start (the plugin's region
+and the regions above from the file, then the shared banks into every
+region).
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:
