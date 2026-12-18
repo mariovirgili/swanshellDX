@@ -266,7 +266,8 @@ def h_sd(uc, addr, size, name):
                 if not cf or not path.upper().startswith(b'/NILESWAN/'):
                     uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
                 cf = [int(x) for x in cf.split(',')]
-                cur_file[0] = bytearray(b'GC\x01' + bytes([0, 8, 0, 0, 0, 0, 0, 0, cf[1], 0, cf[0], 0, 1])); cur_file[1] = None
+                # (SCREEN is pad[2] in gbswan's file, pad[3] in gbcswan's)
+                cur_file[0] = bytearray(b'GC\x01' + bytes([0, 8, 0, 0, 0, 0, 0, 0, 0 if GBC else cf[1], cf[1] if GBC else 0, cf[0], 0, 1])); cur_file[1] = None
             else:
                 cur_file[0] = bytearray(); cur_file[1] = None
         elif path.lower().endswith(b'gbbezel.bin'):

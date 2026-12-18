@@ -118,14 +118,23 @@ static uint16_t stats_frames;       // Game Boy frames since the figures were la
    drift past each other, which is the one frame in five shown twice.) */
 static volatile uint16_t line_base;     // lines to the last vertical blank interrupt
 static uint16_t next_at, next_frac;     // when the next Game Boy frame may start (lines, 65536ths)
+/* The frame in two runs (refresh.h, refresh_split; GB-IPS.md, as gbswan's):
+   where the line interrupts are in it, set to 0 at the vertical blank - 1
+   from B's line 1, 2 from its last line's end: A (gb_asm.s). */
+volatile uint8_t gbv_ips_step;
 __attribute__((noinline)) uint16_t gbv_now_lines(void) {
     uint16_t b;
-    uint8_t l;
+    uint8_t l, st;
     do {
         b = line_base;
+        st = gbv_ips_step;
         l = inportb(WS_DISPLAY_LINE_PORT);
-    } while (b != line_base);
-    return b + (l >= 144 ? l - 144 : l + (refresh_lines - 144));
+    } while (b != line_base || st != gbv_ips_step);
+    if (l >= 144) return b + (l - 144);
+    // (A's lines come after B's: a line number below 144 is B's until
+    // B's last line is over)
+    if (refresh_split && st >= 2) return b + 15 + refresh_split + l;
+    return b + l + (refresh_split ? 15 : refresh_lines - 144);
 }
 
 /* ---- the patterns a frame late ----
@@ -283,6 +292,14 @@ volatile uint8_t gbv_menu;
 uint8_t gbv_fps_only;
 uint8_t gbv_fs_mode;                // (frameskip: fs_skip, below)
 static uint8_t fs_run, fs_max;
+// the REFRESH and SCREEN a list was made for (refresh_split then): one made
+// before a change of either is not followed after its first entry - its
+// marks' lines are another frame's. gbswan's patch 455 on the console: 50 HZ then 60
+// HZ with SCREEN: IPS, a list for 81 lines waiting to be shown - the short
+// run was ended at line 40 and the mark that ends it was at line 80, never
+// met: no line 144 again, no vertical blank, the plugin stopped
+static uint8_t made_split;
+static volatile uint8_t shown_split;
 
 void gb_vblank_irq(void) {
     gbv_vblanks++;
@@ -298,6 +315,7 @@ void gb_vblank_irq(void) {
         list_shown = list_made;
         list_made = t;
         list_ready = 0;
+        shown_split = made_split;
         if (spr_made) {
             uint16_t b = spr_front;
             spr_front = gbv_spr_back;
@@ -315,6 +333,13 @@ void gb_vblank_irq(void) {
     outportb(WS_SPR_BASE_PORT, spr_front >> 9);
     outportb(WS_SPR_COUNT_PORT, spr_front_n);
     const uint8_t __far *l = MK_FP(GB_LIST_SEG, list_shown);
+    if (refresh_split) {
+        // (B is next: the sprites drawn for it are the ones shown outside
+        // the sprite window, and nothing is inside it - ips_sprites)
+        gbv_ips_step = 0;
+        outportb(WS_SPR_WIN_X1_PORT, 0xFF);
+        outportb(WS_SPR_WIN_X2_PORT, 0xFF);
+    }
     outportb(0x12, l[1]);
     outportb(0x13, l[2]);
     outportb(0x07, l[3]);
@@ -327,7 +352,8 @@ void gb_vblank_irq(void) {
     WS_DISPLAY_COLOR_MEM(4)[2] = *(const uint16_t __far*) (l + 12);
     WS_DISPLAY_COLOR_MEM(4)[3] = *(const uint16_t __far*) (l + 14);
     gbv_split_ptr = list_shown + 16;
-    outportb(WS_DISPLAY_LINE_IRQ_PORT, l[16]);
+    // (a list for two runs has bit 7 set in the lines of its two marks)
+    outportb(WS_DISPLAY_LINE_IRQ_PORT, shown_split != refresh_split ? 0xFF : refresh_split && l[16] != 0xFF ? l[16] & 0x7F : l[16]);
     ws_int_ack(WS_INT_ACK_VBLANK | WS_INT_ACK_LINE_MATCH);
 }
 
@@ -632,6 +658,54 @@ __attribute__((noinline)) static void strip_put(void) {
             SCR1[r * 32 + c0 + c] = m[(r - r0) * 32 + c];
     strip_c = c0; strip_r = r0; strip_n = n;
 }
+/* ---- the frame in two runs: the list (refresh.h, GB-IPS.md; as gbswan's) ----
+   An entry is done at WonderSwan line L and shows from the picture's row
+   L + 1. B's lines are the picture's rows 0 to n - 1 and A's lines 0 to
+   143 - n its rows n to 143: the entries up to line n - 2 stay; the one
+   for row n is done at B's last line and those after it at A's lines,
+   their line less n, all of these with the screens' Y scroll n more. Two
+   entries are marked (bit 7 of the line, gb_line_entry_ips) and always
+   there: B's line 1 (port 16h: the run ends at line n - 1) and B's last
+   line (the sprite window for A's sprites, port 16h back to 158; a whole
+   entry). Called with the lists' window open (make_list). */
+static void ips_put(uint8_t line, uint8_t whole) {
+    uint8_t __far *p = LIST_W(list_made) + 16;
+    uint8_t st[16];
+    _fmemcpy(st, LIST_W(list_made), 16);
+    for (; p[0] != 0xFF && p[0] < line; p += 16) {
+        if (p[9] == 0xFF) { st[1] = p[1]; st[2] = p[2]; }
+        else _fmemcpy(st, p, 16);
+    }
+    if (p[0] == line) {
+        if (whole && p[9] == 0xFF) {    // (only the scroll: made whole)
+            st[1] = p[1]; st[2] = p[2];
+            _fmemcpy(p, st, 16);
+            p[0] = line;
+        }
+        return;
+    }
+    _fmemmove(p + 16, p, out - FP_OFF(p) + 1);
+    out += 16;
+    _fmemcpy(p, st, 16);
+    p[0] = line;
+    if (!whole) p[9] = 0xFF;
+}
+static void ips_list(void) {
+    uint8_t n = refresh_split;
+    ips_put(1, 0);
+    ips_put(n - 1, 1);
+    for (uint8_t __far *p = LIST_W(list_made) + 16; p[0] != 0xFF; p += 16) {
+        uint8_t l = p[0];
+        if (l >= n - 1) {
+            p[2] += n;
+            if (p[9] != 0xFF) p[6] += n;
+            if (l >= n) l -= n;
+        }
+        if (p[0] == 1 || p[0] == n - 1) l |= 0x80;
+        p[0] = l;
+    }
+}
+
 static void make_list(void) {
     strip_ok = 0;
     strip_bad = 0;
@@ -708,6 +782,8 @@ again:
         }
     }
     LIST_W(out)[0] = 0xFF;
+    if (refresh_split) ips_list();
+    made_split = refresh_split;
     gbd_lin_close();
     if (strip_ok) strip_put();
     else if (strip_n) strip_clear();
@@ -821,6 +897,34 @@ static void palettes(void) {
 
 // the Game Boy's sprites as the WonderSwan's: leftmost first (the same X:
 // OAM order), which is who covers whom on the DMG. In assembly
+/* ---- the frame in two runs: the sprites (refresh.h, GB-IPS.md) ----
+   As gbswan's: the WonderSwan takes the table once a frame and both runs
+   draw from it, so a sprite is there once for each run it is seen in -
+   for B as it is, marked "outside the sprite window"; for A n lines
+   higher, "inside" - and the window is nothing in B and the Game Boy's
+   picture in A. B's sprites are not cut at the picture's sides, and here
+   nothing covers them there: the Color uses every sprite palette, none
+   is left to make black. 128 sprites at most: the last are left out. */
+#define IPS_KEEP ((uint8_t*) GB_MENU_KEEP)      // (the menu's, gb_main.c: free while the game runs)
+static uint8_t ips_sprites(uint8_t *tab, uint8_t n) {
+    uint8_t split = refresh_split;
+    memcpy(IPS_KEEP, tab, (uint16_t) n * 4);
+    const uint8_t *s = IPS_KEEP;
+    uint8_t *o = tab, left = 128;
+    for (uint8_t i = 0; i < n && left; i++, s += 4) {
+        int16_t top = s[2] >= 200 ? (int16_t) s[2] - 256 : s[2];
+        if (top < split) {
+            o[0] = s[0]; o[1] = s[1] | 0x10; o[2] = s[2]; o[3] = s[3];
+            o += 4; left--;
+        }
+        if (left && top + 7 >= split) {
+            o[0] = s[0]; o[1] = s[1]; o[2] = s[2] - split; o[3] = s[3];
+            o += 4; left--;
+        }
+    }
+    return (o - tab) / 4;
+}
+
 // (gb_asm.s: gbv_sprites_asm; in C it took a fifth of a frame's time)
 // The sprites' size (LCDC bit 2) may change in the middle of the picture
 // (dmg-acid2's mouth): each sprite has the size set at its top line, from
@@ -1016,6 +1120,7 @@ static void sprites(void) {
         }
         memcpy(spr_shown, taken, sizeof(taken));
     }
+    if (refresh_split) n = ips_sprites((uint8_t*) gbv_spr_back, n);
     // shown from the WS's next line 142 if it is not reached yet (with
     // the list this frame makes, taken at line 144); else at the next
     // vertical blank (gb_vblank_irq), a frame after the list
@@ -1203,6 +1308,20 @@ static uint8_t fs_skip(void) {
 
 // wait for the next Game Boy frame's time (gbrun.py leaves this function's
 // cycles out of what a frame costs)
+// REFRESH or SCREEN changed (gb_main.c, after refresh_apply; the menu, to
+// have one run while it is up): the ports and the line interrupt for the
+// frame as it is now, the list shown no longer followed
+void gbv_refresh(void) {
+    ia16_disable_irq();
+    outportb(WS_LCD_VTOTAL_PORT, refresh_split ? 158 : refresh_lines - 1);
+    outportb(WS_SPR_WIN_X1_PORT, GB_X0);
+    outportb(WS_SPR_WIN_X2_PORT, GB_X0 + 159);
+    outportb(WS_DISPLAY_LINE_IRQ_PORT, 0xFF);
+    gbv_ips_step = 0;
+    ws_int_set_handler(WS_INT_LINE_MATCH, (ia16_int_handler_t) (refresh_split ? gb_line_entry_ips : gb_line_entry));
+    ia16_enable_irq();
+}
+
 __attribute__((noinline)) void gbv_wait(void) {
     if (refresh_mode == REFRESH_60) {
         // (59.70 Hz, refresh.h: a Game Boy frame each WS frame, 201
@@ -1330,7 +1449,7 @@ void gbv_reset(void) {
     list_ready = 1;
     next_at = gbv_now_lines();
     ws_int_set_handler(WS_INT_VBLANK, (ia16_int_handler_t) gb_vblank_entry);
-    ws_int_set_handler(WS_INT_LINE_MATCH, (ia16_int_handler_t) gb_line_entry);
+    ws_int_set_handler(WS_INT_LINE_MATCH, (ia16_int_handler_t) (refresh_split ? gb_line_entry_ips : gb_line_entry));
     outportb(WS_DISPLAY_LINE_IRQ_PORT, 0xFF);
     ws_int_enable(WS_INT_ENABLE_VBLANK | WS_INT_ENABLE_LINE_MATCH);
     ia16_enable_irq();

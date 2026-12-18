@@ -37,6 +37,8 @@ void gbv_lcd_raw_set(uint8_t off);
 void gbv_mp_flush(void);            // the maps' entries a DMA wrote, put in place (gb_video.c)
 void gbv_solid_all(void);           // the solid layer's plane 3 for every pattern (gb_video.c)
 void gbv_resync(void);
+void gbv_refresh(void);
+void gb_line_entry_ips(void);
 uint16_t gbv_now_lines(void);
 void gb_sound_init(void);       // gb_sound.c
 void gb_sound_frame(void);

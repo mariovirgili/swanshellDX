@@ -290,6 +290,14 @@ void gbv_refresh(void) {
 
 // the menu open (gb_main.c): the screen is the menu's, the lists wait
 volatile uint8_t gbv_menu;
+// the REFRESH and SCREEN a list was made for (refresh_split then): one made
+// before a change of either is not followed after its first entry - its
+// marks' lines are another frame's. Patch 455 on the console: 50 HZ then 60
+// HZ with SCREEN: IPS, a list for 81 lines waiting to be shown - the short
+// run was ended at line 40 and the mark that ends it was at line 80, never
+// met: no line 144 again, no vertical blank, the plugin stopped
+static uint8_t made_split;
+static volatile uint8_t shown_split;
 uint8_t gbv_fps_only;
 uint8_t gbv_fs_mode;                // (frameskip: fs_skip, below)
 static uint8_t fs_run, fs_max;
@@ -307,6 +315,7 @@ void gb_vblank_irq(void) {
         list_shown = list_made;
         list_made = t;
         list_ready = 0;
+        shown_split = made_split;
         if (tq_mark) {
             tq_apply(tq_mark);
             tq_mark = 0;
@@ -333,7 +342,7 @@ void gb_vblank_irq(void) {
     WS_DISPLAY_COLOR_MEM(4)[3] = *(const uint16_t*) (l + 14);
     gbv_split_ptr = (uint8_t*) l + 16;
     // (a list for two runs has bit 7 set in the lines of its three marks)
-    outportb(WS_DISPLAY_LINE_IRQ_PORT, refresh_split && l[16] != 0xFF ? l[16] & 0x7F : l[16]);
+    outportb(WS_DISPLAY_LINE_IRQ_PORT, shown_split != refresh_split ? 0xFF : refresh_split && l[16] != 0xFF ? l[16] & 0x7F : l[16]);
     ws_int_ack(WS_INT_ACK_VBLANK | WS_INT_ACK_LINE_MATCH);
 }
 
@@ -627,6 +636,7 @@ again:
     if (strip_ok) strip_put();
     else if (strip_n) strip_clear();
     if (refresh_split) ips_list();
+    made_split = refresh_split;
 }
 
 // the sprites' palettes (the background's is in the lists: it may change

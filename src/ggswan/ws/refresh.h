@@ -28,9 +28,9 @@
 #define REFRESH_50 2
 #define REFRESH_MODES 3
 
-static const uint8_t refresh_vtotal[REFRESH_MODES] = { 200, 158, 238 };
+static const uint8_t __far refresh_vtotal[REFRESH_MODES] = { 200, 158, 238 };
 // (whole frames a second: the counters that show a figure a second)
-static const uint8_t refresh_hz[REFRESH_MODES] = { 60, 75, 50 };
+static const uint8_t __far refresh_hz[REFRESH_MODES] = { 60, 75, 50 };
 
 // A SwanCrystal with an IPS screen kit (patch 453; tools/ipstest, seen on
 // one with a HiSpeedido kit): the SwanCrystal has no port 17h, the pulse
@@ -46,7 +46,7 @@ static const uint8_t refresh_hz[REFRESH_MODES] = { 60, 75, 50 };
 // refresh_split - 1 are B's lines and the rest A's first ones: the plugin
 // has to draw it so (gbswan: gb_video.c). The ports here are the
 // console's own; the two runs are the plugin's interrupts' work.
-static const uint8_t refresh_split_n[REFRESH_MODES] = { 41, 0, 81 };
+static const uint8_t __far refresh_split_n[REFRESH_MODES] = { 41, 0, 81 };
 
 // (defined in the file that includes this with REFRESH_DEFINE: main.c,
 // gb_video.c)

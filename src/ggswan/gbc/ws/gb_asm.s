@@ -103,6 +103,98 @@ gb_line_entry:
     iret
 
 /*
+ * The same with the frame in two runs (refresh.h, refresh_split;
+ * gb_video.c, ips_list; as gbswan's, GB-IPS.md): two entries of the list
+ * have bit 7 set in their line, and at them, in this order from the
+ * vertical blank -
+ * B's line 1: B ends at line refresh_split - 1 (port 16h);
+ * B's last line: the sprite window is the Game Boy's picture, for A's
+ * sprites, and, at the line 1 that follows, the run that has started
+ * ends at line 158 - waited for here, not left to another interrupt.
+ * The interrupt for the next entry is asked for first, and this one
+ * acknowledged before that.
+ */
+    .global gb_line_entry_ips
+gb_line_entry_ips:
+    push ax
+    push bx
+    push ds
+    push GB_LIST_SEG
+    pop ds
+    mov al, 0x10
+    out 0xB6, al
+    mov bx, ss:[gbv_split_ptr]
+    mov al, [bx + 16]
+    cmp al, 0xFF
+    je 2f
+    and al, 0x7F
+2:
+    out 0x03, al
+    mov al, [bx + 1]
+    out 0x12, al
+    mov al, [bx + 2]
+    out 0x13, al
+    cmp byte ptr [bx + 9], 0xFF
+    je 1f
+    mov al, [bx + 3]
+    out 0x07, al
+    mov al, [bx + 4]
+    out 0x00, al
+    mov al, [bx + 5]
+    out 0x10, al
+    mov al, [bx + 6]
+    out 0x11, al
+    mov al, [bx + 7]
+    out 0x0A, al
+    mov ax, [bx + 8]
+    mov ss:[0xFE00], ax
+    mov ax, [bx + 10]
+    mov ss:[0xFE82], ax
+    mov ax, [bx + 12]
+    mov ss:[0xFE84], ax
+    mov ax, [bx + 14]
+    mov ss:[0xFE86], ax
+1:
+    test byte ptr [bx], 0x80
+    jz 3f
+    mov ah, ss:[refresh_split]
+    dec ah
+    mov al, ss:[gbv_ips_step]
+    inc byte ptr ss:[gbv_ips_step]
+    test al, al
+    jnz 4f
+    // (B's line 1. Met late, past where the run should end: the port is
+    // left alone - a long frame, once)
+    in al, 0x02
+    cmp al, ah
+    jae 3f
+    mov al, ah
+    out 0x16, al
+    jmp 3f
+4:
+    mov al, 32
+    out 0x0C, al
+    mov al, 32 + 159
+    out 0x0E, al
+5:
+    in al, 0x02
+    cmp al, ah
+    je 5b
+6:
+    in al, 0x02
+    test al, al
+    jz 6b
+    mov al, 158
+    out 0x16, al
+3:
+    add bx, 16
+    mov ss:[gbv_split_ptr], bx
+    pop ds
+    pop bx
+    pop ax
+    iret
+
+/*
  * uint8_t gbv_sprites_asm(void): the WonderSwan's sprite table
  * (5800h) from the Game Boy's OAM (9E00h): the sprites on the screen,
  * leftmost first and, with the same X, first in the OAM first (who covers

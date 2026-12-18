@@ -81,9 +81,33 @@ The plugin draws the picture that way (`gb/ws/gb_video.c`,
 two settings, `GBRUN_KIT=1` writes the picture as the kit takes it
 (`<out>-kit.ppm`).
 
+## A list made before a change (patch 456)
+
+A list is made for the frame as REFRESH and SCREEN are when it is made:
+its marks' lines are that frame's. Patch 455 on the console: 50 HZ,
+then 60 HZ in the menu with SCREEN: IPS - the picture stopped, half the
+menu's and half the game's. A list made for 81 lines was waiting to be
+shown; with it the short run was ended at line 40 and the entry that
+puts port 16h back was at line 80, never met: no line 144, no vertical
+blank. Each list now carries what it was made for (`made_split`,
+`shown_split`), and one that is not the frame's of now is used for its
+first entry only.
+
+## gbcswan (patch 456)
+
+The same, with what is its own: the lists are in the linear area's
+segment D000h (`ips_list` works through the window `make_list` has
+open; the interrupt reads them there); the sprites' table is the one
+being made of its two (`ips_sprites` on `gbv_spr_back`, before it is
+swapped in). No black
+sprites at the picture's sides: the Color uses all eight sprite
+palettes, none is left to make black - in the short run's rows a sprite
+half out of the picture is seen over the border. The setting is pad[3]
+of its settings' file (pad[2] is COLOR FIX there).
+
 ## Not done
 
-- gbcswan and the other plugins: SCREEN is gbswan's only.
+- The other plugins (ggswan and its kin): SCREEN is gbswan's and gbcswan's.
 - More than 128 sprites after the copies: the last ones are left out
   (the Game Boy has 40, the copies and the covers are 122 at most).
 - An original screen with SCREEN: IPS shows the picture's two parts
