@@ -960,6 +960,12 @@ void gbv_frame(void) {
     // vertical blank; this only waits when two frames end inside one
     // WonderSwan frame)
     uint8_t skip = fs_skip();
+    // (50 Hz, patch 460: the screen shows 50 pictures a second and the
+    // Game Boy makes 59.7 - waiting here for the one before to be shown,
+    // the game ran at 50, five sixths of its speed, with FRAMESKIP OFF.
+    // A frame that ends while the one before still waits is left out:
+    // one in six)
+    if (!skip && list_ready && refresh_lines > 201) skip = 1;
     if (skip) {
         tq_frame();
         oam_kept = 0;       // (the OAM kept is the frame's: sprites())
