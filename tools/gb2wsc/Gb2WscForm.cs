@@ -2,7 +2,7 @@
 // folder of the .wsc files, the games chosen, the plugin's settings the
 // images start with, and a log. From a command line (no window):
 //   Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...
-//       [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F]
+//       [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..3]
 //       [-dyn file]... [-lists folder] [-bezel file]
 //       [-cfg frameskip,volume,mute,palette,border,refresh]
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -384,6 +384,7 @@ namespace Gb2Wsc
                 else if (s == "-passes") o.Passes = int.Parse(args[++i]);
                 else if (s == "-tiers") o.Tiers = int.Parse(args[++i]);
                 else if (s == "-regions") o.Regions = int.Parse(args[++i]);
+                else if (s == "-hints") o.Hints = int.Parse(args[++i]);
                 else if (s == "-fill") o.Fill = double.Parse(args[++i], CultureInfo.InvariantCulture);
                 else if (s == "-noold") o.UseOld = false;
                 else if (s == "-lists") o.ListsDir = args[++i];
@@ -401,7 +402,7 @@ namespace Gb2Wsc
             }
             if (outDir == null || inputs.Count == 0)
             {
-                Console.Error.WriteLine("Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ... [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-dyn file]... [-lists folder] [-bezel file] [-cfg frameskip,volume,mute,palette,border,refresh]");
+                Console.Error.WriteLine("Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ... [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..3] [-dyn file]... [-lists folder] [-bezel file] [-cfg frameskip,volume,mute,palette,border,refresh]");
                 return 2;
             }
             var roms = new List<string>();

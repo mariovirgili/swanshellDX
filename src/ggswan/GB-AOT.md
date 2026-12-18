@@ -324,6 +324,74 @@ joined as the game runs (the eighth segment; a cartridge with no RAM
 there gets the interpreter for it); the start still copies the plugin's
 code and the first area's blocks into every region.
 
+## The first area whole (patch 450)
+
+Seen on the console (Gio): Super Mario Land 2 as an image runs at 41 to
+26 frames a second where the plugin runs at 60 to 41. The runs above
+never showed it: their keys stop at the game's file select. With keys
+that go on to the map and the first level (1,900 Game Boy frames): the
+plugin 3,229 WonderSwan frames, the image of patch 449 5,867, with
+102,892 instructions interpreted - 99.9% of them in the first ROM area
+(0000h-3FFFh), one loop at 3CAAh 13,568 times in 200 frames.
+
+Found: the plan gave the first area two of the seven segments (the
+choice that fits the most blocks of the whole list), and of its 1,925
+blocks 590 went in. That area is in view whatever the bank - the game's
+own routines for everything - so a block of it left out is the
+interpreter's all through the game, where a bank's block left out costs
+only while that bank is in view.
+
+Change:
+- the plan (`regions_plan`, `MakePlan`): the first area gets the
+  segments its blocks take, five at most (about 120 bytes a block), and
+  one more after a build that still left some out. The blocks counted
+  are the run's, the played ones and the walk's first two tiers; the raw
+  ROM's tier finds a start every few bytes of what is data (ZAS: 6,160
+  starts in the first area's 16 KiB) and its blocks are taken, in their
+  order, while there is room - fewer after a build that left some of
+  those taken out;
+- its blocks are given from the highest address down, and the builder
+  ends a block where another already starts from its second instruction
+  on, not the seventh (`scan_min`, `gb_drc.c`, `gb_asm.s`): each block
+  then ends where the next, already there, starts, and little is
+  translated twice. Super Mario Land 2: 1,924 of the 1,925 in 3.4
+  segments (in the list's order, 1,439 in four);
+- markers FFFFh, FB00h + n (`gb2wsc.py --hints`, `Gb2Wsc.exe -hints`):
+  1 the stack is in the cartridge's RAM (pushes and pops in the blocks'
+  own code, tested, as the plugin writes them when it sees the stack
+  there), 2 the cartridge's RAM through pointers (`drc_cartp`).
+  Gb2Wsc.exe's run of the game counts both (`-hints -1`). Off unless
+  asked: see below.
+
+Measured (Super Mario Land 2, those 1,900 frames): 3,882 WonderSwan
+frames, 57 instructions interpreted; the level's stretch at 6 to 9
+frames a second is gone (28 to 60).
+
+The six games of milestone 3 on their 1,200 frames (menus and first
+screens, where the image of 449 already had its blocks): all run, no
+block of the first area interpreted, and the shorter blocks cost 1 to 5%
+- WonderSwan frames Race Drivin' 3,075 (449: 3,048), Donkey Kong Land
+2,241 (2,138), X 4,060 (3,917), ZAS 2,576 (2,517), Castlevania II 2,761
+(2,683), Super Mario Land 2 1,842 (1,778). The cuts are others again:
+against the cold plugin the frames that differ are Race Drivin' 481,
+X 508, Donkey Kong Land 270, ZAS 159, Castlevania II 41, and four of
+the six end differently (two before). Not shown for these cuts that
+none of it is a wrong translation (the same-cuts run was made for 448's
+only). Bugs Bunny Crazy Castle 2's image is the plugin at all of 400
+frames.
+
+Not solved, and why the structure changes next:
+- the first area's blocks are in every region, so four segments for
+  them leave three a region for the banks: 5,552 blocks in the image
+  for 9,606 before. The image is still slower than the plugin on the
+  map (23 to 40 frames a second for 39 to 58);
+- there the time is the cartridge's RAM: s_wrt, s_rd, s_push and s_pop
+  are 31% of the image's cycles and 8% of the plugin's, which takes
+  that RAM for sure and has the stack's code in its blocks. Hint 1 makes
+  the code longer by enough to leave a bank out (43,222 instructions
+  interpreted, 4,619 WonderSwan frames) and gains 4% on the map: no use
+  until there is room.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

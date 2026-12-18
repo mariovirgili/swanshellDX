@@ -86,7 +86,7 @@ namespace GbDyn
     public static class DynCompiler
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p449";
+        public const string Version = "1.p450";
         public static readonly string[] Extensions = { ".gb", ".gbc" };
 
         public static bool IsGame(string path)
@@ -704,6 +704,7 @@ namespace GbDyn
 
         byte RamRead(int adr)
         {
+            CartAccesses++;
             if (!ramOn && mbc != 0 && !ramFixed) return 0xFF;
             if (mbc == 2) return (byte) (cram[adr & 0x1FF] | 0xF0);
             if (mbc == 3 && rtcSel != 0) return rtcLat[rtcSel - 8];
@@ -734,6 +735,7 @@ namespace GbDyn
         static readonly byte[] RtcMask = { 0x3F, 0x3F, 0x1F, 0xFF, 0xC1 };
         void RamWrite(int adr, byte v)
         {
+            CartAccesses++;
             if (!ramOn && mbc != 0 && !ramFixed) return;
             if (mbc == 2) cram[adr & 0x1FF] = (byte) (v & 15);
             else if (mbc == 3 && rtcSel != 0)
@@ -1073,8 +1075,12 @@ namespace GbDyn
         void Idle() { Tick(); }
         byte Imm8() { return Rd(pc++); }
         int Imm16() { int lo = Imm8(); return lo | Imm8() << 8; }
-        void Push16(int v) { sp--; Wr(sp, (byte) (v >> 8)); sp--; Wr(sp, (byte) v); }
-        int Pop16() { int lo = Rd(sp++); return lo | Rd(sp++) << 8; }
+        // (for GB2WSC: pushes and pops with the stack in the cartridge's
+        // RAM and elsewhere, accesses to the cartridge's RAM)
+        public long StackCart, StackOther, CartAccesses;
+        void StackAt() { if ((sp & 0xE000) == 0xA000) StackCart++; else StackOther++; }
+        void Push16(int v) { StackAt(); sp--; Wr(sp, (byte) (v >> 8)); sp--; Wr(sp, (byte) v); }
+        int Pop16() { StackAt(); int lo = Rd(sp++); return lo | Rd(sp++) << 8; }
         int BC { get { return b << 8 | c; } }
         int DE { get { return d << 8 | e; } }
         int HL { get { return h << 8 | l; } set { h = (byte) (value >> 8); l = (byte) value; } }

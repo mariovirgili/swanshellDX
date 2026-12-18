@@ -322,7 +322,7 @@ scf_put:
     jnz scf_end
     cmp byte ptr [in_ram], 0
     jne scf_ram
-    cmp di, 6
+    cmp di, [scan_min]
     jb scf_loop
     cmp si, 0x8000
     jae scf_loop

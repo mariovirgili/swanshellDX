@@ -59,6 +59,8 @@ def main():
     ap.add_argument('--keep', help='a folder to keep the simulator\'s files in (in a new folder inside it)')
     ap.add_argument('--fill', type=float, default=0.85, help='how full a region is packed, by the blocks\' estimated size')
     ap.add_argument('--regions', type=int, default=0, help='regions at least (a test: 2 splits even a small game)')
+    ap.add_argument('--core', type=int, help='the blocks, of those given, the first area\'s segments are counted for (default: all)')
+    ap.add_argument('--hints', type=int, default=0, choices=(0, 1, 2, 3), help='1: the stack is in the cartridge\'s RAM, 2: the cartridge\'s RAM through pointers all the time (GB2WSC.exe sees both in its run)')
     ap.add_argument('--ro', type=int, default=0, choices=(0, 1), help='1: no exit keeps where it went first either (a test: code that is never written)')
     a = ap.parse_args()
 
@@ -103,8 +105,11 @@ def main():
         pc, key = struct.unpack('<HH', e)
         if pc >= 0x4000: banks.setdefault(key, []).append(e)
     fill = a.fill
-    for attempt in range(3):
-        lst, regs, img_banks, planned = regions_plan(rom0, banks, rom_banks, fill, a.regions, blocks, n_first)
+    k_min = n0_max = again0 = 0
+    for attempt in range(8):
+        lst, regs, img_banks, planned, k, n0, core0 = regions_plan(rom0, banks, rom_banks, fill, a.regions, blocks, n_first, k_min, a.core, n0_max)
+        # (FFFFh, FB00h + n: what a run of the game saw of the cartridge's RAM)
+        if a.hints: lst = [struct.pack('<HH', 0xFFFF, 0xFB00 | a.hints)] + lst
         dyn = os.path.join(tmp, 'game.dyn')
         # ("GDYA": the builder's list - gb_main.c translates it all, nothing
         # taken for sure of the cartridge's RAM; FFFFh, FE00h + n: the blocks
@@ -138,6 +143,16 @@ def main():
         for c0 in [HOME] + [c for c in regs if c != HOME]:
             done |= table(c0)
         lost = len(blocks) - len(done & set(blocks))
+        # (not the blocks at 3FFDh-3FFFh: the builder leaves them to the interpreter)
+        lost0 = sum(1 for e in rom0[:n0] if e not in done and struct.unpack('<H', e[:2])[0] < 0x3FFD)
+        if regs and lost0 and again0 < 3:
+            again0 += 1
+            # (a segment more for the first area if the blocks left out
+            # are the ones that count, else fewer of the raw ROM's)
+            if n0 <= core0 and k < 5: k_min = k + 1
+            else: n0_max = max(1, n0 - lost0 - 8)
+            print('%d blocks of the first area left out: again, %s' % (lost0, '%d of them given' % n0_max if n0_max else '%d segments for it' % k_min))
+            continue
         if not regs or lost <= planned + len(blocks) // 20 or fill <= 0.55:
             break
         fill -= 0.15          # (blocks left out: the regions packed less full)
@@ -186,7 +201,8 @@ def main():
 # bytes on average for Bugs Bunny Crazy Castle 2's first area)
 SEG_ROOM = 0xF000 - 0x1700
 BLOCK = 140
-def regions_plan(rom0, banks, rom_banks, fill, force, given, prio):
+BLOCK0 = 120
+def regions_plan(rom0, banks, rom_banks, fill, force, given, prio, k_min=0, core=None, n0_max=0):
     """the list for the builder, the regions (port C0h values, the plugin's
     own last), the image's size in 64 KiB banks and the blocks the plan
     leaves out"""
@@ -195,7 +211,7 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio):
     per_seg = int(SEG_ROOM * fill) // BLOCK
     # (all in the plugin's own region: seven segments, as milestone 1)
     if not force and len(flat) <= 7 * per_seg:
-        return flat, [], pow2(rom_banks + LIN_BANKS + 3), 0
+        return flat, [], pow2(rom_banks + LIN_BANKS + 3), 0, 0, len(rom0), len(rom0)
     # the regions there can be: the image (the game, the plugin's
     # region's banks, 8 banks a region more, the description and the
     # plugin) below them, the plugin's own region above
@@ -210,15 +226,29 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio):
         sys.exit('no room for the regions')
     n_reg, size, regs = best
     if force: n_reg, regs = min(force, n_reg), regs[-min(force, n_reg):]
-    nx = len(flat) - len(rom0)
     # the first area's segments (every region's: k of the seven) against
     # the regions' own: the most blocks in
     # (first the blocks that count most - the first prio given: the run's,
     # the played ones - then the walk's)
-    p0 = sum(1 for e in rom0 if order[e] < prio)
-    px = min(prio, len(given)) - p0
-    k = max(range(1, 7), key=lambda k: (min(p0, k * per_seg) + min(px, n_reg * (7 - k) * per_seg),
-                                        min(len(rom0), k * per_seg) + min(nx, n_reg * (7 - k) * per_seg), -k))
+    # As many as all the first area's blocks take, five at most: that area
+    # is in view whatever the bank, and a block of it left out is the
+    # interpreter's all through the game. Its blocks from the highest
+    # address down: each ends where the next, already there, starts (about
+    # 120 bytes a block so; k_min: one more, after a build that left some
+    # out). The segments are counted for the first `core` blocks given
+    # (Gb2Wsc.exe: the run's, the played ones, the walk's first two tiers;
+    # here all of them unless --core says); the rest of the first area's -
+    # the raw ROM's tier finds a start every few bytes of what is data -
+    # are taken in their order while there is room (n0_max: fewer, after a
+    # build that left some of those taken out: from the highest address
+    # down they would be the lowest, the game's start)
+    per0 = int(SEG_ROOM * fill) // BLOCK0
+    core0 = len(rom0) if core is None else sum(1 for e in rom0 if order[e] < core)
+    k = min(5, max(1, k_min, (core0 + per0 - 1) // per0))
+    all0 = len(rom0)
+    n0 = min(all0, k * (int(SEG_ROOM * fill) // 100))
+    if n0_max: n0 = min(n0, n0_max)
+    rom0 = sorted(rom0[:n0], key=lambda e: (struct.unpack('<HH', e)[1], -struct.unpack('<HH', e)[0]))
     own = (7 - k) * per_seg
     groups, cur = [], []
     if force:
@@ -240,13 +270,13 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio):
             for key, v in sorted(banks.items(), key=lambda kv: (-len(kv[1]), kv[0])):
                 min(groups, key=len).extend(v)
             for g in groups: g.sort(key=order.get)
-    lost = max(0, len(rom0) - k * per_seg) + sum(max(0, len(g) - own) for g in groups[:n_reg]) + sum(len(g) for g in groups[n_reg:])
+    lost = all0 - n0 + sum(max(0, len(g) - own) for g in groups[:n_reg]) + sum(len(g) for g in groups[n_reg:])
     lst = [struct.pack('<HH', 0xFFFF, 0xFD00 | (5 + k))] + list(rom0)
     regs = regs[len(regs) - min(n_reg, len(groups)):] if len(groups) < n_reg else regs
     for c0, g in zip(regs, groups):
         lst.append(struct.pack('<HH', 0xFFFF, 0xFE00 | c0))
         lst += g
-    return lst, regs, size, lost
+    return lst, regs, size, lost, k, n0, core0
 
 def pow2(x, quiet=False):
     n = next((v for v in ROM_SIZES if v >= x and not (v & (v - 1))), None)

@@ -36,6 +36,7 @@ namespace Gb2Wsc
         public string Bezel;            // a GBBEZEL.BIN, or null
         public string ListsDir;         // (a test: the lists written there as .dyn files)
         public List<string> DynFiles;   // (a test: these lists, not the run and the walk)
+        public int Hints = 0;           // (a test) 1 the stack in the cartridge's RAM, 2 the cartridge's RAM through pointers; -1: as the run saw
     }
 
     public sealed class BuildResult
@@ -694,10 +695,10 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p449";
+        public const string Version = "1.p450";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
-        const int SegRoom = 0xF000 - 0x1700, Block = 140;
+        const int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 120;
 
         public static string UnicornVersion() { return Uc.Version(); }
 
@@ -733,10 +734,10 @@ namespace Gb2Wsc
         }
         static uint Marker(int hi, int n) { return (uint) (0xFFFF | (hi | n) << 16); }
 
-        sealed class Plan { public List<uint> List; public List<int> Regs = new List<int>(); public int Size, Lost; }
+        sealed class Plan { public List<uint> List; public List<int> Regs = new List<int>(); public int Size, Lost, K, N0; }
 
         // tools/gb2wsc.py, regions_plan
-        static Plan MakePlan(List<uint> rom0, List<KeyValuePair<int, List<uint>>> banks, int romBanks, double fill, int force, List<uint> given, int prio)
+        static Plan MakePlan(List<uint> rom0, List<KeyValuePair<int, List<uint>>> banks, int romBanks, double fill, int force, List<uint> given, int prio, int kMin, int core, int n0Max)
         {
             var p = new Plan();
             var order = new Dictionary<uint, int>();
@@ -771,20 +772,32 @@ namespace Gb2Wsc
                 regs = regs.GetRange(regs.Count - m, m);
                 nReg = m;
             }
-            int p0 = 0;
-            foreach (uint e in rom0) if (order[e] < prio) p0++;
-            int px = Math.Min(prio, given.Count) - p0;
-            int nx = flat.Count - rom0.Count, k = 1;
-            long best = long.MinValue;
-            for (int c = 1; c < 7; c++)
-            {
-                // (the most blocks in; of two the same, the fewer first-area segments)
-                // (first the blocks that count most - the first prio given:
-                // the run's, the played ones - then the walk's)
-                long v = ((long) (Math.Min(p0, c * perSeg) + Math.Min(px, nReg * (7 - c) * perSeg)) * 100000
-                    + Math.Min(rom0.Count, c * perSeg) + Math.Min(nx, nReg * (7 - c) * perSeg)) * 16 - c;
-                if (v > best) { best = v; k = c; }
-            }
+            // The first area's segments (every region's: k of the seven):
+            // as many as all its blocks take, five at most. That area is
+            // in view whatever the bank - the game's own routines for
+            // everything: a block of it left out is the interpreter's all
+            // through the game (Super Mario Land 2 with two segments: 590
+            // of its 1,925 blocks in, 100,000 instructions interpreted in
+            // 600 frames of the first level). Its blocks from the highest
+            // address down: each then ends where the next one, already
+            // there, starts, and none is translated twice (about 120
+            // bytes a block so; kMin: one more, after a build that still
+            // left some out). The segments are counted for the blocks
+            // the run, the played lists and the walk's first two tiers
+            // gave (the first `core` given): the raw ROM's tier finds a
+            // start every few bytes of what is data (ZAS: 6,160 starts in
+            // the first area's 16 KiB) and is taken, in its order, while
+            // there is room - n0Max: fewer, after a build that left some
+            // of those taken out, which from the highest address down
+            // would be the lowest, the game's start.
+            int per0 = (int) (SegRoom * fill) / Block0, core0 = 0;
+            foreach (uint e in rom0) if (order[e] < core) core0++;
+            int k = Math.Min(5, Math.Max(Math.Max(1, kMin), (core0 + per0 - 1) / per0));
+            int n0 = Math.Min(rom0.Count, k * ((int) (SegRoom * fill) / 100));
+            if (n0Max > 0) n0 = Math.Min(n0, n0Max);
+            int all0 = rom0.Count;
+            rom0 = rom0.GetRange(0, n0);
+            rom0.Sort((x, y) => (x >> 16) != (y >> 16) ? (x >> 16).CompareTo(y >> 16) : (y & 0xFFFF).CompareTo(x & 0xFFFF));
             int own = (7 - k) * perSeg;
             var groups = new List<List<uint>>();
             if (force != 0)
@@ -821,7 +834,8 @@ namespace Gb2Wsc
                     foreach (var g in groups) g.Sort((x, y) => order[x].CompareTo(order[y]));
                 }
             }
-            p.Lost = Math.Max(0, rom0.Count - k * perSeg);
+            p.Lost = all0 - n0;
+            p.K = k; p.N0 = n0;
             for (int i = 0; i < groups.Count; i++) p.Lost += i < nReg ? Math.Max(0, groups[i].Count - own) : groups[i].Count;
             p.List = new List<uint> { Marker(0xFD00, 5 + k) };
             p.List.AddRange(rom0);
@@ -896,6 +910,8 @@ namespace Gb2Wsc
             var seen = new HashSet<uint>();
             Action<IEnumerable<uint>> take = l => { foreach (uint e in l) if ((e >> 16) != 0 && seen.Add(e)) blocks.Add(e); };
             int nPrio = 0;      // (the blocks that count most: the run's and the played ones; of lists given, the first's)
+            int hints = o.Hints < 0 ? 0 : o.Hints;
+            int nCore = int.MaxValue;     // (the blocks before the raw ROM's tier)
             if (o.DynFiles != null)
             {
                 foreach (string f in o.DynFiles) { take(ReadDyn(f)); if (nPrio == 0) nPrio = blocks.Count; }
@@ -903,6 +919,7 @@ namespace Gb2Wsc
             else
             {
                 var run = new List<uint>();
+                long stackCart = 0, stackOther = 0, cartAcc = 0, frames = 0;
                 for (int pass = 0; pass < Math.Max(1, o.Passes); pass++)
                 {
                     if (cancelled != null && cancelled()) throw new Exception("cancelled");
@@ -915,11 +932,15 @@ namespace Gb2Wsc
                         if ((f & 255) == 0 && cancelled != null && cancelled()) throw new Exception("cancelled");
                         g.SetKeys(keys.At(f));
                         g.RunFrame();
+                        frames++;
                         if (g.Locked) break;
                     }
+                    stackCart += g.StackCart; stackOther += g.StackOther; cartAcc += g.CartAccesses;
                     run.AddRange(rec.Order);
                 }
                 take(run);
+                // (the plugin's own measure for the second: 3,000 accesses in 32 frames)
+                if (o.Hints < 0) hints = (stackCart > stackOther ? 1 : 0) | (frames > 0 && (cartAcc - 2 * stackCart) * 32 >= 3000 * frames ? 2 : 0);
                 int nRun = blocks.Count;
                 string beside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(romPath)), name + ".dyn");
                 if (o.UseOld && File.Exists(beside))
@@ -928,9 +949,12 @@ namespace Gb2Wsc
                 }
                 int nOld = blocks.Count - nRun;
                 nPrio = blocks.Count;
+                if (o.Tiers >= 0) take(FullScan.Blocks(rom, Math.Min(o.Tiers, 1)));
+                nCore = blocks.Count;
                 var stat = o.Tiers >= 0 ? FullScan.Blocks(rom, o.Tiers) : new List<uint>();
                 take(stat);
-                note(string.Format("{0}: {1} blocks (run {2}, played {3}, static {4})", name, blocks.Count, nRun, nOld, blocks.Count - nRun - nOld));
+                note(string.Format("{0}: {1} blocks (run {2}, played {3}, static {4}){5}", name, blocks.Count, nRun, nOld, blocks.Count - nRun - nOld,
+                    hints == 0 ? "" : ", the cartridge's RAM: " + ((hints & 1) != 0 ? "the stack" : "") + (hints == 3 ? ", " : "") + ((hints & 2) != 0 ? "through pointers" : "")));
                 if (o.ListsDir != null)
                 {
                     Directory.CreateDirectory(o.ListsDir);
@@ -944,9 +968,11 @@ namespace Gb2Wsc
             var rom0 = new List<uint>();
             var banks = new List<KeyValuePair<int, List<uint>>>();
             var byKey = new Dictionary<int, List<uint>>();
-            foreach (uint e in blocks)
+            int rom0Core = 0;
+            for (int bi = 0; bi < blocks.Count; bi++)
             {
-                if ((e & 0xFFFF) < 0x4000) { rom0.Add(e); continue; }
+                uint e = blocks[bi];
+                if ((e & 0xFFFF) < 0x4000) { rom0.Add(e); if (bi < nCore) rom0Core++; continue; }
                 int key = (int) (e >> 16);
                 List<uint> l;
                 if (!byKey.TryGetValue(key, out l)) { l = new List<uint>(); byKey[key] = l; banks.Add(new KeyValuePair<int, List<uint>>(key, l)); }
@@ -957,9 +983,12 @@ namespace Gb2Wsc
             Plan plan = null;
             byte[] ps = null, st = null;
             var doneSet = new HashSet<uint>();
-            for (int attempt = 0; attempt < 3; attempt++)
+            int kMin = 0, n0Max = 0, again0 = 0;
+            for (int attempt = 0; attempt < 8; attempt++)
             {
-                plan = MakePlan(rom0, banks, romBanks, fill, o.Regions, blocks, nPrio);
+                plan = MakePlan(rom0, banks, romBanks, fill, o.Regions, blocks, nPrio, kMin, nCore, n0Max);
+                // (FFFFh, FB00h + what the run saw of the cartridge's RAM)
+                if (hints != 0) plan.List.Insert(0, Marker(0xFB00, hints));
                 // (the list twice, FFFFh FC00h between: the plugin's second
                 // pass writes the exits joined - GB-AOT.md, milestone 4.1)
                 // A plugin from before patch 449 has no second pass and would
@@ -990,6 +1019,21 @@ namespace Gb2Wsc
                 foreach (uint e in blocks) if (doneSet.Contains(e)) have++;
                 res.Done = have;
                 int lost = blocks.Count - have;
+                int lost0 = 0, core0 = rom0Core;
+                // (not the blocks at 3FFDh-3FFFh: the builder leaves them to the interpreter)
+                for (int i = 0; i < plan.N0; i++) if ((rom0[i] & 0xFFFF) < 0x3FFD && !doneSet.Contains(rom0[i])) lost0++;
+                if (plan.Regs.Count != 0 && lost0 > 0 && again0 < 3)
+                {
+                    // (the first area's blocks that were given did not all
+                    // go in: a segment more for it if those are the ones
+                    // that count, else fewer of the raw ROM's)
+                    again0++;
+                    if (plan.N0 <= core0 && plan.K < 5) kMin = plan.K + 1;
+                    else n0Max = Math.Max(1, plan.N0 - lost0 - 8);
+                    note(string.Format("{0}: {1} blocks of the first area left out: again, {2}", name, lost0,
+                        n0Max > 0 ? n0Max + " of them given" : kMin + " segments for it"));
+                    continue;
+                }
                 if (plan.Regs.Count == 0 || lost <= plan.Lost + blocks.Count / 20 || fill <= 0.55) break;
                 fill -= 0.15;
                 note(string.Format("{0}: {1} blocks left out: the regions again, {2}% full", name, lost, (int) (fill * 100)));

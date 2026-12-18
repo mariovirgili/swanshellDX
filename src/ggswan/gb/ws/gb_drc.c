@@ -2419,6 +2419,11 @@ static blk_t __far *find_done(uint16_t pc, uint16_t key) {
 // scan_cdir and scan_ccls are wanted)
 uint8_t gbd_scan_fast(void);
 uint16_t scan_pc, scan_tl1, scan_cdir[3];
+// (from which instruction a block ends where another already starts: the
+// seventh, a short block being dearer than a few instructions translated
+// twice; the image's builder from the second - its room is what runs
+// out, and what does not fit is the interpreter's: GB-AOT.md)
+uint16_t scan_min = 6;
 uint8_t scan_total, scan_anyk, scan_cok, scan_ccls[3];
 void gbd_scan_live(void);       // (gb_asm.s: i_live from i_fa, last to first)
 uint8_t i_fa[MAXI];
@@ -2440,6 +2445,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
     uint8_t edge = drc_aot && pc < 0x4000;
     if (edge && tl1 > (uint16_t) (0x3FFD - pc)) tl1 = pc < 0x3FFD ? 0x3FFD - pc : 0;
     scan_tl1 = tl1;
+    scan_min = drc_aot == 2 ? 1 : 6;
     while (n_ins < MAXI && total < 90) {
         if (edge && pc >= 0x3FFD && n_ins) break;
         if (!after_ei) {
@@ -2555,7 +2561,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
         // through a second translation of the same code. Race Drivin'
         // jumps into the middle of its rows of unrolled instructions at
         // every place: 34,779 bytes of it translated for 22,102 there are.
-        if (n_ins >= 6 && !in_ram && !after_ei && pc < 0x8000) {
+        if (n_ins >= scan_min && !in_ram && !after_ei && pc < 0x8000) {
             // (drc_hash0, drc_hashx: the key's part of hash(), kept by the bank's change)
             uint16_t h = (pc ^ (pc >> 6) ^ (pc < 0x4000 ? drc_hash0 : drc_hashx)) & (TABLE_N - 1);
             if ((DRC_HAS[h >> 3] & bit_of[h & 7]) && find_done(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
@@ -2769,6 +2775,7 @@ static void aot_want(uint16_t target) {
     AOT_WANT[aot_want_n * 2 + 1] = target < 0x4000 ? drc_key0 : drc_keyx;
     aot_want_n++;
 }
+static uint8_t aot_hint;
 static uint8_t aot_rx_lim = 0xC;    // (the builder: the first area's blocks before this segment)
 static void aot_region(uint8_t c0);
 uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
@@ -2800,6 +2807,15 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         // again block by block)
         memset(DRC_HAS, 0, TABLE_N / 8);
         code_bank(DRC_CODE_SEG);
+        return 1;
+    }
+    if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFB00) {
+        // (what the tool's run of the game saw, the builder running none:
+        // 1 the stack is in the cartridge's RAM, 2 the program goes there
+        // through pointers all the time - drc_cartp, set by counting in
+        // the plugin. Both are tested where they are used)
+        aot_hint = key & 3;
+        if (key & 2) drc_cartp = 1;
         return 1;
     }
     if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFD00) {
@@ -2980,7 +2996,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         }
         blk_pc = pc;
         in_ram = key >= 0x8000;
-        sp_cart = gb.sp >= 0xA000 && gb.sp < 0xC000;
+        sp_cart = (gb.sp >= 0xA000 && gb.sp < 0xC000) || (drc_aot == 2 && (aot_hint & 1));
         cart_sure = drc_ram_ok == 1 && !drc_cart_unsure;
         es_ram = 0;
         tfill(pc);

@@ -214,10 +214,11 @@ if os.environ.get('GBRUN_STEPPC'):
     def h_step(uc, a, sz, ud):
         g = syms['gb'] & 0xFFFF
         pc = int.from_bytes(uc.mem_read(g + 10, 2), 'little')
+        if 0x4000 <= pc < 0x8000: pc |= int.from_bytes(uc.mem_read(g + 16, 2), 'little') << 16   # (the second area: its bank before the address)
         STEPPC[pc] = STEPPC.get(pc, 0) + 1
     uc.hook_add(UC_HOOK_CODE, h_step, None, syms['gb_step'], syms['gb_step'])
     import atexit
-    atexit.register(lambda: print('gb_step PCs:', ' '.join('%04X:%d' % kv for kv in sorted(STEPPC.items(), key=lambda kv: -kv[1])[:40])))
+    atexit.register(lambda: print('gb_step PCs:', ' '.join('%04X:%d' % kv for kv in sorted(STEPPC.items(), key=lambda kv: -kv[1])[:int(os.environ['GBRUN_STEPPC']) if int(os.environ['GBRUN_STEPPC']) > 1 else 40])))
 uc.hook_add(UC_HOOK_INSN, h_out, None, 1, 0, UC_X86_INS_OUT)
 
 def retf(pop=0):
