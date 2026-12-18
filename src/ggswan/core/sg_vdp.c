@@ -221,12 +221,17 @@ static uint8_t sg_sprite_status_now(void);
 uint8_t sg_sprite_status(void) {
 
     // (none with the display off, nor in text mode)
-    if (!(gg.vdp.reg[1] & 0x40) || sg_mode() == SG_MODE_TEXT)
+    static uint8_t valid;
+    if (!(gg.vdp.reg[1] & 0x40) || sg_mode() == SG_MODE_TEXT) {
+        // Presentation can consume SAT and pattern changes while hidden.
+        valid = 0;
+        pat_r6 = 0xFF;
         return 0;
+    }
     // nothing written to the table or the patterns since the last time,
     // the same registers: the same answer (most frames of most games)
     {
-        static uint8_t last, r0, r1, r5, r6, valid;
+        static uint8_t last, r0, r1, r5, r6;
         const uint8_t *reg = gg.vdp.reg;
         uint8_t same = valid && reg[0] == r0 && reg[1] == r1 && reg[5] == r5 && reg[6] == r6;
         if (!gg_platform_sprites_written() && same) {

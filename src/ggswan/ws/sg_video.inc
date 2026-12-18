@@ -1824,9 +1824,13 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
         sg_sprite_pat_invalidate();
         // the sprite table, the sprites' patterns
         const uint8_t *d = sg_dirty + (sg_sat >> 4);
-        for (uint8_t i = 0; i < 8; i++)
-            if (d[i])
-                sg_spr_dirty |= 1;
+        if (!(sg_spr_dirty & 1)) {
+            for (uint8_t i = 0; i < 8; i++)
+                if (d[i]) {
+                    sg_spr_dirty |= 1;
+                    break;
+                }
+        }
         d = sg_page + (sg_spg >> 9);
         if ((d[0] | d[1] | d[2] | d[3]) && sg_spr_dirty != 2) {
             // (the kinds made from those bytes: again when they are shown)

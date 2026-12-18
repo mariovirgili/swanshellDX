@@ -196,7 +196,7 @@ int main(int argc, char **argv) {
         zx_tape_set(n);
         gg_cpu_run = tap_run;
     } else {
-        const char *e = (l > 4 && !strcmp(argv[2] + l - 4, ".sna")) ? zx_load_sna(g, n) : zx_load_z80(g, n);
+        const char *e = (l > 4 && !strcasecmp(argv[2] + l - 4, ".sna")) ? zx_load_sna(g, n) : zx_load_z80(g, n);
         if (e) { fprintf(stderr, "%s: %s\n", argv[2], e); return 1; }
     }
     uint32_t frames = (uint32_t) atoi(argv[3]);

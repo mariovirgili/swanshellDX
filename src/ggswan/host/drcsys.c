@@ -351,6 +351,7 @@ int sys_init(const char *path, int use_drc, int every_line) {
     memset(psram, 0xFF, 65536);
     if (!bios_path || !*bios_path) {
         memcpy(psram, cv_bios_builtin, 0x2000);
+        drc_cv_bios_own = 0;
     } else {
         FILE *bf = fopen(bios_path, "rb");
         if (!bf) { perror(bios_path); fclose(f); return 0; }
@@ -364,8 +365,11 @@ int sys_init(const char *path, int use_drc, int every_line) {
         drc_cv_bios_own = 1;
     }
     size_t n = fread(psram + 0x4000, 1, 0x8000, f);
+    // This host loader only maps standard cartridges, like cvtest.
+    int oversized = fgetc(f) != EOF;
+    int failed = ferror(f);
     fclose(f);
-    if (!n) return 0;
+    if (!n || oversized || failed) return 0;
     uint16_t banks = (n + 0x3FFF) >> 14;
 #elif defined(GGSWAN_MSX)
     memset(psram + MSX_BIOS_BANK * 65536, 0xFF, 0xC000);
@@ -389,8 +393,17 @@ int sys_init(const char *path, int use_drc, int every_line) {
 #ifdef GGSWAN_SG1000
     memset(psram, 0xFF, 65536);   // (as the plugin loads it)
 #endif
+#ifdef GGSWAN_SG1000
     size_t n = fread(psram, 1, 512 * 1024, f);
     fclose(f);
+#else
+    // GG/SMS bank numbers cover 64 x 16 KiB. Match the device padding.
+    memset(psram, 0xFF, 1024u * 1024u);
+    size_t n = fread(psram, 1, 1024u * 1024u, f);
+    int bad = n < 0x400 || fgetc(f) != EOF || ferror(f);
+    fclose(f);
+    if (bad) return 0;
+#endif
     uint16_t banks = (n + 0x3FFF) >> 14;
 #endif
     video_init();

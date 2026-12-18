@@ -183,6 +183,9 @@ int main(int argc, char **argv) {
     CHECK("a track the head is not on: no data", read_sector(21, 0, 1, 1, buf, st) == 0 && st[0] == 0x40);
     CHECK("the controller takes commands again", in(0xE0) == 0x80);
     CHECK("seek to track 40: nothing there", seek(40) && read_sector(40, 0, 1, 1, buf, st) == 0 && st[0] == 0x40);
+    { uint8_t c[2] = { 0x4A, 0 };
+      CHECK("READ ID beyond the disk", command(c, 2) && result(r) == 7
+          && r[0] == 0x40 && r[1] == 0x04 && r[3] == 40); }
     CHECK("seek to track 39", seek(39) && read_sector(39, 0, 16, 1, buf, st) == 256 && st[0] == 0);
     // two sectors in one command, and the end of the track with no TC
     { uint8_t c[9] = { 0x46, 0, 39, 0, 15, 1, 0x10, 0x0E, 0xFF };
@@ -217,6 +220,14 @@ int main(int argc, char **argv) {
       command(c, 9);
       CHECK("a protected disk: not writable", result(r) == 7 && r[0] == 0x40 && r[1] == 0x02); }
     sf.protect = 0;
+    for (int id = 0; id <= 17; id += 17) {
+        uint8_t c[6] = { 0x4D, 0, 1, 1, 0x2A, 0xAA };
+        uint16_t before = sf.writes;
+        CHECK("FORMAT command accepted", command(c, 6));
+        out(0xE1, 39); out(0xE1, 0); out(0xE1, id); out(0xE1, 1);
+        CHECK("FORMAT invalid R", result(r) == 7 && r[0] == 0x40
+            && r[1] == 0x04 && sf.writes == before && in(0xE0) == 0x80);
+    }
     { uint8_t c[6] = { 0x4D, 0, 1, 16, 0x2A, 0xE5 };
       command(c, 6);
       for (int s = 1; s <= 16; s++) { out(0xE1, 39); out(0xE1, 0); out(0xE1, s); out(0xE1, 1); }

@@ -392,18 +392,19 @@ int main(int argc, char **argv) {
     fclose(f);
     // (a ROM shorter than its 16 KiB bank: FFh after it, as the plugin loads it)
     uint32_t alloc = (rom_size + 0x3FFF) & ~0x3FFFu;
-    for (uint32_t a = rom_size; a < alloc; a++)
-        rom[a] = 0xFF;
+    // SG-1000 has three 16 KiB slots, even on a shorter cartridge.
+    // Keep alloc as the actual bank count for the RAM adapter.
+    memset(rom + rom_size, 0xFF, (SF_BUILD ? alloc : 0xC000u) - rom_size);
 #endif
 
     gg_every_line = 1;   // the reference renderer draws line by line
 #ifdef GGSWAN_MSX
     gg_init((uint16_t) (alloc / 0x2000));
     {
-        static const char *const mnames[] = { "none", "plain", "Konami", "Konami SCC", "ASCII8", "ASCII16" };
+        static const char *const mnames[] = { "none", "plain", "Konami", "Konami SCC", "ASCII8", "ASCII16", "R-Type" };
         printf("MSX1: rom %u bytes (%u x 8K), mapper %s (base 0x%04X)\n",
             rom_size, (unsigned) (alloc / 0x2000),
-            msx.mapper < 6 ? mnames[msx.mapper] : "?", (unsigned) (msx.plain_base << 13));
+            msx.mapper < sizeof mnames / sizeof mnames[0] ? mnames[msx.mapper] : "?", (unsigned) (msx.plain_base << 13));
     }
 #else
     gg_init(alloc / 0x4000);

@@ -4359,7 +4359,12 @@ static void decode(uint16_t pc, ins_t *I) {
 #endif
 #ifdef GGSWAN_SMS
                               // (the Codemasters mapper's: 0000h, 4000h, 8000h)
-                              if (env->codemasters && !(I->nn & 0x3FFF) && I->nn < 0xC000) I->term = T_END_AFTER;
+                              if (env->codemasters) {
+                                  uint16_t hi = (uint16_t) (I->nn + 1u);
+                                  if ((!(I->nn & 0x3FFF) && I->nn < 0xC000)
+                                      || (y == 4 && !(hi & 0x3FFF) && hi < 0xC000))
+                                      I->term = T_END_AFTER;
+                              }
 #endif
                           } }
             return;
@@ -10339,10 +10344,11 @@ static void emit_cv_test_signal(uint16_t bios_target) {
     // (when the stack is in RAM); (bp - 6002h) & 3FFh == (bp - 2) & 3FFh.
     B(0x8D); B(0xBE); W(0xA000u - 2);                    // lea di, [bp - 6002h]
     B(0x81); B(0xFF); W(0x1FFEu);                        // cmp di, 1FFEh
-    uint8_t *j_nos = jcc8(0x77);                         // ja no_stack
+    uint8_t *j_nos = jcc8(0x77);                         // both bytes must be in RAM
     B(0x81); B(0xE7); W(ENV_RAM_MASK);                   // and di, 03FFh
+    B(0x81); B(0xFF); W(ENV_RAM_MASK);                   // word would cross the 1 KiB mirror
+    uint8_t *j_split = jcc8(0x74);
     B(0xC7); B(0x85); W(ram); W((uint16_t) (bios_target + 3));   // mov word [di + ram], ret
-    land8(j_nos);
 
     B(0x89); B(0xF3);                                    // mov bx, si (HL = base)
     B(0x81); B(0xE6); W(ENV_RAM_MASK);                   // and si, 03FFh
@@ -10398,8 +10404,9 @@ static void emit_cv_test_signal(uint16_t bios_target) {
     B(0x80); B(0xC2); B(19);                             // add dl, 17 + 2
     B(0xE9); uint8_t *j_nd_fin = o; W(0);                // jmp near fin_zero
 
-    // Cold: TIMER_TABLE_BASE outside 6000h..7CFFh
-    land8(j_fb);
+    // Let the BIOS handle an unusual table or stack before any store.
+    land8(j_fb); land8(j_nos); land8(j_split);
+    cv_emit_r_add(1);                                    // public JP
     exit_const(bios_target, 10);                         // fallback: JP target
 
     // Cold: n == 0; preload -3 T and -2 M to cancel the folded offsets
@@ -10811,7 +10818,7 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
     B(0x83); B(0xEF); B(4);                              // sub di,4
     B(0x81); B(0xFF); W(0x03FAu);                        // cmp di,03FAh
     bad[3] = jcc8(0x77);
-    B(0x83); B(0x3E); W(SA(cycles)); B(114);             // cmp [cycles],114
+    B(0x81); B(0x3E); W(SA(cycles)); W(134);             // cmp word [cycles],134
     bad[4] = jcc8(0x7C);
     uint8_t *enter = jcc8(0xEB);
     for (uint8_t i = 0; i < 5; i++) land8(bad[i]);
@@ -10819,7 +10826,7 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
     exit_const(target, 10);                             // original public JP
     land8(enter);
 
-    // JP, LD B,A, LD DE,(nn), CALL vram_write_at, LD HL,(nn).
+    // The BIOS loads both HL and DE once before ws_1 (patch 343).
     B(0x88); B(0xC5);                                    // mov ch,al
     B(0x89); B(0xF2);                                    // mov dx,si
     B(0xC7); B(0x85); W(ram + 2); W(target + 8);          // [SP-2] = CALL return
@@ -10834,14 +10841,16 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
     B(0x80); B(0xE2); B(0x28); B(0x08); B(0xD4);         // and dl,28h / or ah,dl
     B(0x5A);                                             // pop dx
     B(0xBB); W(order);                                   // mov bx,order (HL)
-    sub_cycles(114);
-    cv_emit_r_add(12);
+    B(0xBA); W(local);                                   // ld de,(LOCAL_SPR_TABLE)
+    sub_cycles(134);
+    cv_emit_r_add(14);
     sg_vram_es();
 
+    uint16_t resume = (uint16_t) (target + 15);          // ws_1: PUSH BC
     uint16_t loop = here();
-    B(0x81); B(0x3E); W(SA(cycles)); W(222);             // cmp [cycles],222
+    B(0x81); B(0x3E); W(SA(cycles)); W(202);             // 197 + 5 for last DJNZ and RET
     uint8_t *enough = jcc8(0x7D);                        // jge record
-    exit_const(target + 11, 0);                         // resume at ws_1
+    exit_const(resume, 0);
     land8(enough);
 
     B(0x50);                                             // save A,F on host stack
@@ -10863,7 +10872,7 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
     uint8_t *rec_ok = jcc8(0x72);                        // jb rec_ok
     land8(hl_stk);
     B(0x58);                                             // restore A,F
-    exit_const(target + 11, 0);                         // resume at ws_1
+    exit_const(resume, 0);
     land8(rec_ok);
     // PUSH BC / PUSH HL leave these bytes even after the POPs.
     B(0x89); B(0x8D); W(ram - 2);                        // mov [di+RAM-2],cx
@@ -10896,8 +10905,8 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
     B(0x74); B(3); B(0x80); B(0xCC); B(2);               // jz +3 / or ah,N
     B(0xBA); W(local);                                   // DE = LOCAL_SPR_TABLE
     B(0x43); B(0xFE); B(0xCD);                           // inc bx / dec ch
-    sub_cycles(217);
-    cv_emit_r_add(22);
+    sub_cycles(197);
+    cv_emit_r_add(20);
     B(0x84); B(0xED);                                    // test ch,ch
     uint8_t *last = jcc8(0x74);
     jmp_near(loop);
@@ -10913,8 +10922,9 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
 // routines, DRC_H_CV_HLE C helper for long ones). Returns 0 to fall back to
 // normal Z80 translation.
 static int emit_cv_hle(uint16_t pc, uint8_t *out, uint16_t out_off, uint16_t out_max, drc_result_t *res) {
-    // worst case (TIME_MGR ~310B + 4-way exit_reg 135B = 445B)
-    if (out_max < 512 || rd(pc) != 0xC3)
+    // TIME_MGR emits the long-timer path after exit_reg (575 bytes
+    // including the four-way MegaCart exit in the host build).
+    if (out_max < 512 || (pc == 0x1FD3 && out_max < 608) || rd(pc) != 0xC3)
         return 0;
     if (pc == 0x1FDC && !env->sg_st_off)
         return 0;

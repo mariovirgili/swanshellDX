@@ -167,13 +167,17 @@ static void zx_cell(uint16_t cell) {
 
 static void zx_cells(void) {
     if (zx.flash != zx_flash_was) {
-        // (FLASH: the cells with it, the other phase)
+        // Consume dirty and FLASH cells together on a phase change.
         zx_flash_was = zx.flash;
-        for (uint16_t c = 0; c < 768; c++)
-            if (zx_mem[0x5800 + c] & 0x80) {
-                ZX_DIRTY[c] = 1;
-                zx_any = 1;
+        zx_any = 0;
+        for (uint16_t c = 0; c < 768; c++) {
+            if (ZX_DIRTY[c] || (zx_mem[0x5800 + c] & 0x80)) {
+                ZX_DIRTY[c] = 0;
+                zx_cell(c);
+                diag_commit++;
             }
+        }
+        return;
     }
     if (!zx_any)
         return;

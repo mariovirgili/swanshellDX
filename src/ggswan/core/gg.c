@@ -357,6 +357,12 @@ void gg_remap(void) {
 // read: AND n with bit 5, or BIT 5,A)
 #define SPRITE_STATUS() (gg.coll_used ? gg_platform_sprite_status() : 0)
 // (bit 5 of A tested in the 8 bytes from a: AND n with it, or BIT 5,A)
+static uint16_t coll_scanned;
+static uint8_t coll_map[4];
+// (how many times the ROM has been searched since the reset: a program
+// that keeps the status with another bank mapped every time would be
+// searched again every time, a third of a second each - no more than 8)
+static uint8_t coll_scans;
 static uint8_t coll_test_at(uint16_t a) {
     for (uint8_t k = 0; k < 8; k++) {
         uint8_t b = z80_read(a + k), n = z80_read(a + k + 1);
@@ -375,19 +381,31 @@ void gg_status_read_at(uint16_t pc) {
     // The status kept for later (LD (nn),A in those 8 bytes): tested
     // where it is read back? LD A,(nn) followed by the test, or LD HL,nn
     // and BIT 5,(HL), anywhere in the ROM as it is mapped now. Once for
-    // each address (the scan takes about half a second on the WS).
-    static uint16_t scanned;
+    // each address and current mapping (a reader may be in another bank).
     for (uint8_t k = 0; k < 8; k++) {
         if (z80_read(pc + k) != 0x32)
             continue;
         uint8_t lo = z80_read(pc + k + 1), hi = z80_read(pc + k + 2);
         uint16_t nn = lo | (hi << 8);
-        if (nn < 0xC000 || nn == scanned)
+        if (nn < 0xC000)
             continue;
-        scanned = nn;
+        // C000h and E000h refer to the same 8 KiB work RAM.
+        nn |= 0x2000;
+        if (nn == coll_scanned && !memcmp(coll_map, gg.mapper, sizeof coll_map))
+            continue;
+        if (coll_scans >= 8)
+            continue;
+        coll_scans++;
+        coll_scanned = nn;
+        memcpy(coll_map, gg.mapper, sizeof coll_map);
+        uint16_t left = 0;
+        const uint8_t GGFAR *src = 0;
         for (uint16_t a = 0; a < 0xBFF0; a++) {
-            uint8_t b = z80_read(a);
-            if ((b != 0x3A && b != 0x21) || z80_read(a + 1) != lo || z80_read(a + 2) != hi)
+            if (!left) src = z80_read_span(a, &left);
+            uint8_t b = *src++;
+            --left;
+            if ((b != 0x3A && b != 0x21) || z80_read(a + 1) != lo ||
+                (z80_read(a + 2) & 0xDF) != (hi & 0xDF))
                 continue;
             if (b == 0x3A ? coll_test_at(a + 3)
                           : (z80_read(a + 3) == 0xCB && z80_read(a + 4) == 0x6E)) {
@@ -856,6 +874,10 @@ void gg_reset(void) {
 #endif
     gg.codemasters = 0;
     gg.coll_used = 0;
+#ifndef GGSWAN_SG1000
+    coll_scanned = 0;
+    coll_scans = 0;
+#endif
 #ifdef GGSWAN_SMS
     if (gg.rom_banks >= 2) {
         // a Codemasters cartridge: its header at 7FE0h has a checksum

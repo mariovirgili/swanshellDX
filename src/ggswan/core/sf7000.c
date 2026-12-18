@@ -189,6 +189,8 @@ static void fdc_execute(void) {
         sf.r = 1;
         if (!sf.inserted)
             fdc_end(0x48, 0);
+        else if (!fdc_sector_ok())
+            fdc_end(0x40, 0x04);
         else
             fdc_end(0, 0);
         break;
@@ -339,11 +341,13 @@ static void fdc_write(uint8_t v) {
         if ((sf.pos++ & 3) == 2)
             sf.r = v;
         if ((sf.pos & 3) == 0) {
-            if (fdc_sector_ok()) {
-                memset(sf.buf, sf.fill, SF_SECTOR_SIZE);
-                gg_platform_disk_write(fdc_lba(), sf.buf);
-                sf.writes++;
+            if (!fdc_sector_ok()) {
+                fdc_end(0x40, 0x04);
+                break;
             }
+            memset(sf.buf, sf.fill, SF_SECTOR_SIZE);
+            gg_platform_disk_write(fdc_lba(), sf.buf);
+            sf.writes++;
             if (--sf.left == 0)
                 fdc_end(0, 0);
         }

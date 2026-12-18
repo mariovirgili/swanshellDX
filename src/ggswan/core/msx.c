@@ -158,12 +158,28 @@ static void detect_mapper(void) {
 
     /* MegaROM heuristic: scan first 16 KiB for LD (nn), A (0x32 lo hi) */
     uint16_t sc_konami = 0, sc_scc = 0, sc_ascii8 = 0, sc_ascii16 = 0;
+    uint8_t tail0 = 0, tail1 = 0;
     for (uint8_t blk = 0; blk < 2; blk++) {
         const uint8_t GGFAR *p = gg_platform_msx_bank8(2 + blk, blk);
-        for (uint16_t i = 0; i + 2 < 0x2000; i++) {
-            if (p[i] != 0x32)
-                continue;
-            uint16_t nn = (uint16_t) p[i + 1] | ((uint16_t) p[i + 2] << 8);
+        // Score the two spanning triples after the ordinary ones in bank 1.
+        uint16_t limit = blk ? 0x2000u : 0x1FFEu;
+        if (!blk) {
+            tail0 = p[0x1FFE];
+            tail1 = p[0x1FFF];
+        }
+        for (uint16_t i = 0; i < limit; i++) {
+            uint16_t nn;
+            if (i < 0x1FFEu) {
+                if (p[i] != 0x32)
+                    continue;
+                nn = (uint16_t) p[i + 1] | ((uint16_t) p[i + 2] << 8);
+            } else if (i == 0x1FFEu) {
+                if (tail0 != 0x32) continue;
+                nn = (uint16_t) tail1 | ((uint16_t) p[0] << 8);
+            } else {
+                if (tail1 != 0x32) continue;
+                nn = (uint16_t) p[0] | ((uint16_t) p[1] << 8);
+            }
             switch (nn) {
             case 0x5000: case 0x9000: case 0xB000:
                 sc_scc++;
@@ -211,6 +227,7 @@ static void detect_mapper(void) {
 static void apply_mapper(void) {
     if (msx.rom_banks8 > 8 &&
         (msx.mapper_override == MSX_MAP_KONAMI ||
+         msx.mapper_override == MSX_MAP_KONAMI_SCC ||
          msx.mapper_override == MSX_MAP_ASCII8 ||
          msx.mapper_override == MSX_MAP_ASCII16)) {
         msx.plain_base = 2;

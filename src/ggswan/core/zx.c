@@ -303,22 +303,28 @@ void zx_tape_trap(void) {
         uint16_t len = (uint16_t) (zx_platform_tape_byte(zx_tape_pos)
                                    | zx_platform_tape_byte(zx_tape_pos + 1) << 8);
         uint32_t b = zx_tape_pos + 2;
-        zx_tape_pos = b + len;
-        if (zx_tape_pos > zx_tape_size)
-            len = (uint16_t) (zx_tape_size - b);
+        if (len > zx_tape_size - b) {
+            // Incomplete block: consume the tail without reporting LOAD success.
+            zx_tape_pos = zx_tape_size;
+            len = 0;
+        } else {
+            zx_tape_pos = b + len;
+        }
         uint16_t de = (uint16_t) (z80.d << 8 | z80.e), ix = (uint16_t) (z80.ixh << 8 | z80.ixl);
         if (len >= 2 && zx_platform_tape_byte(b) == z80.a) {
             uint16_t n = (uint16_t) (len - 2) < de ? (uint16_t) (len - 2) : de;
-            uint8_t sum = 0;
-            for (uint16_t k = 0; k < len; k++)
-                sum ^= zx_platform_tape_byte(b + k);
+            uint8_t sum = z80.a;  // flag byte matched above
             uint8_t load = z80.f & 1;
             uint8_t same = 1;
             for (uint16_t k = 0; k < n; k++) {
                 uint8_t v = zx_platform_tape_byte(b + 1 + k);
+                sum ^= v;
                 if (load) z80_write((uint16_t) (ix + k), v);
                 else if (z80_read((uint16_t) (ix + k)) != v) same = 0;
             }
+            // Include the remaining data and the checksum, even for short DE.
+            for (uint16_t k = n + 1u; k < len; k++)
+                sum ^= zx_platform_tape_byte(b + k);
             ix = (uint16_t) (ix + n);
             de = (uint16_t) (de - n);
             ok = de == 0 && sum == 0 && same;
@@ -421,16 +427,16 @@ const char *zx_load_z80(const uint8_t ZXFAR *d, uint32_t n32) {
         return 0;
     }
     // versions 2 and 3: a longer header, then blocks of 16 KiB
-    if (n < 34)
+    if (n < 35)
         return "too short for a .Z80";
     uint16_t hl = (uint16_t) (d[30] | d[31] << 8);
+    if (hl < 3 || (uint32_t) 32u + hl > n)
+        return "invalid .Z80 extended header length";
     uint8_t hw = d[34];
     z80.pc = (uint16_t) (d[32] | d[33] << 8);
     // (48K: 0, 1 for version 2; 0, 1, 3 for version 3)
     if (!(hw == 0 || hw == 1 || (hl != 23 && hw == 3)))
         return "a 128K (or other machine) snapshot: not yet";
-    if ((uint32_t) 32u + hl > n)
-        return "too short for a .Z80";
     uint16_t i = (uint16_t) (32u + hl);
     uint8_t got = 0;
     while ((uint16_t) (n - i) >= 3) {
