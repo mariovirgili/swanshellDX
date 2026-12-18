@@ -151,3 +151,4 @@ wait); a block the game reaches first is translated there, as with no
 file. A state's load or a change of mode goes through the list again
 from its start and reads no file. The builder of an image (a `GDYA`
 list) still translates everything as it reads.
+gbcswan the same since patch 458.

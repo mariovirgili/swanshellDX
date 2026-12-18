@@ -644,7 +644,7 @@ static uint8_t pf_save_en, pf_req;      // PROFILER SAVE (VIDEO), START + Y4 wit
 // internal RAM from 0040h and the cartridge's RAM as they are kept.
 // Written when a state is kept, read when the game starts.
 #define ST_BUF ((uint8_t*) GB_ST_BUF)   // 2 KiB of internal RAM nothing uses while the game runs (over DRC_EBUF)
-static const char st_build[] = __DATE__ __TIME__;
+static const char __far st_build[] = __DATE__ __TIME__;    // (__far: the near data is full, Makefile.ggswan)
 static void state_head(uint8_t *h) {
     h[0] = 'G'; h[1] = 'B'; h[2] = 'S'; h[3] = 'T';
     h[4] = (uint8_t) GGSWAN_PATCH; h[5] = (uint8_t) (GGSWAN_PATCH >> 8);
@@ -1104,11 +1104,9 @@ static uint8_t dyn_read_one(const char *path, uint8_t again, uint8_t go, uint8_t
             // (the card's driver moves the windows: the translator reads
             // the game's code through them)
             cfg_io_end();
-            for (uint16_t i = 0; i + 4 <= br; i += 4) {
-                uint16_t pc = b[i] | (b[i + 1] << 8), key = b[i + 2] | (b[i + 3] << 8);
-                if (!again) gbd_dyn_seed(pc, key);
-                if (go) go = gbd_dyn_pre(pc, key);
-            }
+            // (the blocks marked seen and put in the list of those
+            // waiting - gb_drc.c, gbd_dynq_start)
+            gbd_dynq_add(b, br / 4);
         }
     }
     f_close(&fp);
@@ -1146,6 +1144,11 @@ static void dyn_read(uint8_t again) {
     // would have everything translated forgotten at the first frame)
     gbf_plat_map();
     if (!again) drc_key0_break = 0;
+    if (again) {
+        // (the list is in memory: gone through again, no file read)
+        gbd_dynq_start(1);
+        return;
+    }
     dyn_ext(1);
     if (cfg_dot) {
         // (mapped if either says so, before a block is translated: mapping
@@ -1162,6 +1165,7 @@ static void dyn_read(uint8_t again) {
     }
     dyn_ext(0);
     cfg_io_end();
+    gbd_dynq_start(0);
 }
 // the blocks translated since, added at the file's end (a file that is not
 // one of these: written anew)

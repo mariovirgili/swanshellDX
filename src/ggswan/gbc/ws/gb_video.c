@@ -1334,7 +1334,11 @@ __attribute__((noinline)) void gbv_wait(void) {
     }
     int16_t late = gbv_now_lines() - next_at;
     if (late > 400) next_at += late;        // (slow: the time lost is not made up)
-    else while ((int16_t) (gbv_now_lines() - next_at) < 0) { }
+    else while ((int16_t) (gbv_now_lines() - next_at) < 0) {
+        // (the .dyn's blocks still to translate, gb_drc.c: one with 40
+        // lines or more to wait - a block takes 10 to 30)
+        if (gbd_dynq_i < gbd_dynq_n && (int16_t) (next_at - gbv_now_lines()) >= 40) gbd_dynq_step();
+    }
 }
 
 // the frames' time from now (gb_main.c: after the menu and a state kept or

@@ -3089,6 +3089,7 @@ static uint8_t dyn_seen(uint16_t pc, uint16_t key) {
     return (a & m) && (b & n);
 }
 void gbd_dyn_clear(void) {
+    gbd_dynq_n = gbd_dynq_i = 0;
     gbd_lin_open(DYN_LSEG);
     _fmemset(MK_FP(0x1000, DYN_SEEN_OFF), 0, 0x2000);
     _fmemset(MK_FP(0x1000, DYN_SEEN2_OFF), 0, 0x2000);
@@ -3103,6 +3104,52 @@ static void dyn_note(uint16_t pc, uint16_t key) {
     uint16_t r[2] = { pc, key };
     gbd_lin_put(DYN_LSEG, DYN_LOG_OFF + gbd_dyn_n * 4, r, 4);
     gbd_dyn_n++;
+}
+/* The .dyn's blocks waiting (patch 457). Translating them all when the
+   game starts took seconds (six, a long list on the console) before the
+   first frame. Now the files' blocks are put in a list (PSRAM bank 71h,
+   DYN_QSEG: 16,384 at most, the rest of a longer list is left to the
+   game), the first DYN_Q_FIRST are translated at the start and the rest
+   one at a time while a frame waits for its time (gb_video.c, gbv_wait).
+   A block the game gets to before its turn is translated there, as with
+   no .dyn - the short stop the file is for, but only for those. After a
+   state's load or a change of mode (dyn_read again) the list is gone
+   through again from its start, with no file read. */
+#define DYN_Q_FIRST 64
+uint16_t gbd_dynq_n, gbd_dynq_i;
+void gbd_dynq_add(const uint8_t *b, uint8_t k) {
+    // (all of them marked seen, the window opened once: one at a time,
+    // dyn_seen, it was a second for 20,000)
+    gbd_lin_open(DYN_LSEG);
+    for (uint8_t i = 0; i < k; i++) {
+        uint16_t pc = b[i * 4] | (b[i * 4 + 1] << 8), key = b[i * 4 + 2] | (b[i * 4 + 3] << 8);
+        uint16_t h = dyn_hash(pc, key), h2 = (uint16_t) (pc + key * 0x9E37u);     // (both maps: dyn_seen)
+        *(uint8_t __far*) MK_FP(0x1000, DYN_SEEN_OFF + (h >> 3)) |= bit_of[h & 7];
+        *(uint8_t __far*) MK_FP(0x1000, DYN_SEEN2_OFF + (h2 >> 3)) |= bit_of[h2 & 7];
+    }
+    gbd_lin_close();
+    if (k > DYN_Q_MAX - gbd_dynq_n) k = DYN_Q_MAX - gbd_dynq_n;
+    if (!k) return;
+    gbd_lin_put(DYN_QSEG, gbd_dynq_n * 4, b, k * 4);
+    gbd_dynq_n += k;
+}
+// the next one translated: 0 when there is none left (or no room: the
+// rest is given up)
+uint8_t gbd_dynq_step(void) {
+    if (gbd_dynq_i >= gbd_dynq_n) return 0;
+    uint16_t r[2];
+    gbd_lin_open(DYN_QSEG);
+    _fmemcpy(r, MK_FP(0x1000, gbd_dynq_i * 4), 4);
+    gbd_lin_close();
+    gbd_dynq_i++;
+    if (!gbd_dyn_pre(r[0], r[1])) gbd_dynq_i = gbd_dynq_n;
+    return gbd_dynq_i < gbd_dynq_n;
+}
+// from the list's start: the first ones now
+void gbd_dynq_start(uint8_t again) {
+    (void) again;
+    gbd_dynq_i = 0;
+    for (uint16_t i = 0; i < DYN_Q_FIRST && gbd_dynq_step(); i++) { }
 }
 static blk_t __far *translate(uint16_t pc, uint16_t key);
 // the block at pc of key translated now, at the start (gb_main.c,

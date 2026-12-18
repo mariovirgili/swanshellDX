@@ -45,6 +45,14 @@ void gbd_flush(void);           // everything translated forgotten
 extern uint16_t gbd_dyn_n;
 void gbd_dyn_clear(void);
 void gbd_dyn_seed(uint16_t pc, uint16_t key);
+// (patch 457: the .dyn's blocks wait in a list and are translated a few
+// at the start, the rest while the frames wait for their time - gb_drc.c)
+#define DYN_QSEG 0x1000u                /* PSRAM bank 71h (gbd_lin_open; not in the linear area): the .dyn's blocks waiting, 4 bytes each */
+#define DYN_Q_MAX 16384u
+extern uint16_t gbd_dynq_n, gbd_dynq_i;
+void gbd_dynq_add(const uint8_t *b, uint8_t k);
+uint8_t gbd_dynq_step(void);
+void gbd_dynq_start(uint8_t again);
 uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key);
 void gbd_run_frame(void);
 void gbd_enter(uint16_t off, uint16_t seg);     // gb_drc_asm.s: runs translated code until it leaves
