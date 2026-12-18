@@ -1128,6 +1128,13 @@ static uint8_t dyn_read_one(const char *path, uint8_t again, uint8_t go, uint8_t
             // (the card's driver moves the windows: the translator reads
             // the game's code through them)
             cfg_io_end();
+            if (!drc_aot) {
+                // (the plugin: the blocks marked seen and put in the list
+                // of those waiting - gb_drc.c, gbd_dynq_start)
+                gbd_dynq_add(b, br / 4);
+                continue;
+            }
+            // (the builder of an image: every block now, in the list's order)
             for (uint16_t i = 0; i + 4 <= br; i += 4) {
                 uint16_t pc = b[i] | (b[i + 1] << 8), key = b[i + 2] | (b[i + 3] << 8);
                 if (!again) gbd_dyn_seed(pc, key);
@@ -1162,6 +1169,11 @@ static void dyn_read(uint8_t again) {
     // would have everything translated forgotten at the first frame)
     gbf_plat_map();
     if (!again) drc_key0_break = 0;
+    if (again && !drc_aot) {
+        // (the list is in memory: gone through again, no file read)
+        gbd_dynq_start(1);
+        return;
+    }
     dyn_ext(1);
     if (cfg_dot) {
         uint8_t go = dyn_read_one(rom_path, again, 1, b);
@@ -1169,6 +1181,7 @@ static void dyn_read(uint8_t again) {
     }
     dyn_ext(0);
     cfg_io_end();
+    if (!drc_aot) gbd_dynq_start(0);
 }
 // the blocks translated since, added at the file's end (a file that is not
 // one of these: written anew)

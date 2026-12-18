@@ -141,3 +141,13 @@ linear area) holds the blocks of the `.dyn` file (patch 382): a bit for
 each block seen at 0000h-1FFFh, the list of those translated since the
 file was read at 2000h (4 bytes each, 8192 at most). `gb_drc.c`. And
 FatFs's volume kept while a state is brought back, at F000h.
+
+The PSRAM bank 71h (segment 1000h through `gbd_lin_open`, not in the
+linear area) holds the `.dyn` files' blocks waiting to be translated
+(patch 457): 4 bytes each, 16,384 at most, read once at the start. The
+first 64 are translated then, the rest one at a time while a frame waits
+for its time (`gbd_dynq_step` from `gbv_wait`, with 40 lines or more to
+wait); a block the game reaches first is translated there, as with no
+file. A state's load or a change of mode goes through the list again
+from its start and reads no file. The builder of an image (a `GDYA`
+list) still translates everything as it reads.
