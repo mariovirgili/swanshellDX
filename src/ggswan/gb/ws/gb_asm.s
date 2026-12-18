@@ -814,28 +814,53 @@ sched_any:
     jnz 1f
     mov cl, 8
 1:
-    mov ax, [gbf_tim_last]
+    // (patch 464: as gbf_hw.c's schedule() counts it - the steps since
+    // gbf_tim_last, the steps left, the cycles to the overflow - and an
+    // overflow 8000h cycles or more away is far, not due: with 256
+    // cycles a step it is that far half the time, and Pokemon Crystal,
+    // an interrupt at every line of its opening, had every one of them
+    // done by the general way)
+    push bx
+    mov bx, si
+    add bx, [gbf_div_off]               // now (DIV / 4)
+    mov ax, bx
     shr ax, cl
-    mov dx, 0x100
+    mov dx, [gbf_tim_last]
+    shr dx, cl
+    sub ax, dx
+    mov dx, 0xFFFF
+    shr dx, cl
+    and ax, dx                          // the steps since gbf_tim_last
+    mov dl, 0xFF
     sub dl, [0x9F05]
-    sbb dh, 0
-    add ax, dx                          // TIMA's steps at the overflow
+    xor dh, dh                          // the steps after the first to the overflow, as at gbf_tim_last
+    sub dx, ax
+    jb 2f                               // (passed: due)
+    mov ax, dx
+    mov dx, 0x7FFF
+    shr dx, cl
+    cmp ax, dx
+    ja 1f                               // (8000h cycles or more: far)
     shl ax, cl
-    sub ax, [gbf_div_off]
-    sub ax, si                          // cycles from now
-    cmp ax, 0x8000
-    jae 2f
+    mov dx, 1
+    shl dx, cl
+    dec dx
+    and bx, dx
+    inc dx
+    sub dx, bx                          // the cycles to the next step
+    add ax, dx                          // ... to the overflow
     sub ax, LINE_MC
     jb 2f
     add ax, si
+    jc 1f
     cmp ax, 143 * LINE_MC + 63
     jae 1f
     mov [gbf_m0_lim], ax
     jmp 1f
-    nop                                 // (never run: an even number of bytes added here, what follows at the addresses' parity it had)
 2:
     mov word ptr [gbf_m0_lim], 0
 1:
+    pop bx
     pop dx
     pop cx
     pop ax
