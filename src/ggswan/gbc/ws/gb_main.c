@@ -801,6 +801,7 @@ static void state_load(void) {
     start_used = 1;
     exit_held = 0;
     ia16_enable_irq();
+    gbv_pat_dirty = 1;          // (the sprites' copies compared with their tiles again)
     refresh_ips = r_ips;
     refresh_set(r_mode);        // (the ports and the line interrupt for it: the state brought back the variables only)
     dyn_read(1);    // (the .dyn's blocks translated again: the state's load threw them away)

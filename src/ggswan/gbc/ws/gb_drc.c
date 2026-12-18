@@ -873,6 +873,7 @@ static void pat_write(uint8_t r, uint8_t imm, uint8_t hl, uint8_t lo) {
     if (gb_cgb) { E(0x03); E(0x36); EW(ADDR(gbc_vofs)); }   // add si, [gbc_vofs] (the VRAM's bank)
     if (r != 0xFF) { E(0x88); E(0x84 | r << 3); EW(GB_TILES); }     // mov [si + GB_TILES], r
     else { E(0xC6); E(0x84); EW(GB_TILES); E(imm); }
+    E(0xC6); E(0x06); EW(ADDR(gbv_pat_dirty)); E(1);                // mov byte [gbv_pat_dirty], 1 (gb_video.c, sprites)
     if (gb_cgb) {
         // (the solid layer, gb_video.c: the row's plane 3 = NOT (plane 0
         // OR plane 1); AX and the flags kept - they are A and F)

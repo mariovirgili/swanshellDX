@@ -1150,6 +1150,7 @@ ev_m0:
  */
     .global gbc_dma_pat
 gbc_dma_pat:
+    mov byte ptr ss:[gbv_pat_dirty], 1  // (gb_video.c, sprites: patterns written)
     mov bx, sp
     push ds
     push si

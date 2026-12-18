@@ -610,6 +610,7 @@ vram_pat_wr:
     add si, 0x4000
 2:
     mov [si + GB_TILES], al
+    mov byte ptr [gbv_pat_dirty], 1     // (gb_video.c, sprites: a pattern written)
     // (the Color: the solid layer's plane 3, gb_video.c)
     cmp byte ptr [gb_cgb], 0
     je 3f
@@ -1768,6 +1769,7 @@ copy_do:
     add di, GB_TILES
     add di, [gbc_vofs]
     mov byte ptr [copy_pat], 1
+    mov byte ptr [gbv_pat_dirty], 1     // (gb_video.c, sprites: patterns written)
     jmp 9f
 6:
     // (to D000h-DFFFh with the work RAM's banks mapped: gbc_wseg, the
@@ -2233,7 +2235,28 @@ wrt_high:
     cmp si, 0xFFFF
     jne 2b                      // the high RAM
     mov [gbf_cyc], di
-    jmp 6f                      // IE: through the dispatcher (an interrupt may be due now)
+    // IE. Through C and the dispatcher only when it matters (gb_drc.c,
+    // gbd_write: an event is due, or an interrupt is now enabled, asked
+    // for and IME is set); else the register is written here. Pokemon
+    // Pinball writes it 25 times a frame, around what it does with the
+    // interrupts off: a twentieth of its time went through C for them
+    // (patch 461)
+    test di, di
+    jle 6f
+    push ax
+    mov al, [drc_tmp]
+    cmp byte ptr [gb + GB_IME], 0
+    je .Lwrt_ie
+    and al, [GB_IO(0x0F)]
+    test al, 0x1F
+    jz .Lwrt_ie
+    pop ax
+    jmp 6f
+.Lwrt_ie:
+    mov al, [drc_tmp]
+    mov [GB_IE], al
+    pop ax
+    jmp .Lwrt_ret_di
 8:
     cmp si, 0xFF00
     jb 2b                       // the OAM

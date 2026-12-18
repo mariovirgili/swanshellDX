@@ -441,6 +441,7 @@ uint8_t gbv_vram_get(uint16_t off) {
 }
 void gbv_vram_put(uint16_t off, uint8_t v) {
     if (off < 0x1800) {
+        gbv_pat_dirty = 1;
         uint8_t *q = (uint8_t*) (GB_TILES + (gbc_vbk ? 0x4000 : 0) + off * 2 - (off & 1));
         *q = v;
         if (gb_cgb) {
@@ -474,6 +475,7 @@ void gbv_solid_all(void) {
     }
 }
 void gbv_vram_clear(void) {
+    gbv_pat_dirty = 1;
     memset((uint8_t*) GB_TILES, 0, 384 * 32);
     memset((uint8_t*) GB_TILE(512), 0, 384 * 32);
     if (gb_cgb) gbv_solid_all();
@@ -935,6 +937,7 @@ static uint8_t tall_made = 0xFF;
 void gbv_copy32(uint16_t *dst, const uint16_t *src);
 uint8_t gbv_same32(const uint16_t *a, const uint16_t *b);
 static uint16_t spr_owner[GB_SPR_COPIES];
+uint8_t gbv_pat_dirty = 1;      // (a pattern written since the sprites' copies were last compared: sprites())
 #define SPR_HASH ((uint8_t*) GB_SPR_HASH)
 // copies to places on screen, made at the WS's vertical blank after the
 // table that uses them is taken (sprites, gb_vblank_irq): then, not while
@@ -1026,6 +1029,16 @@ static void sprites(void) {
         if (spr_late_n) spr_late_do();
         spr_late_due = 0;
         ia16_enable_irq();
+        // (patch 461) Each copy was compared with its tile every frame,
+        // 32 bytes for every tile the sprites use: a tenth of Pokemon
+        // Pinball's frame, whose patterns change in one frame of twenty-
+        // five. gbv_pat_dirty is set wherever a pattern is written
+        // (gb_drc_asm.s vram_pat_wr and the copies, the translated code's
+        // own writes, gbv_vram_put, gbc_dma_pat, the solid layer); with
+        // none written since the last table a copy found the same then is
+        // the same now
+        uint8_t dirty = gbv_pat_dirty;
+        gbv_pat_dirty = 0;
         uint16_t *s = (uint16_t*) gbv_spr_back;
         for (uint8_t i = 0; i < n; i++, s += 2) {
             uint16_t t = *s & 0x1FF;
@@ -1033,7 +1046,11 @@ static void sprites(void) {
             const uint16_t *src = (const uint16_t*) GB_TILE(t & 0x100 ? 512 + (t & 0xFF) : t);
             uint8_t j = SPR_SLOT[t];
             uint8_t c = j < GB_SPR_COPIES && spr_owner[j] == t ? 0 : GB_SPR_COPIES;
-            if (c < GB_SPR_COPIES && !SLOT_IN(taken, j)) {
+            if (c < GB_SPR_COPIES && !SLOT_IN(taken, j) && !dirty) {
+                // (no pattern written since this copy was last found the
+                // same: it still is)
+                SLOT_SET(taken, j);
+            } else if (c < GB_SPR_COPIES && !SLOT_IN(taken, j)) {
                 // ... the same pattern there: nothing to copy; another one,
                 // and the place may be on the WS's screen now (in the
                 // table it shows, last frame's): a place of its own
@@ -1117,6 +1134,12 @@ static void sprites(void) {
                 SPR_HASH[j] = h;            // (FFh: not worked out yet)
             }
             *s = (*s & ~0x1FF) | (GB_SPR_COPY + j);
+        }
+        if (dirty) {
+            // (the copies not looked at this frame are no longer known to
+            // be their tiles': looked at again when a sprite next has them)
+            for (uint8_t j = 0; j < GB_SPR_COPIES; j++)
+                if (!SLOT_IN(taken, j)) { spr_owner[j] = 0xFFFF; SPR_HASH[j] = 0xFF; }
         }
         memcpy(spr_shown, taken, sizeof(taken));
     }

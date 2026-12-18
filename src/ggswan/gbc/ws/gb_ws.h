@@ -37,6 +37,7 @@ void gbv_lcd_raw_set(uint8_t off);
 void gbv_mp_flush(void);            // the maps' entries a DMA wrote, put in place (gb_video.c)
 void gbv_solid_all(void);           // the solid layer's plane 3 for every pattern (gb_video.c)
 void gbv_resync(void);
+extern uint8_t gbv_pat_dirty;       // gb_video.c: a pattern written since the sprites' copies were compared
 void gbv_refresh(void);
 void gb_line_entry_ips(void);
 uint16_t gbv_now_lines(void);
