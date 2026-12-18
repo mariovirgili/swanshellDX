@@ -1780,7 +1780,7 @@ __attribute__((noinline)) static void translate_block(void) {
             if (tmpl_req[k]) loops = 0;
     }
     if (loops) {
-        static const uint8_t __far copy_loops[8][10] = {
+        static const uint8_t __far copy_loops[9][10] = {
             { ST_COPY0, 6, 0x2A, 0x12, 0x13, 0x05, 0x20, 0xFA },
             { ST_COPY1, 6, 0x1A, 0x22, 0x13, 0x05, 0x20, 0xFA },
             { ST_COPY2, 8, 0x2A, 0x12, 0x13, 0x0B, 0x78, 0xB1, 0x20, 0xF8 },
@@ -1790,11 +1790,12 @@ __attribute__((noinline)) static void translate_block(void) {
             { ST_COPY2, 8, 0x2A, 0x12, 0x13, 0x0B, 0x79, 0xB0, 0x20, 0xF8 },
             { ST_COPY5, 6, 0x2A, 0x12, 0x13, 0x0D, 0x20, 0xFA },
             { ST_COPY6, 8, 0x2A, 0x12, 0x13, 0x05, 0x78, 0xB7, 0x20, 0xF8 },
+            { ST_COPYE, 6, 0x2A, 0x12, 0x1C, 0x05, 0x20, 0xFA },
         };
         // (they start with LD A, (HL+), LD A, (DE) or LD A, (BC))
         uint8_t first = rb(blk_pc);
         if (first == 0x2A || first == 0x1A || first == 0x0A)
-        for (uint8_t k = 0; k < 8; k++) {
+        for (uint8_t k = 0; k < 9; k++) {
             uint8_t len = copy_loops[k][1], j = 0;
             while (j < len && rb(blk_pc + j) == copy_loops[k][2 + j]) j++;
             if (j == len) {

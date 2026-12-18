@@ -134,6 +134,8 @@ drc_stubs:
     .word s_fill2 - . - 2
     .byte 0xE9
     .word s_copy5 - . - 2
+    .byte 0xE9
+    .word s_copye - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -1531,6 +1533,8 @@ copy_do:
     push cx
     push ax
     mov cx, ax
+    push ss
+    pop es                      // (the destination's segment, unless the cartridge's)
     mov ax, di
     add ax, cx                  // (the end)
     jc 8f
@@ -1543,8 +1547,19 @@ copy_do:
     jne 8f
     jmp 1f
 6:
-    cmp di, 0xC000
+    cmp di, 0xA000
     jb 8f
+    cmp di, 0xC000
+    jae 6f
+    // (patch 463: the cartridge's RAM when it is plain RAM, as s_fill0 -
+    // Super Mario Land 2 keeps its level there and copies from and to it)
+    cmp ax, 0xC000
+    ja 8f
+    cmp byte ptr [drc_ram_ok], 1
+    jne 8f
+    mov es, [drc_ram_seg]
+    jmp 9f
+6:
     cmp ax, 0xE000
     jbe 1f
     cmp di, 0xFF80
@@ -1553,6 +1568,7 @@ copy_do:
     ja 8f
 1:
     sub di, 0x6000
+9:
     mov ax, si
     add ax, cx
     jc 8f
@@ -1560,8 +1576,17 @@ copy_do:
     jb 3f
     cmp ax, 0xA000              // (the video memory, all of it)
     jbe 2f
-    cmp si, 0xC000
+    cmp si, 0xA000
     jb 8f
+    cmp si, 0xC000
+    jae 6f
+    cmp ax, 0xC000
+    ja 8f
+    cmp byte ptr [drc_ram_ok], 1
+    jne 8f
+    mov ax, [drc_ram_seg]
+    jmp 5f
+6:
     cmp ax, 0xE000
     jbe 2f
     cmp si, 0xFF80
@@ -1570,10 +1595,8 @@ copy_do:
     ja 8f
 2:
     sub si, 0x6000
-    push ss
-    pop es
     cld
-    rep movsb
+    call copy_words
     jmp 7f
 3:
     // from the ROM: one of its two areas, through its segment
@@ -1588,22 +1611,39 @@ copy_do:
     ja 8f
     mov ax, [drc_segtab + 2]
 5:
-    push ss
-    pop es
     push ds
     mov ds, ax
     cld
-    rep movsb
+    call copy_words
     pop ds
 7:
+    push ss
+    pop es
     pop ax
     pop cx
     clc
     ret
 8:
+    push ss
+    pop es
     pop ax
     pop cx
     stc
+    ret
+// CX bytes from DS:SI to ES:DI: words, then the odd byte (half the time).
+// Not with the destination one byte after the source: byte by byte then,
+// each byte read is the one just written, as in the Game Boy's loop - a
+// fill. AX lost
+copy_words:
+    mov ax, di
+    sub ax, si
+    dec ax
+    jz 0f
+    shr cx, 1
+    rep movsw
+    adc cx, cx
+0:
+    rep movsb
     ret
 
 // src, dst: the pointers' registers; cnt: the count's (8 bits: 0 is 256;
@@ -1708,6 +1748,10 @@ s_copy4:    // LD A, (BC) / INC BC / LD (HL+), A / DEC D / JR NZ
     mov si, sp
     mov al, ss:[si + 4]         // (A, as it was pushed)
     cld
+    mov ah, al
+    shr cx, 1                   // (words, then the odd byte)
+    rep stosw
+    adc cx, cx
     rep stosb
     pop ax
     pop cx
@@ -2718,7 +2762,38 @@ s_fill2:
     FILL_LOOP cl
 s_copy5:    // LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ
     COPY_LOOP bx, dx, cl, 0, 10
-    nop                         // (an even number of bytes added: what follows at the addresses' parity it had)
+// ... with INC E for INC DE (Super Mario Land 2's copies into its work
+// RAM): only when the turns done here leave E in its page (00h at most,
+// as the INC E after the last of them would)
+s_copye:    // LD A, (HL+) / LD (DE), A / INC E / DEC B / JR NZ
+    push ax
+    mov al, ch
+    xor ah, ah
+    dec al
+    mov si, ax
+    mov di, 9
+    call copy_k
+    jz 9f
+    mov si, dx
+    and si, 0x00FF
+    add si, ax
+    cmp si, 0x100
+    ja 9f
+    mov si, bx
+    mov di, dx
+    call copy_do
+    jc 9f
+    add bx, ax
+    add dl, al
+    sub ch, al
+    push dx
+    mov di, 9
+    mul di
+    pop dx
+    sub [gbf_cyc], ax
+9:
+    pop ax
+    ret
     .global drc_stubs_end
 drc_stubs_end:
 
@@ -2771,3 +2846,4 @@ drc_stub_offs:
     .word s_wait_stat2 - drc_stubs
     .word s_fill2 - drc_stubs
     .word s_copy5 - drc_stubs
+    .word s_copye - drc_stubs

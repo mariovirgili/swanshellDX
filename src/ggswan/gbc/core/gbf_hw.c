@@ -479,6 +479,7 @@ uint16_t gbc_dma_c1(const void __far *src, uint16_t dst, uint16_t n);
 uint16_t gbv_mp_at(uint16_t e);
 uint16_t gbv_mp_in(uint16_t e);
 void gbv_mp_dma_end(void);
+extern uint8_t gbv_mp_n;
 static const uint8_t __far *dma_src(uint16_t a) {
     if (a < 0x4000) return MK_FP(drc_segtab[0], a);
     if (a < 0x8000) return MK_FP(drc_segtab[1], a);
@@ -545,6 +546,22 @@ static void gbc_dma(uint8_t v) {
             // gb_video.c: one that waits already, or that would change;
             // with no room, written in place)
             uint16_t f88 = gbv_map88[m] ? 0x100 : 0;
+            // (patch 463: with no block waiting, all that is left for this
+            // map from this source area compared at once, and passed
+            // over when nothing changes - Toki Tori writes its screen's
+            // 576 entries of both banks every frame, 16 at a time here)
+            if (!gbv_mp_n) {
+                uint16_t t = n - i, k;
+                k = (a < 0x8000 ? 0x4000 : 0x1000) - (a & (a < 0x8000 ? 0x3FFF : 0x0FFF));
+                if (k < t) t = k;
+                k = (m ? 0x2000 : 0x1C00) - o;
+                if (k < t) t = k;
+                if (!gbc_vbk && t > 240) t = 240;       // (gbc_dma_c0's count is a byte)
+                if (t > 16 && !(gbc_vbk ? gbc_dma_c1(p, e, t) : gbc_dma_c0(p, e, t | f88))) {
+                    i += t - 16;
+                    continue;
+                }
+            }
             uint8_t b = (((e - GB_MAP2) >> 4) & 0x7F) | (m ? 0x80 : 0);    // (the first half's block, even)
             uint8_t w = ((const uint8_t*) GB_MP_BITS)[b >> 3] >> (b & 7);
             if (!(w & 3) && !(gbc_vbk ? gbc_dma_c1(p, e, 16) : gbc_dma_c0(p, e, 16 | f88))) continue;

@@ -160,6 +160,8 @@ drc_stubs:
     .word s_delay_bc8 - . - 2
     .byte 0xE9
     .word s_copy6 - . - 2
+    .byte 0xE9
+    .word s_copye - . - 2
     nop                         // (8 bytes added: what follows at the addresses' parity it had)
     nop
 
@@ -1704,6 +1706,17 @@ cyc_off:
 copy_movs:
     ss cmp byte ptr [copy_pat], 0
     jne 1f
+    // (words, then the odd byte: half the time. Not with the destination
+    // one byte after the source: byte by byte then, each byte read is the
+    // one just written, as in the Game Boy's loop - a fill)
+    mov ax, di
+    sub ax, si
+    dec ax
+    jz 7f
+    shr cx, 1
+    rep movsw
+    adc cx, cx
+7:
     rep movsb
     jmp 3f
 1:
@@ -1784,8 +1797,19 @@ copy_do:
     mov [copy_dseg], ax
     jmp 9f
 6:
-    cmp di, 0xC000
+    // (patch 463: the cartridge's RAM when it is plain RAM, as s_fill0)
+    cmp di, 0xA000
     jb 8f
+    cmp di, 0xC000
+    jae 6f
+    cmp ax, 0xC000
+    ja 8f
+    cmp byte ptr [drc_ram_ok], 1
+    jne 8f
+    mov ax, [drc_ram_seg]
+    mov [copy_dseg], ax
+    jmp 9f
+6:
     cmp ax, [gbc_wtop]
     jbe 1f
     cmp di, 0xFF80
@@ -1811,8 +1835,17 @@ copy_do:
 10:
     cmp si, 0x8000
     jb 3f
-    cmp si, 0xC000              // (not from the video memory: gb_map.h)
+    cmp si, 0xA000              // (not from the video memory: gb_map.h)
     jb 8f
+    cmp si, 0xC000
+    jae 11f
+    cmp ax, 0xC000
+    ja 8f
+    cmp byte ptr [drc_ram_ok], 1
+    jne 8f
+    mov ax, [drc_ram_seg]
+    jmp 5f
+11:
     cmp ax, [gbc_wtop]
     jbe 2f
     cmp si, 0xFF80
@@ -1954,6 +1987,10 @@ s_copy4:    // LD A, (BC) / INC BC / LD (HL+), A / DEC D / JR NZ
     mov si, sp
     mov al, ss:[si + 4]         // (A, as it was pushed)
     cld
+    mov ah, al
+    shr cx, 1                   // (words, then the odd byte)
+    rep stosw
+    adc cx, cx
     rep stosb
     pop ax
     pop cx
@@ -3161,6 +3198,49 @@ s_copy5:    // LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ
 // (Crystalis's rows of its maps: 12 cycles a turn)
 s_copy6:    // LD A, (HL+) / LD (DE), A / INC DE / DEC B / LD A, B / OR A / JR NZ
     COPY_LOOP bx, dx, ch, 0, 12
+// ... with INC E for INC DE (Super Mario Land 2's copies into its work
+// RAM): only when the turns done here leave E in its page (00h at most,
+// as the INC E after the last of them would)
+s_copye:    // LD A, (HL+) / LD (DE), A / INC E / DEC B / JR NZ
+    push ax
+    mov al, ch
+    xor ah, ah
+    dec al
+    mov si, ax
+    call copye_cyc
+    call copy_k
+    jz 9f
+    mov si, dx
+    and si, 0x00FF
+    add si, ax
+    cmp si, 0x100
+    ja 9f
+    mov si, bx
+    mov di, dx
+    call copy_do
+    jc 9f
+    add bx, ax
+    add dl, al
+    sub ch, al
+    push dx
+    call copye_cyc
+    mul di
+    pop dx
+    call cyc_off
+9:
+    pop ax
+    ret
+// DI = a turn's cycles: 9, or at double speed 10 - the block's own turn is
+// counted as 5 there, not 4 and a half (gb_drc.c, ds_cyc: the odd half is
+// not carried round the loop), and the time is to be what the block's
+// turns would make it
+copye_cyc:
+    mov di, 9
+    cmp byte ptr [gb_dbl], 0
+    je 1f
+    inc di
+1:
+    ret
 // the maps' entries a DMA wrote (gb_video.c, gbv_mp_flush) put in place,
 // block by block; everything kept but the flags
 mp_flush:
@@ -3269,3 +3349,4 @@ drc_stub_offs:
     .word s_unr_bc - drc_stubs
     .word s_delay_bc8 - drc_stubs
     .word s_copy6 - drc_stubs
+    .word s_copye - drc_stubs

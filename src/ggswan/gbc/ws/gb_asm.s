@@ -1270,17 +1270,13 @@ gbc_dma_c1:
 1:
     lodsb
     mov ah, al
-    and al, 0x67
-    shl al, 1
-    and ah, 0x08
-    shl ah, 1
+    and ax, 0x0867
+    shl ax, 1                   // AL: palette, flips; AH: the bank, bit 4
     shl ah, 1
     or al, ah
-    mov ah, es:[di + 1]
-    and ah, 1
-    or al, ah
-    cmp al, es:[di + 1]
-    jne 8f
+    xor al, es:[di + 1]
+    test al, 0xFE               // (the tile's bit 8 is not this bank's)
+    jnz 8f
     add di, 2
     loop 1b
     xor ax, ax
