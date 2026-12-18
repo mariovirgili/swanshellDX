@@ -244,6 +244,12 @@ static void tq_frame(void) {
         gbv_pw_last = 0;
         return;
     }
+    // Once enabled, the queue stays on until LCD off or tq_full.
+    if (gbv_tq_on) {
+        gbv_pw_last = 0;
+        tq_mark = tq_pend;
+        return;
+    }
     if (gbv_pw_last) {
         // is it a pattern of a sprite on the screen (the last frame's)?
         uint16_t t = (gbv_pw_last - 0x8000) >> 4;

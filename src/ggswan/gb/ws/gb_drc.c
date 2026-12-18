@@ -1373,6 +1373,7 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
 // hi), is it plain RAM and enabled; ES = its segment", the fast case
 // follows; returns where the three jumps to the slow case are counted from
 static uint8_t sp_cart, sp_sure;
+static uint8_t sp_rom;      // SP in the ROM as the block is translated: 1 the first area, 2 the second (pop16)
 static uint16_t cart_sp_check(uint16_t lo, uint16_t hi) {
     E(0x81); E(0xFD); EW(lo);                   // cmp bp, lo
     E(0x72); E(0);                              // jb slow
@@ -1445,6 +1446,30 @@ static void pop16(uint8_t r) {
         E(0x26); E(0x8B); E(0x46 | r << 3); E(0x00);    // mov r, es:[bp]
         E(0x8D); E(0x6E); E(0x02);              // lea bp, [bp + 2]
         uint16_t done = cart_sp_slow(j);
+        call_stub(ST_POP);
+        if (r != 6) { E(0x89); E(0xF0 | r); }
+        SLOW_ENDS(done);
+        return;
+    }
+    if (sp_rom) {
+        // (patch 466, as gbcswan since 404: SP in the ROM when the block
+        // was translated - Donkey Kong Land reads its tables with POP -
+        // the word from its area's segment here, as s_pop does; SP
+        // anywhere else when it runs, or the word across the area's end:
+        // s_pop)
+        uint16_t lo = sp_rom == 2 ? 0x4000 : 0;
+        uint16_t jl = 0;
+        if (lo) { E(0x81); E(0xFD); EW(lo); E(0x72); E(0); jl = code_top; }    // cmp bp, 4000h / jb slow
+        E(0x81); E(0xFD); EW(lo + 0x3FFE);      // cmp bp, ..FEh
+        E(0x77); E(0);                          // ja slow
+        uint16_t jh = code_top;
+        es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (lo ? 2 : 0));  // mov es, [segment]
+        E(0x26); E(0x8B); E(0x46 | r << 3); E(0x00);    // mov r, es:[bp]
+        E(0x8D); E(0x6E); E(0x02);              // lea bp, [bp + 2]
+        E(0xEB); E(0);
+        uint16_t done = code_top;
+        if (jl) code[jl - 1] = code_top - jl;
+        code[jh - 1] = code_top - jh;
         call_stub(ST_POP);
         if (r != 6) { E(0x89); E(0xF0 | r); }
         SLOW_ENDS(done);
@@ -3154,6 +3179,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         blk_pc = pc;
         in_ram = key >= 0x8000;
         sp_cart = (gb.sp >= 0xA000 && gb.sp < 0xC000) || (drc_aot == 2 && (aot_hint & 1));
+        sp_rom = drc_aot == 2 ? 0 : gb.sp < 0x3FFF ? 1 : gb.sp >= 0x4000 && gb.sp < 0x7FFF ? 2 : 0;
         cart_sure = drc_ram_ok == 1 && !drc_cart_unsure;
         es_ram = 0;
         tfill(pc);

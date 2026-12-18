@@ -960,6 +960,60 @@ s_wait_stat:
     mov si, 0xFF41
     jmp s_rd
 1:
+    // (patch 466) The commonest wait, for the horizontal blank (round in
+    // modes 2 and 3, and 1), in the line the counter is at, one of the
+    // picture's but the last: in mode 0 already (cycle 64 on) nothing to
+    // wait for, in modes 2-3 (cycles 1-63) to cycle 64, when there is
+    // that much time before the next event. STAT then: mode 0, the line
+    // compared with LYC. ZAS waits so twice for every byte it writes to
+    // the video memory, 88 times a frame, each through the table below.
+    // Anything else: the general way, as it was.
+    push bx
+    mov bl, cs:[si - 1]
+    and bl, 0xFD
+    cmp bl, 0x0C
+    jne .Lwst_gen
+    test di, di
+    jle .Lwst_gen
+    mov si, [gbf_ev_pos]
+    sub si, di
+    sub si, [gbf_lc_pos]
+    cmp si, 114
+    jb 2f
+    cmp si, 228
+    jae .Lwst_gen
+    sub si, 114                 // (the next line: the counter on to it, as POS_TO_LINE)
+    inc byte ptr [gbf_lc_line]
+    add word ptr [gbf_lc_pos], 114
+2:
+    cmp byte ptr [gbf_lc_line], 143
+    jae .Lwst_gen
+    cmp si, 64
+    jae .Lwst_now
+    test si, si
+    jz .Lwst_gen
+    neg si
+    add si, 64
+    cmp si, di
+    jge .Lwst_gen
+    sub di, si
+.Lwst_now:
+    mov bl, ah
+    mov al, [GB_IO(0x41)]
+    and al, 0x78
+    or al, 0x80
+    mov ah, [gbf_lc_line]
+    cmp ah, [GB_IO(0x45)]
+    jne 2f
+    or al, 4
+2:
+    mov ah, bl
+    pop bx
+    ret
+.Lwst_gen:
+    pop bx
+    mov si, sp
+    mov si, ss:[si]             // (the address after the call's byte again)
     push bx
     push cx
     push dx
