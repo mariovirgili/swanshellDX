@@ -162,6 +162,8 @@ drc_stubs:
     .word s_copy6 - . - 2
     .byte 0xE9
     .word s_copye - . - 2
+    .byte 0xE9
+    .word s_skip_ly - . - 2
     nop                         // (8 bytes added: what follows at the addresses' parity it had)
     nop
 
@@ -1626,6 +1628,57 @@ s_skip_line:
     pop ax
 1:
     ret
+// AL = the line a loop of LDH A, (44h) / CP n / JR C or NZ waits for, AH 1
+// for JR C
+// (patch 465: Wario Land 3 waits so for five lines of its picture a frame,
+// a line a turn until then - a quarter of its time). As s_skip_hl's for
+// LY, but the time taken as s_skip_line takes it (to the next event and
+// no further, that event then on time): the loop is where a line a turn
+// would have left it, at the second cycle of the line before
+s_skip_ly:
+    cmp byte ptr [gb + GB_LCD_ON], 0
+    je 7f
+    cmp al, 154
+    jae s_skip_line
+    push ax
+    push cx
+    push dx
+    mov cl, al
+    mov dh, ah                  // (JR C's wait: not round the frame)
+    mov ax, [gbf_ev_pos]
+    sub ax, [gbf_cyc]
+    mov dl, 114
+    div dl                      // AL = the line, AH = the cycle in it
+    mov ch, ah
+    dec cl
+    sub cl, al                  // lines to the one before the line wanted
+    jns 4f
+    // (the line wanted here already, or past: the read before this was
+    // in the line before. JR NZ's wait goes on to that line of the next
+    // frame; JR C's ends at the next read - a line, as s_skip_line)
+    test dh, dh
+    jnz 6f
+    add cl, 154
+4:
+    cmp cl, 2
+    jb 6f
+    mov al, cl
+    mul dl                      // AX = those lines' cycles
+    mov dl, ch
+    xor dh, dh
+    sub ax, dx
+    inc ax
+    SKIP_CYC ax
+    pop dx
+    pop cx
+    pop ax
+7:
+    ret
+6:
+    pop dx
+    pop cx
+    pop ax
+    jmp s_skip_line
 // ... that only reads STAT (and LY): to the next cycle its modes change
 // at (1, 21, 64 of the line; the next line's 1)
 s_skip_mode:
@@ -3350,3 +3403,4 @@ drc_stub_offs:
     .word s_delay_bc8 - drc_stubs
     .word s_copy6 - drc_stubs
     .word s_copye - drc_stubs
+    .word s_skip_ly - drc_stubs

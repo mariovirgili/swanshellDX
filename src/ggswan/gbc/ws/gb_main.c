@@ -1289,7 +1289,10 @@ static void menu_draw(uint8_t page, uint8_t sel) {
     }
     uint8_t n = menu_items(page, it);
     for (uint8_t i = 0; i < n; i++) {
-        uint8_t row = 4 + i * 2;
+        // (seven items, VIDEO since SCREEN was added: the last one was drawn
+        // on the row of the keys' line and written over by it - a row up,
+        // the keys' line a row down)
+        uint8_t row = (n > 6 ? 3 : 4) + i * 2;
         if (i == sel) menu_put(row, 1, FS(">"));
         menu_put(row, 3, menu_label(it[i]));
         switch (it[i]) {
@@ -1315,7 +1318,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         case MI_PROF_SAVE: menu_put(row, 22, pf_save_en ? FS("ON") : FS("OFF")); break;
         case MI_REFRESH: menu_put(row, 22, refresh_name()); break;
         case MI_SCREEN: menu_put(row, 22, refresh_ips ? FS("IPS") : FS("STOCK")); break;
-        case MI_DYN: menu_put(row, 22, dyn_full ? FS("AT START") : FS("IN PLAY")); break;
+        case MI_DYN: menu_put(row, 19, dyn_full ? FS("AT START") : FS("IN PLAY")); break;
         case MI_PALETTE: menu_put(row, 22, palette_name(gbv_palette)); break;
         case MI_COLORFIX: menu_put(row, 22, gbv_lcd_raw ? FS("OFF") : FS("ON")); break;
         case MI_BORDER: menu_put(row, 22, !gbv_bezel_n ? FS("NONE") : gbv_border_black ? FS("BLACK") : FS("BEZEL")); break;
@@ -1323,7 +1326,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         case MI_SCOPE: menu_put(row, 17, cfg_game ? FS("THIS GAME") : FS("ALL GAMES")); break;
         }
     }
-    menu_put(16, 2, page == MP_MAIN ? FS("A: OPEN  B: CLOSE") : FS("A: CHANGE  B: BACK"));
+    menu_put(n > 6 ? 17 : 16, 2, page == MP_MAIN ? FS("A: OPEN  B: CLOSE") : FS("A: CHANGE  B: BACK"));
 }
 
 static void menu_change(uint8_t item, uint8_t back) {

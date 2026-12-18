@@ -154,6 +154,7 @@ extern const uint16_t __far drc_stub_offs[];
 #define ST_FILL2     117    /* s_fill0 with C for the count */
 #define ST_COPY5     120    /* LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ */
 #define ST_COPYE     123    /* LD A, (HL+) / LD (DE), A / INC E / DEC B / JR NZ */
-#define ST_COUNT     42
+#define ST_SKIP_LY   126    /* a loop that waits for a line (AL): to the line before it at once */
+#define ST_COUNT     43
 
 #endif

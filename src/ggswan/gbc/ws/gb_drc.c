@@ -1748,6 +1748,15 @@ static void wait_skip(void) {
     }
     else if (idle == 4) call_stub(ST_SKIP_HL);
     else if (idle == 3 && idle_modes) { }       // (its read of STAT does the waiting: io_read)
+    else if (idle == 2 && idle_i == 2 && rb(blk_pc) == 0xF0 && rb(blk_pc + 1) == 0x44 && rb(blk_pc + 2) == 0xFE
+        && (rb(blk_pc + 4) == 0x38 || rb(blk_pc + 4) == 0x20) && rb(blk_pc + 5) == 0xFA) {
+        // (LDH A, (44h) / CP n / JR C or JR NZ to itself: the line n waited
+        // for - to the line before it at once, gb_drc_asm.s s_skip_ly)
+        E(0x50);                                // push ax
+        E(0xB8); E(rb(blk_pc + 3)); E(rb(blk_pc + 4) == 0x38);  // mov ax: AL = n, AH = 1 for JR C
+        call_stub(ST_SKIP_LY);
+        E(0x58);                                // pop ax
+    }
     else call_stub(idle == 2 ? ST_SKIP_LINE : ST_SKIP_MODE);
 }
 

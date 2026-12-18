@@ -131,6 +131,7 @@ extern const uint16_t __far drc_stub_offs[];
 #define ST_DELAY_BC8 132    /* NOP / DEC BC / LD A, B / OR C / JR NZ: as ST_DELAY_BC, 8 cycles a turn */
 #define ST_COPY6     135    /* LD A, (HL+) / LD (DE), A / INC DE / DEC B / LD A, B / OR A / JR NZ */
 #define ST_COPYE     138    /* LD A, (HL+) / LD (DE), A / INC E / DEC B / JR NZ */
-#define ST_COUNT     47
+#define ST_SKIP_LY   141    /* a loop that waits for a line (AL): to the line before it at once */
+#define ST_COUNT     48
 
 #endif
