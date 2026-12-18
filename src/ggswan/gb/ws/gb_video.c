@@ -105,7 +105,7 @@ static volatile uint16_t line_base;     // lines to the last vertical blank inte
 static uint16_t next_at, next_frac;     // when the next Game Boy frame may start (lines, 65536ths)
 /* The frame in two runs (refresh.h, refresh_split; GB-IPS.md): where
    the line interrupts are in it, set to 0 at the vertical blank - 1 from
-   B's first line, 2 from its last, 3 from A's first (gb_asm.s). */
+   B's line 1, 2 from its last line's end: A (gb_asm.s). */
 volatile uint8_t gbv_ips_step;
 __attribute__((noinline)) uint16_t gbv_now_lines(void) {
     uint16_t b;
@@ -117,9 +117,8 @@ __attribute__((noinline)) uint16_t gbv_now_lines(void) {
     } while (b != line_base || st != gbv_ips_step);
     if (l >= 144) return b + (l - 144);
     // (A's lines come after B's: a line number below 144 is B's until
-    // B's last line has been met, and that line itself)
-    if (refresh_split && (st == 3 || (st == 2 && l != (uint8_t) (refresh_split - 1))))
-        return b + 15 + refresh_split + l;
+    // B's last line is over)
+    if (refresh_split && st >= 2) return b + 15 + refresh_split + l;
     return b + l + (refresh_split ? 15 : refresh_lines - 144);
 }
 
@@ -510,11 +509,12 @@ __attribute__((noinline)) static void strip_put(void) {
    - the entry for row n is done at B's last line, n - 1, and those after
      it at A's lines, their line less n; all of these with the screens' Y
      scroll n more (A's line c shows the picture's row c + n);
-   - three entries are marked (bit 7 of the line: the interrupt does more
+   - two entries are marked (bit 7 of the line: the interrupt does more
      at them, gb_line_entry_ips) and are there even with nothing to change:
-     B's line 0 (the run ends at line n - 1: port 16h), B's last line (the
-     sprite window as A's sprites want it; a whole entry: screen 1's scroll
-     too) and A's line 0 (port 16h back to 158).
+     B's line 1 (the run ends at line n - 1: port 16h - line 1 as in
+     tools/ipstest, which the console showed right) and B's last line (the
+     sprite window as A's sprites want it, port 16h back to 158 when the
+     line is over; a whole entry: screen 1's scroll too).
    The lines are below 128 in both runs (n is 41 or 81). */
 static void ips_put(uint8_t line, uint8_t whole) {
     // an entry at this line if there is none: what is in force there
@@ -540,9 +540,8 @@ static void ips_put(uint8_t line, uint8_t whole) {
 }
 static void ips_list(void) {
     uint8_t n = refresh_split;
-    ips_put(0, 0);
+    ips_put(1, 0);
     ips_put(n - 1, 1);
-    ips_put(n, 0);
     for (uint8_t *p = list_made + 16; p[0] != 0xFF; p += 16) {
         uint8_t l = p[0];
         if (l >= n - 1) {
@@ -550,7 +549,7 @@ static void ips_list(void) {
             if (p[9] != 0xFF) p[6] += n;
             if (l >= n) l -= n;
         }
-        if (p[0] == 0 || p[0] == n - 1 || p[0] == n) l |= 0x80;
+        if (p[0] == 1 || p[0] == n - 1) l |= 0x80;
         p[0] = l;
     }
 }

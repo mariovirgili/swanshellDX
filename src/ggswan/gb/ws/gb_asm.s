@@ -95,39 +95,33 @@ gb_line_entry:
 
 /*
  * The same with the frame in two runs (refresh.h, refresh_split;
- * gb_video.c, ips_list): three entries of the list have bit 7 set in
- * their line, and at them, in this order from the vertical blank -
- * B's line 0: B ends at line refresh_split - 1 (port 16h);
+ * gb_video.c, ips_list): two entries of the list have bit 7 set in their
+ * line, and at them, in this order from the vertical blank -
+ * B's line 1: B ends at line refresh_split - 1 (port 16h);
  * B's last line: the sprite window is the Game Boy's picture, for A's
- * sprites (gb_video.c, ips_sprites);
- * A's line 0: A ends at line 158, the console's own.
+ * sprites (gb_video.c, ips_sprites), and, at the line 1 that follows,
+ * the run that has started ends at line 158, the console's own - waited
+ * for here, not left to another interrupt: with port 16h still at B's value
+ * no line 144 would come, and no vertical blank to put things right
+ * (seen on the console, patch 453: the port written at A's line 0, the
+ * line after this one - that interrupt was lost).
+ * The interrupt for the next entry is asked for first, and this one
+ * acknowledged before that: an entry at the next line is met even when
+ * this one takes most of a line.
  */
     .global gb_line_entry_ips
 gb_line_entry_ips:
     push ax
     push bx
+    mov al, 0x10
+    out 0xB6, al
     mov bx, ss:[gbv_split_ptr]
-    test byte ptr ss:[bx], 0x80
-    jz 3f
-    mov al, ss:[gbv_ips_step]
-    inc byte ptr ss:[gbv_ips_step]
-    cmp al, 1
-    jb 4f
-    je 5f
-    mov al, 158
-    out 0x16, al
-    jmp 3f
-4:
-    mov al, ss:[refresh_split]
-    dec al
-    out 0x16, al
-    jmp 3f
-5:
-    mov al, 32
-    out 0x0C, al
-    mov al, 32 + 159
-    out 0x0E, al
-3:
+    mov al, ss:[bx + 16]
+    cmp al, 0xFF
+    je 2f
+    and al, 0x7F
+2:
+    out 0x03, al
     mov al, ss:[bx + 1]
     out 0x12, al
     mov al, ss:[bx + 2]
@@ -153,16 +147,42 @@ gb_line_entry_ips:
     mov ax, ss:[bx + 14]
     mov ss:[0xFE86], ax
 1:
+    test byte ptr ss:[bx], 0x80
+    jz 3f
+    mov ah, ss:[refresh_split]
+    dec ah
+    mov al, ss:[gbv_ips_step]
+    inc byte ptr ss:[gbv_ips_step]
+    test al, al
+    jnz 4f
+    // (B's line 1. Met late, past where the run should end: the port is
+    // left alone - a long frame, once)
+    in al, 0x02
+    cmp al, ah
+    jae 3f
+    mov al, ah
+    out 0x16, al
+    jmp 3f
+4:
+    mov al, 32
+    out 0x0C, al
+    mov al, 32 + 159
+    out 0x0E, al
+    // (B's last line, then A's line 0: the port is written at A's line 1,
+    // where tools/ipstest wrote it)
+5:
+    in al, 0x02
+    cmp al, ah
+    je 5b
+6:
+    in al, 0x02
+    test al, al
+    jz 6b
+    mov al, 158
+    out 0x16, al
+3:
     add bx, 16
     mov ss:[gbv_split_ptr], bx
-    mov al, ss:[bx]
-    cmp al, 0xFF
-    je 2f
-    and al, 0x7F
-2:
-    out 0x03, al
-    mov al, 0x10
-    out 0xB6, al
     pop bx
     pop ax
     iret

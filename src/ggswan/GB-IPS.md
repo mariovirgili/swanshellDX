@@ -43,19 +43,27 @@ The plugin draws the picture that way (`gb/ws/gb_video.c`,
   picture's rows, then turned around: the entries up to line N-2 stay
   (B's lines); the one for row N is done at B's last line, N-1, and
   those after it at A's lines, their line less N - all of these with N
-  more in the screens' Y scroll, since A's line c shows row c+N. Three
+  more in the screens' Y scroll, since A's line c shows row c+N. Two
   entries are always there and marked (bit 7 of the line). The line
-  interrupt (`gb_line_entry_ips`) does at them, in this order from the
-  vertical blank, what the two runs want:
+  interrupt (`gb_line_entry_ips`) does at them what the two runs want:
 
   | entry at | does |
   |---|---|
-  | B's line 0 | port 16h = N-1: this run ends there |
-  | B's line N-1 | the sprite window opened, for A's sprites |
-  | A's line 0 | port 16h = 158: this run is the console's own |
+  | B's line 1 | port 16h = N-1: this run ends there |
+  | B's line N-1 | the sprite window opened, for A's sprites; then it waits for A's line 1 and writes port 16h = 158: that run is the console's own |
 
   The vertical blank (A's line 144) empties the sprite window for B and
   applies the first entry, row 0's.
+
+  Patch 453 wrote port 16h = 158 from a third entry at A's line 0, the
+  line after B's last. On the console that interrupt was lost (the one
+  before it, a whole entry, takes most of a line; the simulator serves
+  an interrupt at once): port 16h stayed at N-1, no line 144 came and so
+  no vertical blank - the picture rolled, faster with the shorter run,
+  and the plugin, which waits for the vertical blank, stopped. Since
+  patch 454 nothing the frame's length needs is left to an interrupt
+  that may be lost after B's line 1, and the line interrupt asks for
+  the next entry's before it does its own work.
 - **the sprites** (`ips_sprites`): the sprite table is read once a frame,
   so each sprite is there for both runs: one copy at its row for B, shown
   outside the sprite window only, and one N lines higher for A, shown

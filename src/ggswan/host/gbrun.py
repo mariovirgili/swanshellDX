@@ -962,6 +962,7 @@ uc.reg_write(UC_X86_REG_CS, 0xF000); uc.reg_write(UC_X86_REG_IP, e - 0xF0000)
 uc.reg_write(UC_X86_REG_SS, 0); uc.reg_write(UC_X86_REG_SP, 0x4000)
 line_ports = [None] * 144
 # GBRUN_KIT=1: <out>-kit.ppm at the end (and GBRUN_KIT=n,m...: <out>-kit-n.ppm at those Game Boy frames)
+LMLOSS = bool(os.environ.get('GBRUN_LMLOSS'))
 KIT = None
 if os.environ.get('GBRUN_KIT'):
     KIT = {'rows': [None] * 144, 'at': set(int(x) for x in os.environ['GBRUN_KIT'].split(',') if int(x) > 1)}
@@ -1111,7 +1112,12 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
             g = st['gbframes'] - last_gb
             print('frame %d: %d Game Boy frames (%.1f a second), %d %s each' % (st['frame'], st['gbframes'], g * 75.47 / 75, (st['work'] - last_work) // max(g, 1), UNIT))
             last_gb = st['gbframes']; last_work = st['work']
-    if y == ports[3]: st['pend'] |= 0x10
+    if y == ports[3]:
+        # (GBRUN_LMLOSS=1: a line match at the line after another's is lost, as on
+        # the console when the first one's interrupt takes most of a line - GB-IPS.md)
+        if not (LMLOSS and st.get('lm_n') == st.get('ln', 0) - 1): st['pend'] |= 0x10
+        st['lm_n'] = st.get('ln', 0)
+    st['ln'] = st.get('ln', 0) + 1
     en = st['pend'] & ports[0xB2]
     for n in (7, 6, 5, 4, 3, 2, 1, 0):
         if en >> n & 1:
