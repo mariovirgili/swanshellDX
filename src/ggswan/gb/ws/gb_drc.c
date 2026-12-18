@@ -163,6 +163,7 @@ void gbd_reg_sync(void) {
     if (!drc_rx_seg || drc_aot == 2) return;    // (the builder chooses its region itself)
     uint8_t r = AOT_REG[gb.romx_bank & 0xFF];
     if (r && r != drc_reg_c0) {
+        if (!drc_lz.ok[r]) gbd_aot_need();
         drc_reg_c0 = r;
         outportb(0xC0, r);
     }
@@ -2926,37 +2927,74 @@ void gbd_aot_built(void) {
     aot_pass2 = 0;      // (the state the image starts from has these: the passes are over)
     code_bank(DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u);
 }
-// an image's start (gb_main.c): what every region has the same - the
-// plugin's code, the first area's blocks, the RAM's segment - copied from
-// the plugin's own region (the image has it there only)
-// (the same at an image's start, a bank at once: the plugin's own
-// region's bank read through the first ROM window, which the game's
-// mapping sets again after - seg_copy's two copies of every 2 KiB were
-// most of the seconds the image takes to start)
-static void bank_copy(uint8_t seg, uint8_t c0) {
+// An image's start (gb_main.c): what every region has the same - the
+// plugin's code, the first area's blocks, the RAM's segment - is in the
+// image in the plugin's own region only, and every other region wants a
+// copy: up to eight banks each, most of the seconds an image took to
+// start when they were all copied there (patch 455). Now a region gets
+// them when it is first put in view (gbd_aot_need: reg_switch,
+// gbd_reg_sync) and, before that, a piece at a time while a frame waits
+// for its time (gbd_aot_idle, gb_video.c: gbv_wait). drc_lz.ok says which
+// regions have them. What is written meanwhile to a segment every region
+// has (lin_put_all) goes to all of them, copied or not: the copy brings
+// the same again.
+// The plugin's own region's bank is read through the first ROM window,
+// which the game's mapping has again after. The interrupts stay on: they
+// use the internal RAM and the ports only.
+struct drc_lz drc_lz;
+static void part_copy(uint8_t seg, uint8_t c0, uint16_t off, uint16_t n) {
     // (volatile: read here, before the port is written - the compiler
     // put the read after it)
     volatile uint16_t rom0 = inportw(WS_CART_EXTBANK_ROM0_PORT);
-    ia16_disable_irq();
     outportw(WS_CART_EXTBANK_ROM0_PORT, (drc_lin_hi | seg) & drc_lin_mask);
     lin_open_hi((uint16_t) c0 << 4, (uint16_t) seg << 12);
-    _fmemcpy(MK_FP(0x1000, 0), MK_FP(0x2000, 0), 0x8000);
-    _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(0x2000, 0x8000), 0x8000);
+    _fmemcpy(MK_FP(0x1000, off), MK_FP(0x2000, off), n);
     gbd_lin_close();
     outportw(WS_CART_EXTBANK_ROM0_PORT, rom0);
-    ia16_enable_irq();
+}
+// the segments every region has, in the order they are copied
+static uint8_t lz_seg(uint8_t i) {
+    uint8_t n = drc_rx_seg - 5;
+    return i < n ? 5 + i : i == n ? 0xC : 0xE + (i - n - 1);
+}
+#define LZ_SEGS (drc_rx_seg - 5 + 3)
+// the next region with nothing yet: the one the pieces go to
+static void lz_next(void) {
+    drc_lz.i = 0;
+    drc_lz.off = 0;
+    for (uint8_t i = 0; i < drc_reg_n; i++)
+        if (!drc_lz.ok[drc_reg_list[i]]) { drc_lz.c0 = drc_reg_list[i]; return; }
+    drc_lz.left = 0;
 }
 void gbd_aot_replicate(void) {
-    uint8_t home = drc_lin_hi >> 4;
-    for (uint8_t i = 0; i < drc_reg_n; i++) {
-        uint8_t c0 = drc_reg_list[i];
-        if (c0 == home) continue;
-        bank_copy(0xE, c0);
-        bank_copy(0xF, c0);
-        for (uint8_t sg = 5; sg < drc_rx_seg; sg++) bank_copy(sg, c0);
-        // (the RAM's segment has nothing yet but the routines at its start)
-        bank_copy(0xC, c0);
+    memset(&drc_lz, 0, sizeof(drc_lz));
+    drc_lz.ok[drc_lin_hi >> 4] = 1;
+    drc_lz.left = drc_reg_n > 1;
+    lz_next();
+}
+// the region of the bank in view, about to be put in view, has not been
+// copied: all of it now (the game stops for half a second, once a region)
+void gbd_aot_need(void) {
+    uint8_t c0 = AOT_REG[gb.romx_bank & 0xFF];
+    if (!c0 || drc_lz.ok[c0]) return;
+    for (uint8_t i = c0 == drc_lz.c0 ? drc_lz.i : 0; i < LZ_SEGS; i++) {
+        uint16_t off = c0 == drc_lz.c0 && i == drc_lz.i ? drc_lz.off : 0;
+        if (off < 0x8000) part_copy(lz_seg(i), c0, off, 0x8000 - off), off = 0x8000;
+        part_copy(lz_seg(i), c0, off, -off);
     }
+    drc_lz.ok[c0] = 1;
+    lz_next();
+    gbv_resync();
+}
+// a piece of 1 KiB (13 lines or so): gbv_wait, with the time for it
+void gbd_aot_idle(void) {
+    uint8_t c0 = drc_lz.c0;
+    part_copy(lz_seg(drc_lz.i), c0, drc_lz.off, 0x400);
+    drc_lz.off += 0x400;
+    if (drc_lz.off) return;
+    if (++drc_lz.i < LZ_SEGS) return;
+    drc_lz.ok[c0] = 1;
+    lz_next();
 }
 static void aot_region(uint8_t c0) {
     uint16_t home = drc_lin_hi >> 4;
@@ -2970,6 +3008,7 @@ static void aot_region(uint8_t c0) {
         memset(AOT_REG, 0, 0x100);
     }
     drc_reg_list[drc_reg_n++] = c0;
+    drc_lz.ok[c0] = 1;      // (the builder's regions are whole as they are made)
     if (c0 != home) {
         if (!aot_pass2) seg_copy(4, c0);    // (the second pass: the region's table is the first's)
         seg_copy(0xE, c0);

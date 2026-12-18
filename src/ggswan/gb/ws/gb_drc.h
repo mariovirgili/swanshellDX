@@ -58,6 +58,18 @@ extern uint16_t drc_aot_drop, drc_aot_added, drc_aot_moved;
 void gbd_reg_sync(void);
 void gbd_bank_open(uint16_t bank);  // the RAM window on a PSRAM bank (gbd_lin_close after)
 void gbd_aot_replicate(void);
+// (patch 455: a region's copy of what every region has, made when it is
+// first wanted or a piece at a time before - gb_drc.c, gbd_aot_replicate.
+// Kept through a state's load: gb_main.c)
+struct drc_lz {
+    uint8_t ok[8];      // by port C0h's value: the region has its copy
+    uint8_t left;       // regions without one yet (0: nothing to do)
+    uint8_t c0, i;      // the pieces' region, its segment (lz_seg)
+    uint16_t off;       // and how far in it
+};
+extern struct drc_lz drc_lz;
+void gbd_aot_need(void);
+void gbd_aot_idle(void);
 void gbd_aot_built(void);
 void gbd_reg_home(void);            // the plugin's own region in view (the state's segment D000h)           // the builder's end: the RAM's code into the last segment       // an image's start: what all regions have the same, into each            // the region of the bank in view, in view
 extern uint8_t drc_aot;            // GB-AOT.md: 2 building an image, 1 running one

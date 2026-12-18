@@ -461,6 +461,42 @@ their banks); the image still copies at its start (the plugin's region
 and the regions above from the file, then the shared banks into every
 region).
 
+## The start (patch 455)
+
+An image started by copying: its sections from the file (the plugin's
+own region's ten banks, the banks of the regions above the image) and
+then, into every other region, what all regions have the same - the
+plugin's code (E000h, F000h), the first area's segments, C000h: up to
+eight banks a region, 48 for Super Mario Land 2's seven regions, at 70
+ms a bank.
+
+The second part is no longer done at the start:
+
+- a region gets its copy when it is first put in view
+  (`gbd_aot_need`, from `reg_switch` and `gbd_reg_sync`): the game
+  stops for half a second then, once a region;
+- before that, a piece of 1 KiB at a time while a frame waits for its
+  time (`gbd_aot_idle`, from `gbv_wait`, with 24 lines or more to
+  wait): a game that runs at its speed has all its regions in some
+  seconds and never stops for one;
+- `drc_lz` (gb_drc.h) says which regions have it and where the pieces
+  are; it is the console's and stays through a state's load. What is
+  written to a segment every region has goes to all regions as before,
+  copied or not - the copy brings the same bytes again. The interrupts
+  stay on during a copy (they use the internal RAM and the ports only).
+
+The sections are copied at the start as before.
+
+Measured (simulator, cycles counted; Super Mario Land 2, seven regions):
+the first Game Boy frame after about 2.2 seconds, 4.6 before; the frames the
+same as the image of patch 451's.
+
+Not done: the sections of the regions above the image copied later too
+(their tables are written at run time - `aot_ram_entry`); the banks
+that come first given to the plugin's own region, which has everything
+from the start; the menu's own time to load the 4 MiB file is not this
+plugin's.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

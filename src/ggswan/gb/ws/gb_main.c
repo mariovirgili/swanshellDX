@@ -771,6 +771,7 @@ static void state_load_x(uint8_t aot) {
     uint8_t keep_pos = !aot && drc_aot;
     uint16_t pos_seg, pos_top;
     gbd_code_pos(&pos_seg, &pos_top, 0);
+    struct drc_lz lz = drc_lz;      // (the regions copied so far: the console's, not the state's)
     gbd_reg_home();     // (an image's regions: segment D000h is the plugin's own region's)
     uint8_t c0_now = drc_reg_c0;    // (the region in view: the console's, not the state's)
     ia16_disable_irq();
@@ -798,6 +799,7 @@ static void state_load_x(uint8_t aot) {
         drc_lin_mask = lin_mask;
     }
     if (keep_pos) gbd_code_pos(&pos_seg, &pos_top, 1);
+    drc_lz = lz;
     drc_reg_c0 = c0_now;
     gbf_plat_map();
     if (!aot && !drc_aot) gbd_flush();     // (an image's translation is never thrown away)

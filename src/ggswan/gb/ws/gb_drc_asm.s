@@ -2484,6 +2484,25 @@ reg_switch:
     jz 2f
     cmp al, [drc_reg_c0]
     je 2f
+    mov bl, al
+    cmp byte ptr [bx + drc_lz], 0       // (drc_lz.ok: the region has its copy)
+    jne 3f
+    // (not yet: made now - gb_drc.c, gbd_aot_need)
+    push cx
+    push dx
+    push si
+    push di
+    push es
+    IA16_CALL gbd_aot_need
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    mov bx, [gb + GB_ROMX]
+    xor bh, bh
+    mov al, [bx + 0x9C00]
+3:
     mov [drc_reg_c0], al
     out 0xC0, al
 2:

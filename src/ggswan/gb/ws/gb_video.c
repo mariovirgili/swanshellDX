@@ -916,7 +916,11 @@ __attribute__((noinline)) void gbv_wait(void) {
     }
     int16_t late = gbv_now_lines() - next_at;
     if (late > 400) next_at += late;        // (slow: the time lost is not made up)
-    else while ((int16_t) (gbv_now_lines() - next_at) < 0) { }
+    else while ((int16_t) (gbv_now_lines() - next_at) < 0) {
+        // (an image's regions still to copy, GB-AOT.md: a piece of one
+        // while there are 24 lines or more to wait)
+        if (drc_lz.left && (int16_t) (next_at - gbv_now_lines()) >= 24) gbd_aot_idle();
+    }
 }
 
 // the frames' time from now (gb_main.c: after the menu and a state kept or
