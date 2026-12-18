@@ -11,6 +11,7 @@ void gb_run(void);              // gb_asm.s: the stack moved, then gb_emulate
 void gb_emulate(void);
 void gb_vblank_entry(void);
 void gb_line_entry(void);
+void gb_line_entry_ips(void);
 void gb_vblank_irq(void);
 uint8_t gbv_sprites_asm(void);           // gb_asm.s: the WS sprite table from the OAM; how many
 void gb_frame_keys(void);       // gb_main.c: the keys, once a frame (and the way out)
@@ -33,6 +34,7 @@ void gbv_sides(void);
 extern uint8_t gbv_palette;
 void gbv_palette_set(uint8_t n);           // both borders drawn again (black or the bezel)
 void gbv_resync(void);
+void gbv_refresh(void);
 uint16_t gbv_now_lines(void);
 void gb_sound_init(void);       // gb_sound.c
 void gb_sound_frame(void);

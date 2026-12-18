@@ -32,13 +32,31 @@ static const uint8_t refresh_vtotal[REFRESH_MODES] = { 200, 158, 238 };
 // (whole frames a second: the counters that show a figure a second)
 static const uint8_t refresh_hz[REFRESH_MODES] = { 60, 75, 50 };
 
+// A SwanCrystal with an IPS screen kit (patch 453; tools/ipstest, seen on
+// one with a HiSpeedido kit): the SwanCrystal has no port 17h, the pulse
+// that starts a frame for the screen stays at line 155 whatever the last
+// line, and the kit takes as the picture the 144 lines that start 4 lines
+// after it - with a longer frame the picture is down by the lines added.
+// For such a screen (refresh_ips, the plugin's VIDEO > SCREEN: IPS) the
+// frame is made of two runs of the line counter: A, the console's own 159
+// lines with the pulse, and B, a short one of refresh_split lines with
+// none (the last line set to refresh_split - 1 while it is drawn). The
+// first line after the pulse is then B's first: 159 + 41 lines are 60.00
+// frames a second, 159 + 81 are 50.00. The picture's rows 0 to
+// refresh_split - 1 are B's lines and the rest A's first ones: the plugin
+// has to draw it so (gbswan: gb_video.c). The ports here are the
+// console's own; the two runs are the plugin's interrupts' work.
+static const uint8_t refresh_split_n[REFRESH_MODES] = { 41, 0, 81 };
+
 // (defined in the file that includes this with REFRESH_DEFINE: main.c,
 // gb_video.c)
 #ifdef REFRESH_DEFINE
 uint8_t refresh_mode = REFRESH_75;   // (as the console starts, until refresh_apply)
 uint8_t refresh_lines = 159;
+uint8_t refresh_ips;                 // 1: the frame in two runs at 60 and 50 Hz (a plugin that can)
+uint8_t refresh_split;               // B's lines now (0: the frame is one run)
 #else
-extern uint8_t refresh_mode, refresh_lines;
+extern uint8_t refresh_mode, refresh_lines, refresh_ips, refresh_split;
 #endif
 
 static inline void refresh_apply(uint8_t mode) {
@@ -46,6 +64,14 @@ static inline void refresh_apply(uint8_t mode) {
         mode = REFRESH_75;
     refresh_mode = mode;
     uint8_t v = refresh_vtotal[mode];
+    refresh_split = refresh_ips ? refresh_split_n[mode] : 0;
+    if (refresh_split) {
+        refresh_lines = 159 + refresh_split;
+        outportb(WS_LCD_STN_VSYNC_PORT, 155);
+        outportb(WS_LCD_VTOTAL_PORT, 158);
+        outportb(WS_LCD_STN_VSYNC_PORT, 155);
+        return;
+    }
     refresh_lines = v + 1;
     // (the back porch line written before and after the last line: Gio's
     // SwanCrystal, patch 346, showed the picture moved down by the lines

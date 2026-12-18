@@ -249,6 +249,9 @@ static void leave(void) {
 }
 
 static void wait_vblank(void) {
+    // (the frame in two runs, refresh.h, with nothing serving the line
+    // interrupts: the short run's last line would never let 144 come)
+    if (refresh_split) outportb(WS_LCD_VTOTAL_PORT, 158);
     while (inportb(WS_DISPLAY_LINE_PORT) == 144) {}
     while (inportb(WS_DISPLAY_LINE_PORT) != 144) {}
 }
@@ -922,7 +925,7 @@ void gb_frame_keys(void) {
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_PAGE_VIDEO = 1, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_PROFILER, MI_VOLUME, MI_SOUND, MI_SAVE, MI_LOAD, MI_SCOPE, MI_DEFAULTS,
-       MI_REFRESH, MI_PROF_SAVE, MI_BORDER, MI_PALETTE };
+       MI_REFRESH, MI_PROF_SAVE, MI_BORDER, MI_PALETTE, MI_SCREEN };
 static const char __far *palette_name(uint8_t n) {
     switch (n) {
     case 1: return "GREEN";
@@ -954,7 +957,7 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         it[n++] = MI_PAGE_OPTIONS; it[n++] = MI_PAGE_ABOUT;
         break;
     case MP_VIDEO:
-        it[n++] = MI_FRAMESKIP; it[n++] = MI_REFRESH; it[n++] = MI_PROFILER; it[n++] = MI_PROF_SAVE;
+        it[n++] = MI_FRAMESKIP; it[n++] = MI_REFRESH; it[n++] = MI_SCREEN; it[n++] = MI_PROFILER; it[n++] = MI_PROF_SAVE;
         it[n++] = MI_PALETTE; it[n++] = MI_BORDER;
         break;
     case MP_AUDIO: it[n++] = MI_VOLUME; it[n++] = MI_SOUND; break;
@@ -972,6 +975,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_PAGE_ABOUT: return "ABOUT";
     case MI_FRAMESKIP: return "FRAMESKIP";
     case MI_REFRESH: return "REFRESH";
+    case MI_SCREEN: return "SCREEN";
     case MI_PROFILER: return "PROFILER";
     case MI_PROF_SAVE: return "PROFILER SAVE";
     case MI_BORDER: return "BORDER";
@@ -999,6 +1003,7 @@ static void prof_level_set(uint8_t l) {
    time from now (gb_video.c counts it in lines) */
 static void refresh_set(uint8_t mode) {
     refresh_apply(mode);
+    gbv_refresh();
     gbv_resync();
 }
 
@@ -1020,6 +1025,7 @@ static void cfg_get(struct cfg *c) {
     c->mute = gb_snd_mute;
     c->profiler = prof_level();
     c->pad[0] = gbv_border_black;
+    c->pad[2] = refresh_ips;        // (0, as in older files: the console's own screen)
     c->pad[1] = gbv_palette;        // (0, as in older files: GREY)   // (0, as in older files: the bezel when there is one)
     c->pad[4] = refresh_mode;
     c->pad[5] = pf_save_en;
@@ -1030,6 +1036,7 @@ static void cfg_set(const struct cfg *c) {
     gb_snd_vol = c->volume;
     gb_snd_mute = c->mute;
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
+    refresh_ips = c->pad[2] ? 1 : 0;
     refresh_set(c->pad[6] ? c->pad[4] : REFRESH_75);
     pf_save_en = c->pad[5] ? 1 : 0;
     gbv_border_black = c->pad[0] ? 1 : 0;
@@ -1046,7 +1053,7 @@ static void cfg_defaults(void) {
 static uint8_t cfg_valid(const struct cfg *c) {
     return c->magic[0] == 'G' && c->magic[1] == 'C' && c->version == CFG_VERSION
         && c->frameskip <= 5 && c->volume <= 8 && c->mute <= 1 && c->profiler <= 2
-        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1 && c->pad[6] <= 1 && c->pad[0] <= 1 && c->pad[1] < GBV_PALETTES;
+        && c->pad[4] < REFRESH_MODES && c->pad[5] <= 1 && c->pad[6] <= 1 && c->pad[0] <= 1 && c->pad[1] < GBV_PALETTES && c->pad[2] <= 1;
 }
 // rom_path is the state's (.st0, state_path): its extension made "cfg"
 // and back again
@@ -1283,6 +1290,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         case MI_SOUND: menu_put(row, 22, gb_snd_mute ? "OFF" : "ON"); break;
         case MI_PROF_SAVE: menu_put(row, 22, pf_save_en ? "ON" : "OFF"); break;
         case MI_REFRESH: menu_put(row, 22, refresh_name()); break;
+        case MI_SCREEN: menu_put(row, 22, refresh_ips ? "IPS" : "STOCK"); break;
         case MI_PALETTE: menu_put(row, 22, palette_name(gbv_palette)); break;
         case MI_BORDER: menu_put(row, 22, !gbv_bezel_n ? "NONE" : gbv_border_black ? "BLACK" : "BEZEL"); break;
         // (on the same row: on the next one it touched the item below)
@@ -1308,6 +1316,11 @@ static void menu_change(uint8_t item, uint8_t back) {
         else if (gb_snd_vol < 8) gb_snd_vol++;
         break;
     case MI_SOUND: gb_snd_mute ^= 1; break;
+    case MI_SCREEN:
+        // (an IPS kit on a SwanCrystal: 60 and 50 Hz with the frame in two runs, refresh.h)
+        refresh_ips = !refresh_ips;
+        refresh_set(refresh_mode);
+        break;
     case MI_REFRESH:
         refresh_set(back ? (refresh_mode ? refresh_mode - 1 : REFRESH_MODES - 1)
                          : (refresh_mode + 1 < REFRESH_MODES ? refresh_mode + 1 : 0));
@@ -1337,6 +1350,7 @@ static void menu_run(void) {
     gbv_menu = 1;
     outportb(WS_INT_ENABLE_PORT, ints & ~WS_INT_ENABLE_LINE_MATCH);
     ia16_enable_irq();
+    if (refresh_split) gbv_refresh();   // (one run while the menu is up: no line interrupt makes two)
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
     uint8_t page = MP_MAIN, sel = 0, main_sel = 0, it[8];
     menu_draw(page, sel);

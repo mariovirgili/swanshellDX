@@ -259,9 +259,16 @@ def h_sd(uc, addr, size, name):
             print('SD: %s opened, mode %02X, %d bytes' % (path.decode('latin1'), mode, len(cur_file[0])))
         elif path.lower().endswith(b'.cfg'):
             # (the menu's settings: none on the card, a write kept nowhere)
+            # (GBRUN_CFG=refresh,screen: a file with that REFRESH (0 60 Hz, 1 75, 2 50)
+            # and SCREEN (1 IPS) for the plugin's own, none for the game's)
             if not (mode & 0x02):
-                uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
-            cur_file[0] = bytearray(); cur_file[1] = None
+                cf = os.environ.get('GBRUN_CFG')
+                if not cf or not path.upper().startswith(b'/NILESWAN/'):
+                    uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
+                cf = [int(x) for x in cf.split(',')]
+                cur_file[0] = bytearray(b'GC\x01' + bytes([0, 8, 0, 0, 0, 0, 0, 0, cf[1], 0, cf[0], 0, 1])); cur_file[1] = None
+            else:
+                cur_file[0] = bytearray(); cur_file[1] = None
         elif path.lower().endswith(b'gbbezel.bin'):
             # (GBRUN_BEZEL=file: the card's /NILESWAN/GBBEZEL.BIN, tools/gb_bezel.py)
             bzf = os.environ.get('GBRUN_BEZEL')
@@ -954,6 +961,23 @@ e = f['e_entry'] & 0xFFFFF
 uc.reg_write(UC_X86_REG_CS, 0xF000); uc.reg_write(UC_X86_REG_IP, e - 0xF0000)
 uc.reg_write(UC_X86_REG_SS, 0); uc.reg_write(UC_X86_REG_SP, 0x4000)
 line_ports = [None] * 144
+# GBRUN_KIT=1: <out>-kit.ppm at the end (and GBRUN_KIT=n,m...: <out>-kit-n.ppm at those Game Boy frames)
+KIT = None
+if os.environ.get('GBRUN_KIT'):
+    KIT = {'rows': [None] * 144, 'at': set(int(x) for x in os.environ['GBRUN_KIT'].split(',') if int(x) > 1)}
+def kit_write(name):
+    mem, rows, spr = KIT['done']
+    out = []
+    for r in rows:
+        if r is None: out.append(bytes(224 * 3)); continue
+        p, pal, y = r
+        m = mem
+        if spr:
+            b, tb, f5, f6 = spr
+            m = mem[:b] + tb + mem[b + 512:]
+            p = bytearray(p); p[4] = b >> 9; p[5] = f5; p[6] = f6; p = bytes(p)
+        out.append(render_line(m, p, y, pal) if y < 144 else bytes(224 * 3))
+    open(name, 'wb').write(b'P6\n224 144\n255\n' + b''.join(out))
 line_pals = [None] * 144
 SPRLATCH = [None, None] if os.environ.get('GBRUN_SPRLATCH') else None     # GBRUN_SPRLATCH=1: the pictures with the sprites as the WonderSwan takes them, at line 142 of the frame before
 END_SHOT = GBTIME and OUT    # (by Game Boy frames: the picture at the end, PREFIX-end.ppm)
@@ -973,6 +997,24 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
         t = (ports[4] & 0x3F) << 9
         print('S %d gb %d scroll %d spr0 %d,%d top %d' % (st['frame'], st['gbframes'], ports[0x12], iram.raw[t + 3][0] if isinstance(iram.raw[t + 3], bytes) else iram.raw[t + 3], iram.raw[t + 2][0] if isinstance(iram.raw[t + 2], bytes) else iram.raw[t + 2], st.get('scroll8', -1)) + ((' list %04X lines %d %d %d ready %d raw_n %d' % ((lambda lp: (lp, iram.raw[lp][0] if isinstance(iram.raw[lp], bytes) else iram.raw[lp], iram.raw[lp + 16][0] if isinstance(iram.raw[lp + 16], bytes) else iram.raw[lp + 16], iram.raw[lp + 32][0] if isinstance(iram.raw[lp + 32], bytes) else iram.raw[lp + 32]))(int.from_bytes(iram.raw[syms['list_shown'] & 0xFFFF:(syms['list_shown'] & 0xFFFF) + 2], 'little')) + (iram.raw[syms['list_ready'] & 0xFFFF][0] if isinstance(iram.raw[syms['list_ready'] & 0xFFFF], bytes) else iram.raw[syms['list_ready'] & 0xFFFF], iram.raw[syms.get('raw_n', syms.get('gbv_raw_n')) & 0xFFFF][0] if isinstance(iram.raw[syms.get('raw_n', syms.get('gbv_raw_n')) & 0xFFFF], bytes) else iram.raw[syms.get('raw_n', syms.get('gbv_raw_n')) & 0xFFFF]))) if 'list_shown' in syms else ''))
     y = st['line']
+    if KIT is not None:
+        # GBRUN_KIT: the picture as an IPS kit on a SwanCrystal takes it
+        # (ws/refresh.h) - the 144 lines that start 4 lines after line
+        # 155, whatever the line counter says they are; the sprites as
+        # taken at the line 142 before that
+        if y == 142: KIT['next'] = ((ports[4] & 0x3F) << 9, bytes(iram.raw[((ports[4] & 0x3F) << 9):((ports[4] & 0x3F) << 9) + 512]), ports[5], ports[6])
+        if y == 155: KIT['k'] = -4; KIT['spr'] = KIT.get('next')
+        k = KIT.get('k')
+        if k is not None:
+            if 0 <= k < 144:
+                KIT['rows'][k] = (bytes(ports), [int.from_bytes(iram.raw[0xFE00 + i * 2:0xFE02 + i * 2], 'little') for i in range(256)], y)
+            KIT['k'] = k + 1
+            if k + 1 == 144:
+                KIT['k'] = None
+                KIT['done'] = (bytes(iram.raw), list(KIT['rows']), KIT['spr'])
+                if st['gbframes'] in KIT['at']:
+                    KIT['at'].discard(st['gbframes'])
+                    kit_write('%s-kit-%05d.ppm' % (OUT, st['gbframes']))
     _sf = st['gbframes'] if GBTIME and os.environ.get('GBRUN_SHOTS_GB') else st['frame']
     if y < 144 and (_sf in SHOTS or END_SHOT):
         line_ports[y] = bytes(ports)
@@ -1081,6 +1123,7 @@ if os.environ.get('GBRUN_TEXT'):
     for r in range(18):
         t = ''.join(chr(c) if 32 <= c < 127 else ' ' for c in mem[base + r * 32:base + r * 32 + 20]).rstrip()
         if t: print(t)
+if KIT is not None and KIT.get('done'): kit_write('%s-kit.ppm' % OUT)
 if END_SHOT and last_pic[0]:
     mem, lp, lpal = last_pic[0]
     open('%s-end.ppm' % OUT, 'wb').write(b'P6\n224 144\n255\n' + b''.join(render_line(mem, lp[i], i, lpal[i]) for i in range(144)))
