@@ -48,7 +48,7 @@ void gbd_dyn_seed(uint16_t pc, uint16_t key);
 extern uint16_t gbd_dynq_n, gbd_dynq_i;
 void gbd_dynq_add(const uint8_t *b, uint8_t k);
 uint8_t gbd_dynq_step(void);
-void gbd_dynq_start(uint8_t again);
+void gbd_dynq_start(uint8_t all);
 uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key);
 void gbd_run_frame(void);
 void gbd_enter(uint16_t off, uint16_t seg);     // gb_drc_asm.s: runs translated code until it leaves

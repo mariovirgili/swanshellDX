@@ -933,7 +933,7 @@ void gb_frame_keys(void) {
 enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_PAGE_VIDEO = 1, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_PROFILER, MI_VOLUME, MI_SOUND, MI_SAVE, MI_LOAD, MI_SCOPE, MI_DEFAULTS,
-       MI_REFRESH, MI_PROF_SAVE, MI_BORDER, MI_PALETTE, MI_SCREEN };
+       MI_REFRESH, MI_PROF_SAVE, MI_BORDER, MI_PALETTE, MI_SCREEN, MI_DYN };
 static const char __far *palette_name(uint8_t n) {
     switch (n) {
     case 1: return "GREEN";
@@ -970,7 +970,7 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         break;
     case MP_AUDIO: it[n++] = MI_VOLUME; it[n++] = MI_SOUND; break;
     case MP_STATES: it[n++] = MI_SAVE; it[n++] = MI_LOAD; break;
-    case MP_OPTIONS: it[n++] = MI_SCOPE; it[n++] = MI_DEFAULTS; break;
+    case MP_OPTIONS: it[n++] = MI_DYN; it[n++] = MI_SCOPE; it[n++] = MI_DEFAULTS; break;
     }
     return n;
 }
@@ -984,6 +984,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_FRAMESKIP: return "FRAMESKIP";
     case MI_REFRESH: return "REFRESH";
     case MI_SCREEN: return "SCREEN";
+    case MI_DYN: return "DYN LOAD";
     case MI_PROFILER: return "PROFILER";
     case MI_PROF_SAVE: return "PROFILER SAVE";
     case MI_BORDER: return "BORDER";
@@ -1015,6 +1016,13 @@ static void refresh_set(uint8_t mode) {
     gbv_resync();
 }
 
+/* OPTIONS > DYN LOAD (patch 462): IN PLAY, the .dyn's blocks translated a
+   few at the start and the rest while the frames wait (patch 457), or AT
+   START, all of them before the first frame as it was - for a game with no
+   time to spare, which with IN PLAY translates each block as it meets it:
+   slow for as long as that lasts (Toki Tori), where a wait at the start
+   and its speed after may be liked better. The game's own settings keep it */
+static uint8_t dyn_full;
 /* the settings, as the other plugins' (src/ggswan/ws/main.c: struct cfg) */
 #define CFG_VERSION 1
 struct cfg {
@@ -1029,6 +1037,7 @@ static void cfg_get(struct cfg *c) {
     memset(c, 0, sizeof(*c));
     c->magic[0] = 'G'; c->magic[1] = 'C'; c->version = CFG_VERSION;
     c->frameskip = gbv_fs_mode;
+    c->stretch = dyn_full;          // (0, as in older files: the .dyn's blocks in play; no picture is stretched here)
     c->volume = gb_snd_vol;
     c->mute = gb_snd_mute;
     c->profiler = prof_level();
@@ -1041,6 +1050,7 @@ static void cfg_get(struct cfg *c) {
 }
 static void cfg_set(const struct cfg *c) {
     gbv_fs_mode = c->frameskip;
+    dyn_full = c->stretch ? 1 : 0;
     gb_snd_vol = c->volume;
     gb_snd_mute = c->mute;
     if (prof_level() != c->profiler) prof_level_set(c->profiler);
@@ -1177,7 +1187,7 @@ static void dyn_read(uint8_t again) {
     if (!again) drc_key0_break = 0;
     if (again && !drc_aot) {
         // (the list is in memory: gone through again, no file read)
-        gbd_dynq_start(1);
+        gbd_dynq_start(dyn_full);
         return;
     }
     dyn_ext(1);
@@ -1187,7 +1197,7 @@ static void dyn_read(uint8_t again) {
     }
     dyn_ext(0);
     cfg_io_end();
-    if (!drc_aot) gbd_dynq_start(0);
+    if (!drc_aot) gbd_dynq_start(dyn_full);
 }
 // the blocks translated since, added at the file's end (a file that is not
 // one of these: written anew)
@@ -1312,6 +1322,7 @@ static void menu_draw(uint8_t page, uint8_t sel) {
         case MI_PROF_SAVE: menu_put(row, 22, pf_save_en ? "ON" : "OFF"); break;
         case MI_REFRESH: menu_put(row, 22, refresh_name()); break;
         case MI_SCREEN: menu_put(row, 22, refresh_ips ? "IPS" : "STOCK"); break;
+        case MI_DYN: menu_put(row, 22, dyn_full ? "AT START" : "IN PLAY"); break;
         case MI_PALETTE: menu_put(row, 22, palette_name(gbv_palette)); break;
         case MI_BORDER: menu_put(row, 22, !gbv_bezel_n ? "NONE" : gbv_border_black ? "BLACK" : "BEZEL"); break;
         // (on the same row: on the next one it touched the item below)
@@ -1337,6 +1348,7 @@ static void menu_change(uint8_t item, uint8_t back) {
         else if (gb_snd_vol < 8) gb_snd_vol++;
         break;
     case MI_SOUND: gb_snd_mute ^= 1; break;
+    case MI_DYN: dyn_full ^= 1; break;     // (the next start's: dyn_read)
     case MI_SCREEN:
         // (an IPS kit on a SwanCrystal: 60 and 50 Hz with the frame in two runs, refresh.h)
         refresh_ips = !refresh_ips;

@@ -259,7 +259,7 @@ def h_sd(uc, addr, size, name):
             print('SD: %s opened, mode %02X, %d bytes' % (path.decode('latin1'), mode, len(cur_file[0])))
         elif path.lower().endswith(b'.cfg'):
             # (the menu's settings: none on the card, a write kept nowhere)
-            # (GBRUN_CFG=refresh,screen: a file with that REFRESH (0 60 Hz, 1 75, 2 50)
+            # (GBRUN_CFG=refresh,screen[,dyn]: a file with that REFRESH (0 60 Hz, 1 75, 2 50), DYN LOAD 1 for AT START
             # and SCREEN (1 IPS) for the plugin's own, none for the game's)
             if not (mode & 0x02):
                 cf = os.environ.get('GBRUN_CFG')
@@ -267,7 +267,7 @@ def h_sd(uc, addr, size, name):
                     uc.reg_write(UC_X86_REG_AX, 4); retf(); return      # FR_NO_FILE
                 cf = [int(x) for x in cf.split(',')]
                 # (SCREEN is pad[2] in gbswan's file, pad[3] in gbcswan's)
-                cur_file[0] = bytearray(b'GC\x01' + bytes([0, 8, 0, 0, 0, 0, 0, 0, 0 if GBC else cf[1], cf[1] if GBC else 0, cf[0], 0, 1])); cur_file[1] = None
+                cur_file[0] = bytearray(b'GC\x01' + bytes([0, 8, 0, cf[2] if len(cf) > 2 else 0, 0, 0, 0, 0, 0 if GBC else cf[1], cf[1] if GBC else 0, cf[0], 0, 1])); cur_file[1] = None
             else:
                 cur_file[0] = bytearray(); cur_file[1] = None
         elif path.lower().endswith(b'gbbezel.bin'):
@@ -1270,7 +1270,7 @@ if CYCLES and HOT and hot:
             print('--- block %04X key %d at %X:%04X, %d bytes' % (pc, key, seg, off, end - off))
             for ins in md.disasm(bytes(uc.mem_read((seg << 16) + off, min(end - off, 0x300))), off):
                 print('  %7d  %04X  %-20s %s %s' % (hot.get((seg << 16) + ins.address, 0), ins.address, ins.bytes.hex(), ins.mnemonic, ins.op_str))
-    for (pc, key), n in by.most_common(8):
+    for (pc, key), n in by.most_common(int(os.environ.get('GBRUN_HOTN', '8'))):
         a = pc if pc < 0x4000 else (key - 1) * 0x4000 + (pc - 0x4000)
         print('  %5.1f%% of translated code: block %04X (bank %d): %s' % (100.0 * n / tot, pc, key - 1, rom[a:a + 20].hex() if key < 0x8000 else 'RAM'))
 if wrt_hist:

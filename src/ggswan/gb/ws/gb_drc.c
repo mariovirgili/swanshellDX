@@ -2794,10 +2794,10 @@ uint8_t gbd_dynq_step(void) {
     return gbd_dynq_i < gbd_dynq_n;
 }
 // from the list's start: the first ones now
-void gbd_dynq_start(uint8_t again) {
-    (void) again;
+// (all: the whole list - the menu's DYN LOAD: AT START, gb_main.c)
+void gbd_dynq_start(uint8_t all) {
     gbd_dynq_i = 0;
-    for (uint16_t i = 0; i < DYN_Q_FIRST && gbd_dynq_step(); i++) { }
+    for (uint16_t i = 0; (all || i < DYN_Q_FIRST) && gbd_dynq_step(); i++) { }
 }
 static blk_t __far *translate(uint16_t pc, uint16_t key);
 // the block at pc of key translated now, at the start (gb_main.c,
