@@ -497,6 +497,45 @@ that come first given to the plugin's own region, which has everything
 from the start; the menu's own time to load the 4 MiB file is not this
 plugin's.
 
+## The start, second part (patch 459)
+
+- **A byte out of place in patch 455.** `drc_lz.ok` was indexed by port
+  C0h's value, which for the plugin's own region is 3Fh (the linear area
+  as the menu leaves it), not 7: the byte 63 past `drc_lz` was set, and
+  in that build it was `drc_reg_list[5]` - the sixth region of an image
+  with seven (Super Mario Land 2) was taken for region 1 again. It was
+  never written to with the others (the code from the Game Boy's RAM,
+  the table's entries for it): slower there, seen on the console. Now
+  `LZ_OK(c0)`, the value's low three bits.
+- **The regions above the image later too.** Their code (the file's
+  sections for banks 4xh-6xh but the tables) is left in the file at the
+  start and copied with the rest when the region is first wanted or
+  while the frames wait (`drc_lz.late`, `lz_job`); the tables are copied
+  at the start, since the code from the Game Boy's RAM is entered in
+  every region's. A segment every region has is written only in the
+  regions that are whole (`lin_put_all`): the others' banks may still
+  hold sections.
+- **The tools** (1.p459): the sections are put first in the file's banks
+  no region's copy goes to (`sections`: the banks after the game, n0h-n3h
+  and nDh of the regions inside the image), so a region inside the image
+  is made whole without first copying out the regions above; and the
+  banks that come first in the run are the plugin's own region's, whole
+  from the start (its blocks still last in the list: the builder makes
+  the other regions from its table while that has only the first
+  area's).
+- **REFRESH and SCREEN after a state.** A state brought back the
+  variables and not the ports: an image started with the frame of the
+  settings' variables and the screen's own 75 Hz, and a state of the
+  player's kept at another REFRESH left the two apart. `state_load_x`
+  applies them again - the image's at its start, the console's as they
+  are for a state of the player's. GB2WSC's "Settings at the start" has
+  60 Hz IPS and 50 Hz IPS (pad[2], GB-IPS.md).
+
+Measured (simulator, cycles counted, Super Mario Land 2): the first
+Game Boy frames within 1.5 seconds (2.3 with patch 455, 4.6 before);
+1,200 frames with keys and the run to the first level: every frame's
+hash as patch 451's and 455's images.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

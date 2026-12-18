@@ -288,7 +288,12 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio, k_min=0, core
     lost = all0 - n0 + sum(max(0, len(g) - own) for g in groups[:n_reg]) + sum(len(g) for g in groups[n_reg:])
     lst = [struct.pack('<HH', 0xFFFF, 0xFD00 | (5 + k))] + list(rom0)
     if len(groups) < n_reg: regs = regs[:len(groups) - 1] + [HOME]     # (fewer: those inside the image first)
-    for c0, g in zip(regs, groups):
+    # (patch 459: the banks that come first are the plugin's own region's -
+    # the one whole from the start, with nothing to wait for; its blocks
+    # still last in the list: the builder makes the other regions from its
+    # table while that has the first area's blocks only)
+    pairs = list(zip([HOME] + regs[:-1], groups))
+    for c0, g in pairs[1:] + pairs[:1]:
         lst.append(struct.pack('<HH', 0xFFFF, 0xFE00 | c0))
         lst += g
     return lst, regs, size, lost, k, n0, core0, cap0
@@ -313,15 +318,23 @@ def sections(rom_banks, size, regs, k=0):
         if c0 * 16 + 4 < size:
             for to, cnt in own: used |= set(range(to, to + cnt))
         else: want += own
-    secs, at = [], 0
+    # (patch 459: the banks the plugin fills in the regions inside the image
+    # when it makes them whole - the first area's k segments, C000h, the
+    # plugin's code - are taken last: what is kept there has to be copied
+    # out before, and the regions above are copied only when wanted)
+    fill = set()
+    for c0 in regs:
+        if c0 != HOME and c0 * 16 + 4 < size:
+            fill |= set(c0 * 16 + s for s in list(range(5, 5 + k)) + [0xC, 0xE, 0xF])
+    room = [b for b in range(size) if b not in used and b not in fill] + [b for b in range(size) if b not in used and b in fill]
+    secs, i = [], 0
     for to, cnt in want:
         while cnt:
-            while at < size and at in used: at += 1
-            if at >= size: return None
-            n = 0
-            while n < cnt and at + n < size and at + n not in used: n += 1
-            secs.append((at, to, n))
-            at += n; to += n; cnt -= n
+            if i >= len(room): return None
+            n = 1
+            while n < cnt and i + n < len(room) and room[i + n] == room[i] + n: n += 1
+            secs.append((room[i], to, n))
+            i += n; to += n; cnt -= n
     return secs if len(secs) <= SECS_MAX else None
 
 def pow2(x, quiet=False):

@@ -4,7 +4,7 @@
 //   Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...
 //       [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..3]
 //       [-dyn file]... [-lists folder] [-bezel file]
-//       [-cfg frameskip,volume,mute,palette,border,refresh]
+//       [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.Collections.Generic;
@@ -138,9 +138,11 @@ namespace Gb2Wsc
             L("palette", 475, y, BL);
             Combo(palBox, 520, y, 75, new[] { "GREY", "GREEN", "POCKET", "LIGHT", "SOFT" }, 0);
             L("refresh", 605, y, BL);
-            Combo(refBox, 650, y, 65, new[] { "60 Hz", "75 Hz", "50 Hz" }, 1);
+            // (the last two: SCREEN: IPS, the plugin's frame in two runs for a
+            // SwanCrystal with an IPS screen kit - GB-IPS.md)
+            Combo(refBox, 650, y, 80, new[] { "60 Hz", "75 Hz", "50 Hz", "60 Hz IPS", "50 Hz IPS" }, 1);
             borderBox.Text = "black border";
-            borderBox.SetBounds(722, y, 100, 22);
+            borderBox.SetBounds(736, y, 90, 22);
             borderBox.Anchor = BL;
             Controls.Add(borderBox);
             y = 488;
@@ -322,7 +324,7 @@ namespace Gb2Wsc
                 Frames = (int) framesBox.Value, Passes = (int) passesBox.Value,
                 UseOld = oldBox.Checked, Tiers = scanBox.SelectedIndex - 1,
                 Bezel = bezelBox.Text.Trim().Length > 0 ? bezelBox.Text.Trim() : null,
-                Cfg = cfgBox.Checked ? Cfg.Make(fsBox.SelectedIndex, (int) volBox.Value, muteBox.Checked, palBox.SelectedIndex, borderBox.Checked, refBox.SelectedIndex) : null
+                Cfg = cfgBox.Checked ? Cfg.Make(fsBox.SelectedIndex, (int) volBox.Value, muteBox.Checked, palBox.SelectedIndex, borderBox.Checked, refBox.SelectedIndex == 3 ? 0 : refBox.SelectedIndex == 4 ? 2 : refBox.SelectedIndex, refBox.SelectedIndex >= 3) : null
             };
             int par = (int) jobsBox.Value;
             running = true;
@@ -404,7 +406,7 @@ namespace Gb2Wsc
                 else if (s == "-cfg")
                 {
                     string[] v = args[++i].Split(new char[] { ',' });
-                    o.Cfg = Cfg.Make(int.Parse(v[0]), int.Parse(v[1]), v[2] != "0", int.Parse(v[3]), v[4] != "0", int.Parse(v[5]));
+                    o.Cfg = Cfg.Make(int.Parse(v[0]), int.Parse(v[1]), v[2] != "0", int.Parse(v[3]), v[4] != "0", int.Parse(v[5]), v.Length > 6 && v[6] != "0");
                 }
                 else if (o.Elf == null) o.Elf = s;
                 else if (o.Plugin == null) o.Plugin = s;
@@ -413,7 +415,7 @@ namespace Gb2Wsc
             }
             if (outDir == null || inputs.Count == 0)
             {
-                Console.Error.WriteLine("Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ... [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..3] [-dyn file]... [-lists folder] [-bezel file] [-cfg frameskip,volume,mute,palette,border,refresh]");
+                Console.Error.WriteLine("Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ... [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..3] [-dyn file]... [-lists folder] [-bezel file] [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]");
                 return 2;
             }
             var roms = new List<string>();

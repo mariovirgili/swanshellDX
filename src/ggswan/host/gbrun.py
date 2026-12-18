@@ -1190,6 +1190,8 @@ if ROCODE:
 if os.environ.get('GBRUN_PSEND'): open(os.environ['GBRUN_PSEND'], 'wb').write(b''.join(bytes(psram[i].raw) for i in range(0, 0x80)))
 if st['fail']: print('fail: ' + st['fail'])
 print('WS frames %d, Game Boy frames %d' % (st['frame'], st['gbframes']))
+# (GBRUN_SND=1: the WonderSwan's channels on at the end, port 90h - off after the menu until patch 459)
+if os.environ.get('GBRUN_SND'): print('sound: port 90h %02X' % ports[0x90])
 if UNRLOG:
     for k, v in UNRLOG.most_common(30): print('UNR %s H=%02X dst=%02Xxx wraps=%d n=%d: %d' % (k + (v,)))
 if CYCLES and FUNC and fhot:

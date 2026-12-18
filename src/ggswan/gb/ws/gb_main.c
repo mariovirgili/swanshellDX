@@ -754,6 +754,7 @@ static void state_save(void) {
 // translation it was taken with (the banks put back by aot_copy): nothing
 // translated is forgotten then, and no .dyn read
 static void state_load_x(uint8_t aot);
+static void refresh_set(uint8_t mode);
 static void state_load(void) {
     state_load_x(0);
 }
@@ -765,6 +766,9 @@ static void state_load_x(uint8_t aot) {
     }
     // (this console's linear area, not the simulator's: aot)
     uint16_t lin_hi = drc_lin_hi, lin_mask = drc_lin_mask;
+    // (REFRESH and SCREEN are the console's as they are now, not the
+    // state's - but an image's, which starts with the ones it was built with)
+    uint8_t r_mode = refresh_mode, r_ips = refresh_ips;
     // (an image's state of the player's: the code translated since it was
     // kept - the Game Boy's RAM's - stays, and so does where the next
     // block goes)
@@ -811,6 +815,8 @@ static void state_load_x(uint8_t aot) {
     start_used = 1;
     exit_held = 0;
     ia16_enable_irq();
+    if (!aot) { refresh_mode = r_mode; refresh_ips = r_ips; }
+    refresh_set(refresh_mode);  // (the ports and the line interrupt for it: the state brought back the variables only)
     if (aot) {
         // (the state was taken with a file's path, in the simulator: this
         // .wsc has none - no file is written or read)
@@ -1430,6 +1436,10 @@ static void menu_run(void) {
     gbv_menu = 0;
     ia16_enable_irq();
     gbv_resync();
+    // (the menu turned the WonderSwan's channels off, and the sound writes a
+    // port only when its value changes: silent until the game's channels
+    // changed - a new scene. Every port written again at the next frame)
+    gb_sound_resync();
     start_n = start_tap = 0;
     start_used = 1;
     exit_held = 0;
@@ -1579,18 +1589,31 @@ static void aot_find(uint16_t banks) {
 }
 // the sections' banks where they were, 32 KiB at a time from the ROM
 // window to the linear area's bank through the RAM window
-static void aot_copy(void) {
+// late (patch 459): the banks left in the file for now - the code of the
+// regions above the image, copied when a region is first wanted or while
+// the frames wait (gb_drc.c, gbd_aot_need). Copied here: the plugin's own
+// region's, and every region's table (written at run time for the code
+// in the Game Boy's RAM, aot_ram_entry)
+static uint8_t aot_copy(uint8_t (*late)[2]) {
+    uint8_t n = 0;
     ia16_disable_irq();
     for (uint8_t i = 0; i < aot_n; i++)
         for (uint8_t b = 0; b < aot_sec[i][2]; b++) {
-            outportw(WS_CART_EXTBANK_ROM0_PORT, aot_sec[i][0] + b);
-            if (aot_sec[i][1] >= 0x10) gbd_bank_open(aot_sec[i][1] + b);
-            else gbd_lin_open((uint16_t) (aot_sec[i][1] + b) << 12);
+            uint8_t src = aot_sec[i][0] + b, dst = aot_sec[i][1] + b;
+            if (dst >= 0x10 && (dst & 0xF) != (DRC_TABLE_SEG >> 12) && n < AOT_LATE) {
+                late[n][0] = src; late[n][1] = dst;
+                n++;
+                continue;
+            }
+            outportw(WS_CART_EXTBANK_ROM0_PORT, src);
+            if (dst >= 0x10) gbd_bank_open(dst);
+            else gbd_lin_open((uint16_t) dst << 12);
             _fmemcpy(MK_FP(0x1000, 0), MK_FP(0x2000, 0), 0x8000);
             _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(0x2000, 0x8000), 0x8000);
             gbd_lin_close();
         }
     ia16_enable_irq();
+    return n;
 }
 // the game's header, from the ROM already in the PSRAM
 static void aot_rom(void) {
@@ -1614,11 +1637,13 @@ void gb_emulate(void) {
     dyn_load();     // (the blocks of the last times, translated now: patch 382)
     if (aot_n) {
         // (GB2WSC: the translation and the state the .wsc has)
-        aot_copy();
+        // (the list on the stack: the state brings back the internal RAM)
+        uint8_t late[AOT_LATE][2];
+        uint8_t late_n = aot_copy(late);
         state_load_x(1);
         drc_aot = 1;        // (the builder's 2 came back with the state)
         drc_reg_c0 = drc_lin_hi >> 4;   // (in view now: the plugin's own region)
-        gbd_aot_replicate();
+        gbd_aot_replicate(late, late_n);
         gbd_reg_sync();
     }
     if (drc_aot == 2) {

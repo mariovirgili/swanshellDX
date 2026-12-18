@@ -65,17 +65,27 @@ extern uint8_t drc_rx_seg, drc_reg_c0, drc_reg_n, drc_reg_list[8];
 extern uint16_t drc_aot_drop, drc_aot_added, drc_aot_moved;
 void gbd_reg_sync(void);
 void gbd_bank_open(uint16_t bank);  // the RAM window on a PSRAM bank (gbd_lin_close after)
-void gbd_aot_replicate(void);
+void gbd_aot_replicate(const uint8_t (*late)[2], uint8_t n);
 // (patch 455: a region's copy of what every region has, made when it is
 // first wanted or a piece at a time before - gb_drc.c, gbd_aot_replicate.
 // Kept through a state's load: gb_main.c)
+#define AOT_LATE 24         // (three regions above the image, seven banks of their own code each at most)
 struct drc_lz {
     uint8_t ok[8];      // by port C0h's value: the region has its copy
     uint8_t left;       // regions without one yet (0: nothing to do)
     uint8_t c0, i;      // the pieces' region, its segment (lz_seg)
     uint16_t off;       // and how far in it
+    // (patch 459) the image's banks not copied at the start: the code of
+    // the regions above the image - the file's bank, the PSRAM bank it
+    // goes to (0: done)
+    uint8_t late_n, late[AOT_LATE][2];
 };
 extern struct drc_lz drc_lz;
+// (a region's place in ok: port C0h's value is 1 to 6 for the regions made
+// and 3Fh for the plugin's own, the linear area as the menu leaves it -
+// its low three bits, 7. Patch 455 used the value itself: a byte 63 past
+// drc_lz was written for the plugin's own region)
+#define LZ_OK(c0) drc_lz.ok[(c0) & 7]
 void gbd_aot_need(void);
 void gbd_aot_idle(void);
 void gbd_aot_built(void);

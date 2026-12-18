@@ -751,11 +751,14 @@ static void state_save(void) {
     gbv_resync();
 }
 
+static void refresh_set(uint8_t mode);
 static void state_load(void) {
     if (st_mark_get() != ST_MAGIC) {
         gbv_note(FS("NONE"));
         return;
     }
+    // (REFRESH and SCREEN are the console's as they are now, not the state's)
+    uint8_t r_mode = refresh_mode, r_ips = refresh_ips;
     ia16_disable_irq();
     // (FatFs's volume is the card's as it is now, not as it was)
     gbd_lin_put(DYN_LSEG, ST_KEEP_OFF, &fs, sizeof(fs));
@@ -798,6 +801,8 @@ static void state_load(void) {
     start_used = 1;
     exit_held = 0;
     ia16_enable_irq();
+    refresh_ips = r_ips;
+    refresh_set(r_mode);        // (the ports and the line interrupt for it: the state brought back the variables only)
     dyn_read(1);    // (the .dyn's blocks translated again: the state's load threw them away)
     gbv_resync();
     gbv_note(FS("LOAD"));
@@ -1425,6 +1430,10 @@ static void menu_run(void) {
     gbv_menu = 0;
     ia16_enable_irq();
     gbv_resync();
+    // (the menu turned the WonderSwan's channels off, and the sound writes a
+    // port only when its value changes: silent until the game's channels
+    // changed - a new scene. Every port written again at the next frame)
+    gb_sound_resync();
     start_n = start_tap = 0;
     start_used = 1;
     exit_held = 0;

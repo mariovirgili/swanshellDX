@@ -56,14 +56,16 @@ namespace Gb2Wsc
     {
         // struct cfg (gb_main.c): "GC", version 1, frameskip, volume, mute,
         // stretch, profiler, sprites, pad[7] (0 the border black, 1 the
-        // palette, 4 the refresh, 5 PROFILER SAVE, 6 "pad 4 chosen")
-        public static byte[] Make(int frameskip, int volume, bool mute, int palette, bool borderBlack, int refresh)
+        // palette, 2 the screen - 1 an IPS kit, patch 453 -, 4 the refresh,
+        // 5 PROFILER SAVE, 6 "pad 4 chosen")
+        public static byte[] Make(int frameskip, int volume, bool mute, int palette, bool borderBlack, int refresh, bool ips = false)
         {
             var c = new byte[16];
             c[0] = (byte) 'G'; c[1] = (byte) 'C'; c[2] = 1;
             c[3] = (byte) frameskip; c[4] = (byte) volume; c[5] = (byte) (mute ? 1 : 0);
             c[9] = (byte) (borderBlack ? 1 : 0);
             c[10] = (byte) palette;
+            c[11] = (byte) (ips ? 1 : 0);
             c[13] = (byte) refresh;
             c[15] = 1;
             return c;
@@ -695,7 +697,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p452";
+        public const string Version = "1.p459";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
         const int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 100, Block0Min = 84;
@@ -748,6 +750,21 @@ namespace Gb2Wsc
                 if (c * 16 + 4 < size) { used[c * 16 + 4] = true; for (int i = c * 16 + 5 + k; i < c * 16 + 12; i++) used[i] = true; }
                 else { want.Add(new[] { c * 16 + 4, 1 }); want.Add(new[] { c * 16 + 5 + k, 7 - k }); }
             }
+            // (patch 459: the banks the plugin fills in the regions inside the
+            // image when it makes them whole - the first area's k segments,
+            // C000h, the plugin's code - are taken last: what is kept there
+            // has to be copied out before, and the regions above are copied
+            // only when wanted)
+            var fill = new bool[size];
+            foreach (int c in regs)
+            {
+                if (c == Home || c * 16 + 4 >= size) continue;
+                for (int s = 5; s < 5 + k; s++) fill[c * 16 + s] = true;
+                fill[c * 16 + 0xC] = true; fill[c * 16 + 0xE] = true; fill[c * 16 + 0xF] = true;
+            }
+            var room = new List<int>();
+            for (int b = 0; b < size; b++) if (!used[b] && !fill[b]) room.Add(b);
+            for (int b = 0; b < size; b++) if (!used[b] && fill[b]) room.Add(b);
             var secs = new List<int[]>();
             int at = 0;
             foreach (int[] w in want)
@@ -755,11 +772,10 @@ namespace Gb2Wsc
                 int to = w[0], cnt = w[1];
                 while (cnt > 0)
                 {
-                    while (at < size && used[at]) at++;
-                    if (at >= size) return null;
-                    int n = 0;
-                    while (n < cnt && at + n < size && !used[at + n]) n++;
-                    secs.Add(new[] { at, to, n });
+                    if (at >= room.Count) return null;
+                    int n = 1;
+                    while (n < cnt && at + n < room.Count && room[at + n] == room[at] + n) n++;
+                    secs.Add(new[] { room[at], to, n });
                     at += n; to += n; cnt -= n;
                 }
             }
@@ -894,10 +910,17 @@ namespace Gb2Wsc
             p.List = new List<uint> { Marker(0xFD00, 5 + k) };
             p.List.AddRange(rom0);
             if (groups.Count < nReg) { regs = regs.GetRange(0, groups.Count - 1); regs.Add(Home); }     // (fewer: those inside the image first)
-            for (int i = 0; i < regs.Count && i < groups.Count; i++)
+            // (patch 459: the banks that come first are the plugin's own
+            // region's - the one whole from the start, with nothing to wait
+            // for; its blocks still last in the list: the builder makes the
+            // other regions from its table while that has the first area's
+            // blocks only)
+            int nPair = Math.Min(regs.Count, groups.Count);
+            for (int i = 1; i <= nPair; i++)
             {
-                p.List.Add(Marker(0xFE00, regs[i]));
-                p.List.AddRange(groups[i]);
+                int j = i < nPair ? i : 0;
+                p.List.Add(Marker(0xFE00, j == 0 ? Home : regs[j - 1]));
+                p.List.AddRange(groups[j]);
             }
             p.Regs = regs;
             p.Size = size;

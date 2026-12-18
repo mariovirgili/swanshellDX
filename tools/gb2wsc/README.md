@@ -47,7 +47,9 @@ Unicorn Engine 2.1.4, Windows x64, unmodified, GPL-2.0 - stays beside
   keeps its stack or its variables in the cartridge's RAM, and the image
   is built for that.
 - **Settings at the start**: the plugin's menu settings the image starts
-  with - frameskip, volume, sound, palette, refresh, black border - and a
+  with - frameskip, volume, sound, palette, refresh (60 Hz IPS and 50 Hz
+  IPS: the plugin's SCREEN: IPS, for a SwanCrystal with an IPS screen
+  kit), black border - and a
   bezel file (`GBBEZEL.BIN`). An image reads no file: these are given to
   the plugin while it builds, and are in the state the image starts from.
   The menu (START + Y3 (Y down)) still changes them while playing.
@@ -64,7 +66,7 @@ Delete it for the defaults.
         [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F]
         [-hints -1..3]
         [-dyn file]... [-lists folder] [-bezel file]
-        [-cfg frameskip,volume,mute,palette,border,refresh]
+        [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]
 
 `-hints`: the cartridge's RAM - 1 the stack is there, 2 the game goes
 there through pointers all the time, 3 both, 0 neither; -1 (the default)

@@ -2485,6 +2485,7 @@ reg_switch:
     cmp al, [drc_reg_c0]
     je 2f
     mov bl, al
+    and bl, 7                           // (LZ_OK, gb_drc.h)
     cmp byte ptr [bx + drc_lz], 0       // (drc_lz.ok: the region has its copy)
     jne 3f
     // (not yet: made now - gb_drc.c, gbd_aot_need)
