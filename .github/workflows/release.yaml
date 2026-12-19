@@ -4,6 +4,7 @@ name: Release
 # SwanShellDX from this tree and publishes a GitHub release with:
 #   SwanShellDX-<tag>.zip         the contents of dist/, for the card's root
 #   SwanShellDX-extras-<tag>.zip  START+Y1 patches, icon sets, wallpapers, gbswan's border
+#   SwanShellDX-dyn-<tag>.zip     the Game Boy plugins' .dyn files of misc/dyn, for /NILESWAN/DYN
 #   SwanShellDX-tools-<tag>.zip   GbDyn and Gb2Wsc (sources, build scripts, unicorn.dll) and the
 #                                 Game Boy plugins' builds Gb2Wsc asks for
 # and in the notes the commits since the previous v* tag (@CHANGES@).
@@ -65,6 +66,13 @@ jobs:
           cp -r tools/gbdyn tools/gb2wsc tools-zip/
           cp build/gbswan.elf build/gbcswan.elf dist/NILESWAN/PLUG_GB.BIN dist/NILESWAN/PLUG_GBC.BIN tools-zip/plugin/
           (cd tools-zip && zip -r -9 "../out/SwanShellDX-tools-${TAG}.zip" .)
+          # the Game Boy plugins' .dyn files made without playing (misc/dyn),
+          # when there are any
+          if ls misc/dyn/*.dyn >/dev/null 2>&1; then
+            mkdir -p dyn-zip/NILESWAN/DYN
+            cp misc/dyn/*.dyn dyn-zip/NILESWAN/DYN/
+            (cd dyn-zip && zip -r -9 -q "../out/SwanShellDX-dyn-${TAG}.zip" .)
+          fi
           # the changes since the previous tag: one line per commit, the
           # upstream swanshell ones marked with their author
           PREV=$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)
@@ -93,3 +101,4 @@ jobs:
             out/SwanShellDX-${{ github.ref_name }}.zip
             out/SwanShellDX-extras-${{ github.ref_name }}.zip
             out/SwanShellDX-tools-${{ github.ref_name }}.zip
+            out/SwanShellDX-dyn-${{ github.ref_name }}.zip

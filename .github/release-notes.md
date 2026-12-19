@@ -10,6 +10,7 @@ The plugins show their patch number (`PATCH` at the top right of the start scree
   - `PATCHES`: the START+Y1 patch files of [SwanShell_RebootPatcher](https://github.com/mariovirgili/SwanShell_RebootPatcher);
   - `ICONS`: icon sets made with [SwanShell_IconEditor](https://github.com/mariovirgili/SwanShell_IconEditor) (Theme > Icons);
   - `WALLPAPERS`: wallpapers (Theme > Wallpaper).
+- **SwanShellDX-dyn-@TAG@.zip** (optional): copy its `NILESWAN` folder over the card's. `DYN` holds a `.dyn` file for each Game Boy and Game Boy Color game of the No-Intro sets, made without playing: the plugins translate the listed code before the game runs, so it stops less to translate while playing. A file is found by the game's file name (`Game (USA).gb` finds `Game (USA).dyn`); they hold addresses only, nothing of the games.
 - **SwanShellDX-tools-@TAG@.zip** (optional, for a Windows PC): GbDyn (`.dyn` files for the Game Boy plugins without playing) and Gb2Wsc (Game Boy and Game Boy Color games compiled ahead of time into `.wsc` files, **a work in progress**), as sources with their build scripts (`build.cmd`, `build.bat`: the C# compiler that Windows has) and `unicorn.dll`, and in `plugin` the files Gb2Wsc asks for, of this release's build: `gbswan.elf` with `PLUG_GB.BIN`, `gbcswan.elf` with `PLUG_GBC.BIN`.
 
 ## What it adds to swanshell

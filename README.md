@@ -353,7 +353,8 @@ and runs the translation.
   a `.dyn` file next to the ROM (or in `/NILESWAN/DYN`) and translated at the
   start, so the game does not stutter the first time it reaches new code. For
   the Game Boy plugins a PC tool, GbDyn, makes these files without playing
-  (below, "Tools").
+  (below, "Tools"), and each release has them ready-made for the games of
+  the No-Intro sets, in its `SwanShellDX-dyn` zip ([misc/dyn](misc/dyn/README.md)).
 - **The hardware where the game waits on it.** Loops that wait for the video
   chip's status or a timer are recognised and their time passed at once, with
   the cycles counted exactly. Copies and fills of video memory are done in
