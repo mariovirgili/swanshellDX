@@ -138,6 +138,10 @@ drc_stubs:
     .word s_copye - . - 2
     .byte 0xE9
     .word s_skip_ly - . - 2
+    .byte 0xE9
+    .word s_fill4 - . - 2
+    .byte 0xE9
+    .word s_fill4s - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -2879,6 +2883,71 @@ s_dec_hl:
 // (patch 392: the loops Castlevania Legends keeps in RAM, with C for the count)
 s_fill2:
     FILL_LOOP cl
+// (patch 481) Four bytes a turn, B for the count, 12 cycles a turn, into
+// the work RAM or the high RAM: LD (HL+), A four times / DEC B / JR NZ
+// (Wario Land 3 clears its list of sprites with it every frame), or
+// (\skip) LD (HL+), A / INC HL three times / DEC B / JR NZ, one byte in
+// four written (Super Mario Bros. Deluxe puts its sprites away with it).
+// As the other loops: the turns B and the time allow, less the last one.
+.macro FILL4_LOOP skip
+    push ax
+    mov al, ch
+    xor ah, ah
+    dec al
+    mov si, ax
+    mov di, 12
+    call copy_k
+    jz 9f
+    mov si, ax
+    shl si, 2
+    add si, bx
+    jc 9f
+    cmp bx, 0xC000
+    jb 9f
+    cmp si, 0xE000
+    jbe 1f
+    cmp bx, 0xFF80
+    jb 9f
+    cmp si, 0xFFFF
+    ja 9f
+1:
+    mov di, bx
+    sub di, 0x6000
+    push ss
+    pop es
+    push cx
+    mov cx, ax                  // the turns
+    mov si, sp
+    mov si, ss:[si + 2]         // (A, as it was pushed)
+    xchg ax, si                 // AL = A, SI = the turns
+    cld
+.if \skip
+3:
+    stosb
+    add di, 3
+    loop 3b
+.else
+    mov ah, al
+    shl cx, 1
+    rep stosw
+.endif
+    pop cx
+    mov ax, si
+    sub ch, al
+    shl ax, 2
+    add bx, ax
+    mov si, ax
+    shl ax, 1
+    add ax, si                  // 12 cycles a turn
+    sub [gbf_cyc], ax
+9:
+    pop ax
+    ret
+.endm
+s_fill4:
+    FILL4_LOOP 0
+s_fill4s:
+    FILL4_LOOP 1
 s_copy5:    // LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ
     COPY_LOOP bx, dx, cl, 0, 10
 // ... with INC E for INC DE (Super Mario Land 2's copies into its work
@@ -2967,3 +3036,5 @@ drc_stub_offs:
     .word s_copy5 - drc_stubs
     .word s_copye - drc_stubs
     .word s_skip_ly - drc_stubs
+    .word s_fill4 - drc_stubs
+    .word s_fill4s - drc_stubs

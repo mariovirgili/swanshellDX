@@ -1985,6 +1985,12 @@ __attribute__((noinline)) static void translate_block(void) {
             if (d == 0x05 || d == 0x15 || d == 0x0D)
                 call_stub(d == 0x05 ? ST_FILL0 : d == 0x15 ? ST_FILL1 : ST_FILL2);
         }
+        // (four bytes a turn: gb_drc_asm.s, s_fill4)
+        if (rb(blk_pc) == 0x22 && rb(blk_pc + 4) == 0x05 && rb(blk_pc + 5) == 0x20 && rb(blk_pc + 6) == 0xF9) {
+            uint8_t d = rb(blk_pc + 1);
+            if ((d == 0x22 || d == 0x23) && rb(blk_pc + 2) == d && rb(blk_pc + 3) == d)
+                call_stub(d == 0x22 ? ST_FILL4 : ST_FILL4S);
+        }
     }
     // (a countdown of BC, a program's delay: gb_drc_asm.s, s_delay_bc)
     if (!in_ram && n_ins >= 4 && rb(blk_pc) == 0x0B && rb(blk_pc + 1) == 0x78 && rb(blk_pc + 2) == 0xB1

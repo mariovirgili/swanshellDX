@@ -29,7 +29,8 @@ is to be believed for speed since patch 185; GBRUN_FAST=1 with it: the
 cartridge's ports without their wait. GBRUN_KIND=1 with it: the cycles of
 the translated code and of its routines by what they go on (fetching,
 accesses, jumps, the cycle count, N). GBRUN_WRT=1: the addresses the
-routines s_wrt and s_rd are called for. GBRUN_OAMSAME=1: how many times
+routines s_wrt and s_rd are called for. GBRUN_BLKREG=pc (hex): the Game Boy
+registers at each entry of the block translated for that address. GBRUN_OAMSAME=1: how many times
 the sprites are rebuilt with the OAM unchanged.
 Prints, at the end and every 75 frames: Game Boy frames shown, and
 instructions (or cycles) run a Game Boy frame; with GBRUN_CYCLES, where
@@ -833,6 +834,22 @@ if os.environ.get('GBRUN_TRANS'):
         r = lambda n, k=2: int.from_bytes(uc.mem_read(syms[n] & 0xFFFF, k), 'little')
         print('T %d pc=%04X ram=%d key0=%d keyx=%d flushes=%d at %04X:%04X' % (st['gbframes'], r('blk_pc'), r('in_ram', 1), r('drc_key0'), r('drc_keyx'), r('drc_flushes'), r('code_seg'), r('code_top')))
     uc.hook_add(UC_HOOK_CODE, h_tr, None, syms['translate_block'], syms['translate_block'])
+if os.environ.get('GBRUN_BLKREG'):
+    # GBRUN_BLKREG=pc (hex): the Game Boy registers each time the block
+    # translated for that address is entered (BC DE HL A), 40 lines a frame at most
+    bq = int(os.environ['GBRUN_BLKREG'], 16)
+    bseen = {}
+    def h_bq(uc, addr, size, _):
+        k = st['gbframes']
+        bseen[k] = bseen.get(k, 0) + 1
+        if bseen[k] > 40: return
+        print('B %d BC=%04X DE=%04X HL=%04X A=%02X' % (k, uc.reg_read(UC_X86_REG_CX), uc.reg_read(UC_X86_REG_DX), uc.reg_read(UC_X86_REG_BX), uc.reg_read(UC_X86_REG_AX) & 0xFF))
+    def h_bt(uc, addr, size, _):
+        r = lambda n, k=2: int.from_bytes(uc.mem_read(syms[n] & 0xFFFF, k), 'little')
+        if r('blk_pc') == bq:
+            a = r('code_seg') * 16 + r('code_top')
+            uc.hook_add(UC_HOOK_CODE, h_bq, None, a, a)
+    uc.hook_add(UC_HOOK_CODE, h_bt, None, syms['translate_block'], syms['translate_block'])
 stubcalls = None
 if os.environ.get('GBRUN_STUB') and CYCLES:
     # GBRUN_STUB=s_stat (a label of gb_drc_asm.s): the blocks whose code is

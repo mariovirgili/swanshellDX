@@ -46,6 +46,10 @@ Unicorn Engine 2.1.4, Windows x64, unmodified, GPL-2.0 - stays beside
 - **Plugin gbswan.elf / PLUG_GB.BIN**: the plugin's build.
 - **Games' folder**, **.wsc folder**; the games listed are checked one by
   one, several at once (select them, space bar) or all.
+  **Filter**: the list shows the games whose name has every word typed
+  there (**Check all** and **Check none** then act on those shown); a
+  game checked stays checked while it is not shown and when the filter
+  is cleared, and every checked game is built, shown or not.
 - **Code found by**: the run's frames and passes (as GbDyn's), the static
   walk (all of it by default: in an image a block not translated is run
   by the interpreter, far slower), the played `.dyn` beside the game.

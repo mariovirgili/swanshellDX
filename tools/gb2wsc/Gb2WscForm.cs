@@ -25,6 +25,10 @@ namespace Gb2Wsc
         readonly ComboBox scanBox = new ComboBox(), fsBox = new ComboBox(), palBox = new ComboBox(), refBox = new ComboBox();
         readonly NumericUpDown framesBox = new NumericUpDown(), passesBox = new NumericUpDown(), volBox = new NumericUpDown(), jobsBox = new NumericUpDown();
         readonly ListView list = new ListView();
+        // (every game of the folder, shown or not: the list shows those the filter lets through)
+        readonly List<ListViewItem> all = new List<ListViewItem>();
+        readonly TextBox filterBox = new TextBox();
+        bool filling;
         readonly Button goBtn = new Button(), stopBtn = new Button();
         readonly ProgressBar bar = new ProgressBar();
         ToolSettings settings;
@@ -73,6 +77,15 @@ namespace Gb2Wsc
             subBox.SetBounds(130, 128, 130, 22);
             subBox.CheckedChanged += delegate { Fill(); };
             Controls.Add(subBox);
+            // the filter: the games whose name has every word typed. A game
+            // checked stays checked when it is not shown, and when the
+            // filter is cleared
+            L("Filter:", 280, 128, AnchorStyles.Top | AnchorStyles.Left);
+            filterBox.SetBounds(330, 128, 300, 22);
+            filterBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            filterBox.TextChanged += delegate { ShowGames(); };
+            Controls.Add(filterBox);
+            B("Clear", 635, 128, 60, AnchorStyles.Top | AnchorStyles.Right, delegate { filterBox.Text = ""; list.Focus(); });
             B("Reload list", 730, 128, 90, AnchorStyles.Top | AnchorStyles.Right, delegate { listed = null; Fill(); });
             srcBox.Leave += delegate { Fill(); };
             elfBox.Leave += delegate { Guess(); };
@@ -85,7 +98,7 @@ namespace Gb2Wsc
             list.Columns.Add("Game", 520);
             list.Columns.Add("Played .dyn", 80);
             list.Columns.Add("Result", 180);
-            list.ItemChecked += delegate { Count(); };
+            list.ItemChecked += delegate { if (!filling) Count(); };
             list.KeyDown += (s, ev) =>
             {
                 if (ev.KeyCode == Keys.Space && list.SelectedItems.Count > 1)
@@ -261,8 +274,7 @@ namespace Gb2Wsc
             string key = src + "|" + subBox.Checked;
             if (running || key == listed) return;
             listed = key;
-            list.BeginUpdate();
-            list.Items.Clear();
+            all.Clear();
             if (Directory.Exists(src))
             {
                 var files = new List<string>();
@@ -283,10 +295,33 @@ namespace Gb2Wsc
                     it.SubItems.Add(File.Exists(Path.ChangeExtension(p, ".dyn")) ? "yes" : "");
                     it.SubItems.Add("");
                     it.Tag = p;
-                    list.Items.Add(it);
+                    all.Add(it);
                 }
             }
+            ShowGames();
+        }
+        // The games the filter lets through into the list (all of them
+        // with no filter), each as it was: checked or not, selected or not.
+        void ShowGames()
+        {
+            string[] words = filterBox.Text.ToLowerInvariant().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var shown = new List<ListViewItem>();
+            foreach (ListViewItem it in all)
+            {
+                string n = it.Text.ToLowerInvariant();
+                bool ok = true;
+                foreach (string w in words) if (n.IndexOf(w, StringComparison.Ordinal) < 0) { ok = false; break; }
+                if (ok) shown.Add(it);
+            }
+            // (the item to keep in view: the one with the focus, or the first selected)
+            ListViewItem keep = list.FocusedItem != null && list.FocusedItem.Selected ? list.FocusedItem : list.SelectedItems.Count > 0 ? list.SelectedItems[0] : null;
+            filling = true;
+            list.BeginUpdate();
+            list.Items.Clear();
+            list.Items.AddRange(shown.ToArray());
             list.EndUpdate();
+            filling = false;
+            if (keep != null && keep.ListView == list) { keep.Selected = true; keep.Focused = true; keep.EnsureVisible(); }
             Count();
         }
         static string Rel(string root, string p)
@@ -297,7 +332,10 @@ namespace Gb2Wsc
         }
         void Count()
         {
-            countLbl.Text = string.Format("{0} of {1} games checked", list.CheckedItems.Count, list.Items.Count);
+            int c = 0;
+            foreach (ListViewItem it in all) if (it.Checked) c++;
+            countLbl.Text = list.Items.Count == all.Count ? string.Format("{0} of {1} games checked", c, all.Count)
+                : string.Format("{0} of {1} games checked, {2} shown", c, all.Count, list.Items.Count);
         }
         void Log(string s)
         {
@@ -315,8 +353,9 @@ namespace Gb2Wsc
             var jobs = new List<ListViewItem>();
             var outs = new List<string>();
             var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (ListViewItem it in list.CheckedItems)
+            foreach (ListViewItem it in all)
             {
+                if (!it.Checked) continue;
                 string outp;
                 try { outp = Path.GetFullPath(Path.Combine(dst, Path.GetFileNameWithoutExtension((string) it.Tag) + ".wsc")); }
                 catch (Exception e) { Log(it.Text + ": " + e.Message); continue; }
