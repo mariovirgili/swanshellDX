@@ -125,6 +125,10 @@ ASFLAGS		:= -x assembler-with-cpp $(DEFINES) $(WF_ARCH_CFLAGS) \
 # measured on the WS build in Unicorn (wsprof.py, Shinobi's 1457 blocks):
 # 7812 -> 7304 cycles a block, the same code generated
 DRC_OPT		?= -O3 -fno-tree-vrp -fno-tree-pre
+# gbcswan's gb_main.c (the menu, the states, the lists and the image's
+# start: nothing of it runs more than once a frame) for size: the plugin
+# was 340 bytes from its 131,056 at patch 471
+GBC_MAIN_OPT	?= -Os
 # -falign-functions=2: a function starting at an odd address costs about a
 # cycle more at each call on the console (BUSTEST: a taken jump to an odd
 # address 64 cycles a turn instead of 55 for 9 jumps; nileswan-medem and
@@ -198,6 +202,6 @@ $(BUILDDIR)/%.s.o : %.s
 $(BUILDDIR)/%.c.o : %.c
 	@echo "  CC      $<"
 	@$(MKDIR) -p $(@D)
-	$(_V)$(CC) $(CFLAGS) $(if $(findstring drc/drc.c,$<),$(DRC_OPT)) -MMD -MP -c -o $@ $<
+	$(_V)$(CC) $(CFLAGS) $(if $(findstring drc/drc.c,$<),$(DRC_OPT)) $(if $(findstring gbc/ws/gb_main.c,$<),$(GBC_MAIN_OPT)) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)
