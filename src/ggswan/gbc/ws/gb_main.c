@@ -1156,6 +1156,7 @@ static uint8_t cfg_read_file(const char *path, struct cfg *c) {
 }
 static uint8_t cfg_write_file(const char *path, const struct cfg *c) {
     unsigned int bw;
+    if (drc_aot) return 0;      // (an image has the card for its states and profiles only: aot_card)
     if (f_open(&fp, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return 0;
     uint8_t ok = f_write(&fp, c, sizeof(*c), &bw) == FR_OK && bw == sizeof(*c);
     if (f_close(&fp) != FR_OK) ok = 0;
@@ -1298,6 +1299,7 @@ static void dyn_save(void) {
     unsigned int bw;
     uint8_t b[256];
     uint8_t fl = dyn_flags_now() & ~dyn_flags & DYN_F_KNOWN;
+    if (drc_aot) return;        // (an image keeps no list)
     if (!gbd_dyn_n && !gbc_wmap && !fl) return;     // (mapped: the mark, even with no new block)
     dyn_ext(1);
     if (!cfg_dot || f_open(&fp, rom_path, FA_READ | FA_WRITE | FA_OPEN_ALWAYS) != FR_OK) {
@@ -1693,11 +1695,13 @@ static const volatile char __far aot_tag[16] = "GB2WSC1-TAG:off";   // (":on" in
 static uint8_t aot_n;                   // sections: 0 not a .wsc of these
 #define aot_sec ((uint8_t (*)[3]) 0xFCD0)   // (a fixed place of the internal RAM: gb_drc.h)    // the image's bank, the linear area's segment (2-Dh) or a PSRAM bank (40h-6Fh: a region's above the image), banks; in pieces (gb2wsc.py, sections)
 #define aot_size (*(uint32_t*) 0xFDA8)   // the game's ROM (a fixed place)
+static uint16_t aot_banks;     // (the image's size in banks: aot_name)
 static void aot_find(uint16_t banks) {
     aot_n = 0;
     // (the image's variables at fixed places: no C start-up clears them)
     memset((void*) 0xFC90, 0, 0x70);
     memset((void*) 0xFDA0, 0, 0x20);
+    aot_banks = banks;
     if (aot_tag[12] != 'o' || aot_tag[13] != 'n' || banks < 16 || banks > 128) return;
     outportw(WS_CART_EXTBANK_ROM0_PORT, banks - 3);
     const uint8_t __far *d = MK_FP(0x2000, 0);
@@ -1750,6 +1754,59 @@ static uint8_t aot_copy(uint8_t (*late)[2]) {
     return n;
 }
 // the game's header, from the ROM already in the PSRAM
+// An image and the card (patch 479). The menu starts a .wsc as any ROM: the
+// card's power off, the cartridge's registers locked - and the image knows
+// neither its file's name nor its folder. main unlocks the registers for
+// every start; here the card is given its power again and mounted
+// (libnile's disk_initialize sets up a card with no power from nothing),
+// and the state and the profiler's files go to a fixed folder under the
+// game's name, which the tool writes at 100h of the description's bank:
+// /NILESWAN/STATES/<name>.st0, .pf0-.pf9. No card, no name (an image of a
+// tool before this): as before - the state in memory only, START + A
+// shows FILE. aot_name before the image's state is brought back (its
+// internal RAM is the builder's), aot_card after.
+static void aot_name(char *nm, uint8_t max) {
+    outportw(WS_CART_EXTBANK_ROM0_PORT, aot_banks - 3);
+    // (the mark, then the name. One pointer from FFh on: s[-1] of a
+    // pointer to 100h was compiled as a read of the internal RAM's FFh)
+    const volatile uint8_t __far *s = MK_FP(0x2000, 0x00FF);
+    uint8_t k = 0;
+    if (s[0] == 'N')
+        while (k < max - 1 && s[k + 1] >= 0x20 && s[k + 1] < 0x7F) { nm[k] = (char) s[k + 1]; k++; }
+    nm[k] = 0;
+    gbf_plat_map();
+}
+static void aot_card(const char *nm) {
+    static const char __far dir[] = "/NILESWAN/STATES";
+    char d[20];
+    uint16_t i = 0;
+    if (!nm[0]) return;
+    while (dir[i]) { d[i] = dir[i]; rom_path[i] = dir[i]; i++; }
+    d[i] = 0;
+    rom_path[i++] = '/';
+    while (*nm && i < PATH_SIZE - 6) rom_path[i++] = *nm++;
+    rom_path[i] = '.'; rom_path[i + 1] = 's'; rom_path[i + 2] = 't'; rom_path[i + 3] = '0';
+    rom_path[i + 4] = 0;
+    outportb(IO_NILE_POW_CNT, inportb(IO_NILE_POW_CNT) | NILE_POW_TF);
+    outportw(IO_NILE_SPI_CNT, NILE_SPI_CLOCK_FAST | NILE_SPI_DEV_NONE);
+    int16_t r = f_mount(&fs, "", 1);
+    if (r == FR_OK) {
+        r = f_mkdir(d);
+        if (r == FR_EXIST) r = FR_OK;
+    }
+    cfg_io_end();
+    if (r != FR_OK) {
+        // (as an image without the card: nothing more is asked of it)
+        f_mount(0, "", 0);
+        cfg_io_end();
+        rom_path[0] = 0;
+        gbv_note(FS("NO CARD"));
+        return;
+    }
+    state_file_read();      // (a state kept before: START + B has it)
+    cfg_io_end();
+    gbv_note(FS("CARD OK"));
+}
 static void aot_rom(void) {
     uint8_t *buf = (uint8_t*) 0x6000;
     outportw(WS_CART_EXTBANK_ROM0_PORT, 0);
@@ -1773,12 +1830,15 @@ void gb_emulate(void) {
         // (GB2WSC: the translation and the state the .wsc has)
         // (the list on the stack: the state brings back the internal RAM)
         uint8_t late[AOT_LATE][2];
+        char nm[100];
+        aot_name(nm, sizeof(nm));
         uint8_t late_n = aot_copy(late);
         state_load_x(1);
         drc_aot = 1;        // (the builder's 2 came back with the state)
         drc_reg_c0 = drc_lin_hi >> 4;   // (in view now: the plugin's own region)
         gbd_aot_replicate(late, late_n);
         gbd_reg_sync();
+        aot_card(nm);
     }
     if (drc_aot == 2) {
         gbd_aot_built();

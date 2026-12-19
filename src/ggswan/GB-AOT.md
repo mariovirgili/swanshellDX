@@ -681,6 +681,22 @@ second on the console.
   block in it (those go through the dispatcher every time), and a
   state's load empties the small tables.
 
+## The Color: an image's states and profiles on the card (patch 479)
+
+An image kept its state in memory only: the menu starts a .wsc as any
+ROM, with the card's power off, and the image knows neither its file's
+name nor its folder. Now `tools/gb2wsc` writes the game's name in the
+description's bank ("N" at FFh, the name at 100h: the output's name in
+plain ASCII) and the image, at its start, gives the card its power
+again (`IO_NILE_POW_CNT` | `NILE_POW_TF`; `main` has unlocked the
+registers), mounts it and makes `/NILESWAN/STATES`: the state is
+`/NILESWAN/STATES/<name>.st0`, read at the start if it is there and
+written at START + A as the plugin's; PROFILER SAVE writes `.pf0`-`.pf9`
+beside it. The settings and the list of blocks are not written. With no
+card or no name the image is as before ("NO CARD" at the start, FILE at
+START + A). gbcswan only until it is seen to work on the console - in the
+simulator the card's calls are answered by the host.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

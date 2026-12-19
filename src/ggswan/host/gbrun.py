@@ -372,7 +372,7 @@ def h_sd(uc, addr, size, name):
             if g >= FRAMES: st['stop'] = True; uc.emu_stop()
         return
     uc.reg_write(UC_X86_REG_AX, 0); retf()
-for n in ('f_mount', 'f_open', 'f_read', 'f_write', 'f_close', 'f_stat', 'f_lseek', 'f_truncate', 'fail', 'gbv_frame'):
+for n in ('f_mount', 'f_mkdir', 'f_open', 'f_read', 'f_write', 'f_close', 'f_stat', 'f_lseek', 'f_truncate', 'fail', 'gbv_frame'):
     if n in syms: uc.hook_add(UC_HOOK_CODE, h_sd, n, syms[n], syms[n])
 def h_arm(uc, addr, size, _): st['gbv_armed'] = True
 if 'gbv_frame' in syms:

@@ -697,7 +697,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p478";
+        public const string Version = "1.p479";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
         // (gbswan's; gbcswan's - Run: its routines at a segment's start are
@@ -1206,6 +1206,22 @@ namespace Gb2Wsc
             desc.Add((byte) nsec);
             desc.AddRange(secs);
             desc.CopyTo(img, (nb - 3) << 16);
+            // (the game's name for the image's files on the card, patch
+            // 479: "N" at FFh, the name at 100h of the description's bank -
+            // /NILESWAN/STATES/<name>.st0 and .pf0-.pf9. Plain ASCII, what
+            // a FAT name cannot have made "_")
+            {
+                var nm = new StringBuilder();
+                foreach (char c in name)
+                    nm.Append(c < 0x20 || c > 0x7E || "\\/:*?\"<>|".IndexOf(c) >= 0 ? '_' : c);
+                string n = nm.ToString().Trim();
+                if (n.Length > 90) n = n.Substring(0, 90);
+                if (n.Length > 0)
+                {
+                    img[((nb - 3) << 16) + 0xFF] = (byte) 'N';
+                    Encoding.ASCII.GetBytes(n).CopyTo(img, ((nb - 3) << 16) + 0x100);
+                }
+            }
             Array.Copy(plugin, 0, img, img.Length - plugin.Length, plugin.Length);
             // the footer: this image's size, SRAM for a game with a battery, the checksum
             bool batt = Array.IndexOf(new byte[] { 0x03, 0x06, 0x09, 0x0D, 0x0F, 0x10, 0x13, 0x1B, 0x1E, 0x22, 0xFF }, rom[0x147]) >= 0;
