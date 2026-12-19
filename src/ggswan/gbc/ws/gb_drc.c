@@ -1062,6 +1062,31 @@ static uint16_t pat_else(void) {
     return done;
 }
 
+// (patch 484) The work RAM's banks mapped: an access through a pointer
+// that is not in C000h-CFFFh is in D000h-DFFFh far more often than in the
+// high RAM, the ROM or the video memory (Wario Land 3 keeps what moves in
+// a level there), and that way came last of the slow ones: the test for
+// the high RAM, for the ROM, two for the bank, 28 cycles and more on the
+// console. Now first of them, where the fast test's "jae" lands - it is
+// D000h or above there, so one test, "below E000h": 20 cycles. The caller
+// writes its instruction on es:[bx or si] after this (the prefix is here)
+// and then calls slow_starts, which sends the rest on from this test;
+// wfirst_done is the jump over the slow ways, for SLOW_ENDS.
+static uint16_t wfirst_j, wfirst_done;
+static uint8_t wmap_first(uint16_t j, uint8_t hl) {
+    wfirst_j = 0;
+    if (!gbc_wmap || drc_slim || gbc_wtop != 0xD000) return 0;
+    E(0xEB); E(0);
+    wfirst_done = code_top;
+    uint16_t fast = j + (hl ? 5 : 6);
+    code[fast - 1] = code_top - fast;               // D000h and above: here
+    if (hl) { E(0x80); E(0xFF); E(0xE0); } else { E(0x81); E(0xFE); EW(0xE000); }
+    E(0x73); E(0);                                  // jae: the rest (slow_starts)
+    wfirst_j = code_top;
+    es_ram = 0; E(0x8E); E(0x06); EW(ADDR(gbc_wseg));   // mov es, [gbc_wseg]
+    E(0x26);                                        // es:
+    return 1;
+}
 // the fast case is done: jump over the slow one, which starts here
 // (wr: a write, which IE, FFFFh, is not for here: an interrupt may be due)
 static uint16_t slow_starts(uint16_t j, uint8_t hl, uint8_t wr) {
@@ -1073,7 +1098,8 @@ static uint16_t slow_starts(uint16_t j, uint8_t hl, uint8_t wr) {
     // every read after a PUSH)
     if (cold_n && !in_cold && cold_used <= 32) cold_flush(0);
     uint16_t fast = j + (hl ? 5 : 6);
-    code[fast - 1] = code_top - fast;
+    if (wfirst_j) { code[wfirst_j - 1] = code_top - wfirst_j; wfirst_j = 0; }  // (wmap_first: from its "jae")
+    else code[fast - 1] = code_top - fast;
     E(0x81); E(hl ? 0xFB : 0xFE); EW(0xFF80);       // cmp bx/si, FF80h
     if (wr) {
         E(0x72); E(6);                              // jb slow
@@ -1218,6 +1244,7 @@ static void pr_access(void) {
         E(0x26); E(op_x86[pr_r]); E(0x07);
         return;
     }
+    if (pr_wr == 3) { E(0x26); E(0xF6); E(0x07); E(pr_imm); return; }   // test byte es:[bx], imm (BIT n, (HL))
     E(0x26);
     if (!pr_wr) { E(0x8A); E(pr_r << 3 | 7); }                  // mov r, es:[bx]
     else if (pr_r != 0xFF) { E(0x88); E(pr_r << 3 | 7); }       // mov es:[bx], r
@@ -1372,12 +1399,17 @@ static void read_to(uint8_t r, uint8_t hl) {
     uint16_t pdone = cdone ? 0 : hl ? predicted(r, 0, 0) : predicted_pair(r);
     uint16_t j = range_check(hl);
     E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW);   // mov r, [bx or si - 6000h]
+    uint16_t wdone = 0;
+    uint8_t wf = wmap_first(j, hl);
+    if (wf) {
+        wdone = wfirst_done;
+        E(0x8A); E(r << 3 | (hl ? 7 : 4));          // mov r, es:[bx or si]
+    }
     uint16_t done = slow_starts(j, hl, 0);
     uint16_t rj = rom_open(hl);
     E(0x26); E(0x8A); E(r << 3 | (hl ? 7 : 4));     // mov r, es:[bx or si]
     uint16_t rdone = rom_else(rj);
-    uint16_t wdone = 0;
-    if (gbc_wmap && !drc_slim) {
+    if (!wf && gbc_wmap && !drc_slim) {
         uint16_t w = wmap_open(hl);
         E(0x8A); E(r << 3 | (hl ? 7 : 4));          // mov r, es:[bx or si]
         wdone = wmap_else(w, hl);
@@ -1502,9 +1534,15 @@ static void write_from(uint8_t r, uint8_t imm, uint8_t hl, uint16_t next) {
     } else {
         E(0xC6); E(0x80 | (hl ? 7 : 4)); EW(GB_DW); E(imm);
     }
-    uint16_t done = slow_starts(j, hl, 1);
     uint16_t wdone = 0;
-    if (gbc_wmap && !drc_slim) {
+    uint8_t wf = wmap_first(j, hl);
+    if (wf) {
+        wdone = wfirst_done;
+        if (r != 0xFF) { E(0x88); E(r << 3 | (hl ? 7 : 4)); }   // mov es:[bx or si], r
+        else { E(0xC6); E(hl ? 7 : 4); E(imm); }
+    }
+    uint16_t done = slow_starts(j, hl, 1);
+    if (!wf && gbc_wmap && !drc_slim) {
         uint16_t w = wmap_open(hl);
         if (r != 0xFF) { E(0x88); E(r << 3 | (hl ? 7 : 4)); }   // mov es:[bx or si], r
         else { E(0xC6); E(hl ? 7 : 4); E(imm); }
@@ -2272,6 +2310,17 @@ __attribute__((noinline)) static void translate_block(void) {
                 uint16_t j = range_check(1);
                 if (y == 1 || y == 3) carry_in();
                 E(alu_x86[y] | 2); E(0x87); EW(GB_DW);         // op al, [bx - 6000h]
+                uint16_t wdone = 0;
+                if (wmap_first(j, 1)) {
+                    wdone = wfirst_done;
+                    if (y == 1 || y == 3) {
+                        // (carry_in's own bytes come before the prefix)
+                        code_top--;
+                        carry_in();
+                        E(0x26);
+                    }
+                    E(alu_x86[y] | 2); E(0x07);                 // op al, es:[bx]
+                }
                 uint16_t done = slow_starts(j, 1, 0);
                 uint16_t rj = rom_open(1);
                 if (y == 1 || y == 3) carry_in();
@@ -2290,6 +2339,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 E(alu_x86[y] | 2); E(0x06); EW(ADDR(drc_tmp));
                 SLOW_ENDS(done);
                 SLOW_ENDS(rdone);
+                if (wdone) SLOW_ENDS(wdone);
                 if (cdone) SLOW_ENDS(cdone);
                 if (kdone) SLOW_ENDS(kdone);
                 if (pdone) SLOW_ENDS(pdone);
@@ -2722,13 +2772,25 @@ __attribute__((noinline)) static void translate_block(void) {
                     if (cur_dir) {
                         E(0xF6); E(0x06); EW(cur_dir); E(1 << cy);
                     } else {
+                        // (patch 483: where HL points now first, as a
+                        // read - the mapped bank of the work RAM, the
+                        // cartridge's RAM; these went to the routine)
+                        uint16_t pdone = predicted(0, 1 << cy, 3);
                         uint16_t j = range_check(1);
                         E(0xF6); E(0x87); EW(GB_DW); E(1 << cy);   // test byte [bx - 6000h], m
+                        // (and the mapped bank, first of the slow ways)
+                        uint16_t wdone = 0;
+                        if (wmap_first(j, 1)) {
+                            wdone = wfirst_done;
+                            E(0xF6); E(0x07); E(1 << cy);       // test byte es:[bx], m
+                        }
                         uint16_t done = slow_starts(j, 1, 0);
                         E(0x89); E(0xDE);
                         call_stub(ST_RDT);
                         E(0xF6); E(0x06); EW(ADDR(drc_tmp)); E(1 << cy);
                         SLOW_ENDS(done);
+                        if (wdone) SLOW_ENDS(wdone);
+                        if (pdone) SLOW_ENDS(pdone);
                     }
                     E(0x75); E(0x03);                           // jnz +3
                     E(0x80); E(0xCC); E(0x40);                  // or ah, 40h
