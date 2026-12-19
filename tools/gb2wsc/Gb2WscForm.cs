@@ -224,13 +224,15 @@ namespace Gb2Wsc
                 try { if (box.Text.Length > 0) d.InitialDirectory = Path.GetDirectoryName(box.Text); } catch (Exception) { }
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 box.Text = d.FileName;
-                if (box == elfBox) Guess();
+                if (box == elfBox) Guess(true);
             }
         }
         // PLUG_GB.BIN from the .elf's place: the repository's build/ and dist/NILESWAN/, or beside it
-        void Guess()
+        // (picked: an .elf chosen now - its plugin put in whatever was there,
+        // gbcswan.elf's PLUG_GBC.BIN in place of PLUG_GB.BIN and back)
+        void Guess(bool picked = false)
         {
-            if (binBox.Text.Length > 0 || elfBox.Text.Length == 0) return;
+            if ((binBox.Text.Length > 0 && !picked) || elfBox.Text.Length == 0) return;
             try
             {
                 string dir = Path.GetDirectoryName(Path.GetFullPath(elfBox.Text));
