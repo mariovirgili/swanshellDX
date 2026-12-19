@@ -97,6 +97,7 @@ struct drc_lz_t {
 // drc_lz was written for the plugin's own region)
 #define LZ_OK(c0) drc_lz.ok[(c0) & 7]
 void gbd_aot_need(void);
+void gbd_lists_made(uint16_t off);   // gbcswan: a list of the frame made (gb_video.c): the regions' copies
 void gbd_aot_idle(void);
 void gbd_aot_built(void);
 void gbd_reg_home(void);            // the plugin's own region in view (the state's segment D000h)           // the builder's end: the RAM's code into the last segment       // an image's start: what all regions have the same, into each            // the region of the bank in view, in view

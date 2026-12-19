@@ -167,7 +167,7 @@ void gbd_reg_sync(void) {
     if (!drc_rx_seg || drc_aot == 2) return;    // (the builder chooses its region itself)
     uint8_t r = AOT_REG[gb.romx_bank & 0xFF];
     if (r && r != drc_reg_c0) {
-        if (!LZ_OK(r)) gbd_aot_need();
+        if (LZ_OK(r) != 2) gbd_aot_need();    // (not whole yet, or its lists old)
         drc_reg_c0 = r;
         outportb(0xC0, r);
     }
@@ -3587,9 +3587,53 @@ void gbd_aot_replicate(const uint8_t (*late)[2], uint8_t n) {
 }
 // the region of the bank in view, about to be put in view, is not whole:
 // all of it now (the game stops for half a second, once a region)
+// gbcswan: the frame's two lists (gb_video.c) are in segment D000h of the
+// plugin's own region, where make_list writes them; the line interrupt
+// reads them in the region in view. Each other region has a copy in its
+// own bank nDh, brought up when the region is put in view after a list
+// was made (drc_lz.ok 1: whole, its lists old; 2: the lists too), and at
+// once in the region in view when a list is made (gbd_lists_made). Read
+// through the first ROM window, as bank_piece.
+static uint16_t list_len[2];
+static void lists_piece(uint8_t c0, uint16_t off) {
+    uint16_t n = list_len[off != 0];
+    if (!n) n = 0x200;
+    volatile uint16_t rom0 = inportw(WS_CART_EXTBANK_ROM0_PORT);
+    outportw(WS_CART_EXTBANK_ROM0_PORT, (drc_lin_hi | (GB_LIST_SEG >> 12)) & drc_lin_mask);
+    lin_open_hi((uint16_t) c0 << 4, GB_LIST_SEG);
+    _fmemcpy(MK_FP(0x1000, off), MK_FP(0x2000, off), n);
+    gbd_lin_close();
+    outportw(WS_CART_EXTBANK_ROM0_PORT, rom0);
+}
+void gbd_lists_made(uint16_t off) {
+    if (!drc_rx_seg || drc_aot != 1) return;
+    uint16_t n = 16;
+    gbd_lin_open(GB_LIST_SEG);
+    for (const uint8_t __far *p = MK_FP(0x1000, off + 16); p[0] != 0xFF && n < 0x13F0; p += 16) n += 16;
+    gbd_lin_close();
+    list_len[off != 0] = n + 16;
+    uint8_t home = drc_lin_hi >> 4;
+    for (uint8_t i = 0; i < drc_reg_n; i++)
+        if (drc_reg_list[i] != home && LZ_OK(drc_reg_list[i]) == 2) LZ_OK(drc_reg_list[i]) = 1;
+    if (drc_reg_c0 != home && LZ_OK(drc_reg_c0)) {
+        lists_piece(drc_reg_c0, off);
+        LZ_OK(drc_reg_c0) = 2;
+    }
+}
 void gbd_aot_need(void) {
     uint8_t c0 = AOT_REG[gb.romx_bank & 0xFF], src, dst, late;
-    if (!c0 || LZ_OK(c0)) return;
+    if (!c0) return;
+    if (LZ_OK(c0)) {
+        // (whole: its lists)
+        if (LZ_OK(c0) == 1) {
+            if (c0 != (uint8_t) (drc_lin_hi >> 4)) {
+                lists_piece(c0, GB_LIST_A);
+                lists_piece(c0, GB_LIST_B);
+            }
+            LZ_OK(c0) = 2;
+        }
+        return;
+    }
     if (c0 != drc_lz.c0) {
         // (not the one the pieces were going to: that one from its start
         // again later - a bank half copied is copied whole then)
@@ -3605,6 +3649,11 @@ void gbd_aot_need(void) {
     }
     LZ_OK(c0) = 1;
     lz_next();
+    if (c0 != (uint8_t) (drc_lin_hi >> 4)) {
+        lists_piece(c0, GB_LIST_A);
+        lists_piece(c0, GB_LIST_B);
+    }
+    LZ_OK(c0) = 2;
     gbv_resync();
 }
 // a piece of 1 KiB (13 lines or so): gbv_wait, with the time for it
@@ -3622,7 +3671,7 @@ void gbd_aot_idle(void) {
 }
 static void aot_region(uint8_t c0) {
     uint16_t home = drc_lin_hi >> 4;
-    if (drc_reg_n >= sizeof(drc_reg_list)) return;
+    if (drc_reg_n >= 8) return;     // (drc_reg_list: a fixed place of 8, gb_drc.h)
     if (!drc_rx_seg) {
         // (the first: the segments so far are the first area's, every
         // region's)
@@ -3642,7 +3691,11 @@ static void aot_region(uint8_t c0) {
     drc_reg_c0 = c0;
     outportb(0xC0, c0);
     ia16_enable_irq();
-    memset((uint8_t*) DRC_RC0, 0xFF, 0x2000);   // (the small tables: another region's blocks)
+    // (the small tables: another region's blocks. gbcswan's two are apart,
+    // 256 places each - gbswan's one memset of both went over the sprites'
+    // tables and the first patterns here)
+    memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
+    memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
     drc_link = 0;
     drc_dlink = 0;
     // (the routines at the start of every segment of the region's own,
@@ -3717,7 +3770,9 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             gbd_lin_put(DRC_TABLE_SEG, FP_OFF(b), &nb, sizeof(nb));
             // (a block of the Game Boy's RAM: in every region's table, at
             // a free place of each - their places are not the same)
-            if (in_ram && drc_rx_seg) aot_ram_entry(&nb, h);
+            // (and one of the ROM an image translates as it runs: its
+            // code is in the last segment, which all have)
+            if ((in_ram || drc_aot == 1) && drc_rx_seg) aot_ram_entry(&nb, h);
         }
         if (pc < 0x8000) DRC_HAS[h >> 3] |= bit_of[h & 7];
         cold_off = in_ram;
@@ -3968,7 +4023,7 @@ void gbd_run_frame(void) {
                     gbd_lin_put(FP_SEG(cnt), FP_OFF(cnt), &more, 1);
                 }
             }
-            if (!b && drc_aot && pc < 0x8000 && drc_rx_seg) {
+            if (0) {
                 // (an image: what was not translated before in the ROM is
                 // the interpreter's, an instruction at a time; code in
                 // the RAM is translated, in the code's last segment, as
@@ -3979,8 +4034,9 @@ void gbd_run_frame(void) {
                 // Super Mario Bros. Deluxe's levels, not in a list made
                 // at its title, were 212,000 instructions the
                 // interpreter's in 900 frames, 5 frames a second. With
-                // regions, a block of the ROM would have to be in every
-                // region's table as the RAM's are: the interpreter's)
+                // regions it goes into every region's table, as the
+                // RAM's: translate. The interpreter when there is no
+                // room left)
             aot_interp:
                 drc_aot_miss++;
                 drc_link = 0; drc_dlink = 0;

@@ -84,6 +84,12 @@ def main():
     rom = open(a.rom, 'rb').read()
     gbc = b'gbv_map88\0' in elf
     if gbc: EXTRA[:] = [(0x40, 1), (0x43, 1)]
+    if gbc:
+        # (gbcswan's routines at a segment's start are 1D00h bytes, and its
+        # blocks longer: 173 bytes each in Super Mario Bros. Deluxe's
+        # image of one region)
+        global SEG_ROOM, BLOCK, BLOCK0, BLOCK0_MIN
+        SEG_ROOM, BLOCK, BLOCK0, BLOCK0_MIN = 0xF000 - 0x1D00, 180, 130, 105
     mapped = False      # (a played .dyn that says the work RAM's banks were mapped: "GDYM")
     seen_h = 0          # (a list's own FFFFh, FB0nh: what tools/gb_scan.py's run saw, 4 mapped, 8 double speed, 16 the stack in the mapped banks)
 
@@ -114,16 +120,6 @@ def main():
     else:
         tmp = tempfile.mkdtemp(prefix='gb2wsc')
 
-    if gbc:
-        # (gbcswan's image has one region yet - the frame's lists are in a
-        # segment of the linear area the other regions do not have: the
-        # blocks that fit the plugin's own seven segments, the first given)
-        cap = 7 * (int(SEG_ROOM * a.fill) // BLOCK)
-        if len(blocks) > cap:
-            print('gbcswan: one region, %d of the %d blocks given (the first)' % (cap, len(blocks)))
-            blocks = blocks[:cap]
-            n_first = min(n_first, cap)
-        if a.regions > 1: sys.exit('gbcswan: one region yet')
     rom_banks = (len(rom) + 0xFFFF) >> 16
     rom0 = [e for e in blocks if struct.unpack('<H', e[:2])[0] < 0x4000]
     banks = {}                          # (the second area's blocks by bank, in the order the banks come)
@@ -344,6 +340,9 @@ def sections(rom_banks, size, regs, k=0):
         own = [(c0 * 16 + 4, 1), (c0 * 16 + 5 + k, 7 - k)]
         if c0 * 16 + 4 < size:
             for to, cnt in own: used |= set(range(to, to + cnt))
+            # (gbcswan: a region's bank nDh is its copy of the frame's
+            # lists, written as soon as the region is first in view)
+            if EXTRA: used.add(c0 * 16 + 0xD)
         else: want += own
     # (patch 459: the banks the plugin fills in the regions inside the image
     # when it makes them whole - the first area's k segments, C000h, the

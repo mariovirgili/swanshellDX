@@ -585,9 +585,7 @@ Color game the same way: milestones 1, 3 and 4.1 and the start of patches
   counted them. Taken off before the call now (gbcswan only; gbswan has
   the same code).
 
-Not yet: more regions (the frame's lists are in segment D000h of the
-linear area, which only the plugin's own region has) and so the games
-whose code does not fit one; `GB2WSC.exe` (the C# tool) for the Color;
+Not yet (the regions: patch 471): `GB2WSC.exe` (the C# tool) for the Color;
 a game that changes speed as it plays (its other speed's blocks fill the
 last segment once and stay); ROMs of 4 MiB (the image would be 8).
 
@@ -613,6 +611,47 @@ a `.dyn` is the cold plugin but for 4 frames of the first 80.
 (R-Type DX and Wario Land 3 were run before the patch's last two
 changes - the stack's hint, the ROM's code at run time - which their
 images do not use: no miss, no stack there.)
+
+## The Color's regions (patch 471)
+
+gbcswan's image has regions as gbswan's (milestone 2, patches 450-459),
+`tools/gb2wsc.py` plans them from the list. What was in the way:
+
+- **The frame's lists.** The picture's two lists of changes by line are
+  in segment D000h of the linear area - the plugin's own region's bank
+  7Dh, where `make_list` writes them - and the line interrupt reads them
+  through DS in whatever region is in view. Every other region keeps a
+  copy in its own bank nDh: `drc_lz.ok` is 1 for a region that is whole
+  with old lists and 2 with the lists too; `reg_switch` and
+  `gbd_reg_sync` call `gbd_aot_need` for anything but 2, which copies
+  the two lists (their length, to the end mark: `lists_piece`, read
+  through the first ROM window); a list made while another region is in
+  view goes to that region at once and makes the others' old
+  (`gbd_lists_made`). The tool leaves bank nDh of the regions inside the
+  image free of sections.
+- **Two bugs of the port.** `aot_region` cleared "the small tables" with
+  one memset of 2000h from DRC_RC0: gbswan's two are together, gbcswan's
+  are 800h each and apart - the sprites' tables, DRC_HAS and the first
+  patterns went with them (an image of two regions had no sprites).
+  `sizeof(drc_reg_list)`, since patch 468 a pointer's: two regions at
+  most, the rest never made.
+- **The ROM's code not in the image, with regions too**: translated at
+  run time into the last segment, which every region has, and entered in
+  every region's table as the RAM's code is (`aot_ram_entry`); the
+  interpreter only when there is no room left. So are the blocks of the
+  other speed.
+- **The plan's sizes** for gbcswan: its routines take 1D00h of a segment
+  and its blocks are longer (180 bytes each planned, 130 the first
+  area's).
+
+Measured (simulator, 900 frames with keys, against the cold plugin):
+Tetris DX split in two regions on purpose (`--regions 2`): every frame
+the same, 3,943 region changes, 1,532 WonderSwan frames (one region
+1,500, the plugin 1,954). Super Mario Bros. Deluxe with the static
+walk's 8,827 blocks: seven regions, 6,829 translated, 5 frames unlike
+(11, 12, 198, 371, 608), the pictures at 600 and 899 the same, 5,666
+region changes, no instruction the interpreter's, 2,012 WonderSwan
+frames (the plugin 2,271).
 
 ## Milestones
 

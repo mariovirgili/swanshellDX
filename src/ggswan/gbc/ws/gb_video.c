@@ -787,6 +787,7 @@ again:
     if (refresh_split) ips_list();
     made_split = refresh_split;
     gbd_lin_close();
+    gbd_lists_made(list_made);      // (an image's regions: gb_drc.c)
     if (strip_ok) strip_put();
     else if (strip_n) strip_clear();
 }
