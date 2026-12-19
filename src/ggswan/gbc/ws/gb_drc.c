@@ -50,6 +50,11 @@ uint16_t drc_ram_seg;
 uint16_t gbf_lc_pos;        // cached gbf_lc_line * 114 for fast pos -> (line, cyc) in gb_drc_asm.s
 uint8_t gbf_lc_line;
 uint16_t drc_blocks, drc_flushes, drc_cold_fails;
+// GB-AOT.md: 2 while the image's builder translates a whole game's blocks
+// (gb_main.c, a "GDYA" list), 1 in the image (nothing translated: what the
+// table has not is the interpreter's, counted in drc_aot_miss)
+uint8_t drc_aot;
+uint32_t drc_aot_miss;
 
 /* ---- the blocks' table and the code ---- */
 
@@ -86,21 +91,86 @@ static uint8_t *code;
 // Between gbd_lin_open and gbd_lin_close the cartridge's RAM is not at
 // 1000h: nothing of the Game Boy's may be read or written.
 uint16_t drc_lin_hi, drc_lin_mask = 0xFFFF;     // (gb_main.c: port C0h << 4, the ROM banks' mask)
+
+/* Regions (GB-AOT.md, milestone 2): an image whose code is more than the
+ * linear area holds has it in several of its 1 MiB areas (port C0h), each
+ * with the plugin's code (E000h-F000h), a table (4000h) and the code
+ * segments: the first ones (5000h up to drc_rx_seg) the blocks of the
+ * first ROM area, the same in all; then the blocks of the second ROM
+ * area's banks that region has (AOT_REG: its port C0h value for each
+ * bank); the last (C000h) the code from the Game Boy's RAM, the same in
+ * all. The region in view is the one of the bank in view (gbd_reg_sync,
+ * gb_drc_asm.s reg_switch): a block runs only while its region is in view
+ * - its own bank's, or a first area's, which every region has at the same
+ * place. drc_lin_hi stays the plugin's own region (the state, the .dyn's
+ * bits). */
+uint8_t drc_rx_seg;     // (the first segment of a region's own blocks >> 12; 0: no regions)
+uint8_t drc_reg_c0;     // (the region in view)
+uint8_t drc_reg_n;
+// (drc_reg_list: all of them, the plugin's own last; a fixed place, gb_drc.h)
+static uint8_t seg_own(uint16_t seg) {
+    uint8_t s = seg >> 12;
+    return drc_rx_seg && (s == 4 || (s >= drc_rx_seg && s < 0xC));
+}
+static uint8_t seg_shared(uint16_t seg) {
+    uint8_t s = seg >> 12;
+    return drc_rx_seg && ((s >= 5 && s < drc_rx_seg) || s == 0xC);
+}
 static uint16_t lin_prev;
-void gbd_lin_open(uint16_t seg) {
+static void lin_open_hi(uint16_t hi, uint16_t seg);
+// the plugin's own region in view (gb_main.c: the state is read there
+// through its segment D000h)
+void gbd_reg_home(void) {
+    uint8_t home = drc_lin_hi >> 4;
+    if (!drc_rx_seg || drc_reg_c0 == home) return;
+    drc_reg_c0 = home;
+    outportb(0xC0, home);
+}
+static void lin_open_hi(uint16_t hi, uint16_t seg) {
     lin_prev = inportw(WS_CART_EXTBANK_RAM_PORT);
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-    outportw(WS_CART_EXTBANK_RAM_PORT, (drc_lin_hi | seg >> 12) & drc_lin_mask);
+    outportw(WS_CART_EXTBANK_RAM_PORT, (hi | seg >> 12) & drc_lin_mask);
+}
+void gbd_bank_open(uint16_t bank) {
+    lin_open_hi(bank & 0xFFF0, (bank & 0xF) << 12);
+}
+void gbd_lin_open(uint16_t seg) {
+    lin_open_hi(seg_own(seg) ? (uint16_t) drc_reg_c0 << 4 : drc_lin_hi, seg);
 }
 void gbd_lin_close(void) {
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, lin_prev);
 }
-// (src: not in the RAM window)
+// (src: not in the RAM window) a segment every region has the same: into all
+static void lin_put_all(uint16_t seg, uint16_t off, const void __far *src, uint16_t n) {
+    for (uint8_t i = 0; i < drc_reg_n; i++) {
+        // (an image's region not whole yet gets it with its copy, and
+        // its banks may still hold the image's sections: gbd_aot_need)
+        if (drc_aot == 1 && !LZ_OK(drc_reg_list[i])) continue;
+        lin_open_hi((uint16_t) drc_reg_list[i] << 4, seg);
+        _fmemcpy(MK_FP(0x1000, off), src, n);
+        gbd_lin_close();
+    }
+}
 void gbd_lin_put(uint16_t seg, uint16_t off, const void __far *src, uint16_t n) {
+    if (seg_shared(seg)) {
+        lin_put_all(seg, off, src, n);
+        return;
+    }
     gbd_lin_open(seg);
     _fmemcpy(MK_FP(0x1000, off), src, n);
     gbd_lin_close();
+}
+// the region of the bank in view, in view (not while a block runs: its
+// own code would move - gb_drc_asm.s, reg_switch, does it there)
+void gbd_reg_sync(void) {
+    if (!drc_rx_seg || drc_aot == 2) return;    // (the builder chooses its region itself)
+    uint8_t r = AOT_REG[gb.romx_bank & 0xFF];
+    if (r && r != drc_reg_c0) {
+        if (!LZ_OK(r)) gbd_aot_need();
+        drc_reg_c0 = r;
+        outportb(0xC0, r);
+    }
 }
 
 void gbd_ps_open(uint8_t bank) {
@@ -119,6 +189,12 @@ void gbd_ps_get(uint8_t bank, uint16_t off, void __far *dst, uint16_t n) {
     gbd_lin_close();
 }
 
+// where the next block goes (gb_main.c: an image's state brought back
+// keeps them - the code in the PSRAM is not the state's)
+void gbd_code_pos(uint16_t *seg, uint16_t *top, uint8_t set) {
+    if (set) { code_seg = *seg; code_top = *top; }
+    else { *seg = code_seg; *top = code_top; }
+}
 static void code_bank(uint16_t seg) {
     code_seg = seg;
     gbd_lin_put(seg, 0, drc_stubs, drc_stubs_size);
@@ -354,7 +430,10 @@ __attribute__((noinline)) static uint8_t op_flags_all(uint8_t op, uint8_t cb) {
 
 #define MAXI 40
 uint16_t i_pc[MAXI + 1];
-uint8_t i_live[MAXI];    // the flags needed before each instruction
+// (patch 468: i_live and i_fa at fixed places of the internal RAM, FDB0h and
+// FDD8h, 40 bytes each - room in the C data for an image's variables;
+// gb_asm.s has the addresses too)
+#define i_live ((uint8_t*) 0xFDB0)   // the flags needed before each instruction
 // BC, DE, HL before each instruction, when the block's own code says what
 // they are (LD rr, nn and then only INC, DEC and the like) and that is an
 // address in the work RAM or the high RAM: its place in the internal RAM
@@ -497,7 +576,7 @@ static uint16_t stub_off[ST_COUNT];     // (drc_stub_offs, copied: gbd_init)
 // what is relative to the place (the calls, the jump back) is noted and
 // put right when the piece is moved to its place.
 #define COLD_SCR ((uint8_t*) GB_COLD_SCR)
-#define COLD_SIZE 0x800
+#define COLD_SIZE 0x700     // (B700h-B7FFh: AOT_REG, gb_drc.h)
 #define COLD_MAX 8
 static struct {
     uint16_t pos, len, base;
@@ -608,9 +687,12 @@ static void jmp_stub(uint8_t st) {
 // the cycles so far off the count (the V30MZ's flags are changed)
 // (the Color at double speed, gb_dbl: an instruction's cycles count half,
 // the odd halves carried from one to the next within the block)
+// (an image is built for one speed, aot_dbl - tools/gb2wsc.py, the list's
+// FB08h: the builder runs nothing, the Color is at its normal speed there)
 static uint8_t ds_frac;
+static uint8_t aot_dbl;
 static uint8_t ds_cyc(uint8_t n) {
-    if (!gb_dbl) return n;
+    if (!(drc_aot == 2 ? aot_dbl : gb_dbl)) return n;
     n += ds_frac;
     ds_frac = n & 1;
     return n >> 1;
@@ -655,7 +737,7 @@ static uint8_t operand(uint16_t a, uint8_t n) {
 // N with AF, and the code there then writes it all the same.
 static uint8_t n_dead(uint16_t a) {
     for (uint8_t k = 0; k < 16; k++) {
-        if (a >= 0x7FFE) return 0;
+        if (a >= 0x7FFE || (drc_aot && a >= 0x3FFD && a < 0x4000)) return 0;
         uint8_t op = rb(a);
         uint8_t f = op_flags(op, op == 0xCB ? rb(a + 1) : 0);
         if (f & RD(FH)) return 0;
@@ -669,6 +751,18 @@ static uint8_t n_dead(uint16_t a) {
     }
     return 0;
 }
+// GB-AOT.md, milestone 4.1: the builder's second pass. The list is
+// translated twice: the second time every block goes where it went the
+// first (the same code, the same sizes) and its exits to blocks that are
+// in the table are written joined, as the dispatcher would join them the
+// first time they are taken - so the image never writes to its ROM's code.
+// A block "is there" in the second pass only once it has been written
+// again: its place is before where the next block goes.
+static uint8_t aot_pass2;
+static uint16_t aot_p1_blocks;
+static uint8_t aot_ro;      // (an image whose code is never written: no exit keeps where it went first)
+uint16_t drc_aot_moved;     // (blocks the second pass put elsewhere: none, or the image is not made)
+static blk_t __far *find(uint16_t pc, uint16_t key);
 // (the end of an exit to the address in SI, the cycles taken off DI or, has_cyc 0, none to take)
 static void dyn_site(uint8_t has_cyc) {
     // "is it where this exit went the first time? Then there" (s_dyn_first,
@@ -681,13 +775,17 @@ static void dyn_site(uint8_t has_cyc) {
     if (!(has_cyc)) { E(0x85); E(0xFF); }       // test di, di
     E(0x7E); E(lform ? 22 : 14);                    // jle: the time has run out
     E(0x81); E(0xFE); EW(0xFFFF);                   // cmp si, (where it went first)
-    E(0x75); E(lform ? 13 : 5);                     // jne: by the tables
+    // (code never written, GB-AOT.md's FC01h: there is no first time,
+    // every address goes by the tables - FFFFh too, which would be taken
+    // for the one kept and jump to nowhere)
+    E(aot_pass2 == 2 || aot_ro ? 0xEB : 0x75); E(lform ? 13 : 5);   // jne: by the tables
     if (lform) {
         E(0x81); E(0x3E); EW(ADDR(drc_keyx)); EW(0xFFFF);   // cmp word [drc_keyx], (the bank's key then)
         E(0x75); E(5);
     }
     E(0xEA); EW(0); EW(0);                          // jmp far (that block)
-    E(0xE8); cold_rel(); EW(stub_off[(lform ? ST_DYN_FIRST_L : ST_DYN_FIRST) / 3] - (code_top + 2));
+    if (aot_pass2 == 2 || aot_ro) { E(0xE9); cold_rel(); EW(stub_off[ST_LOOKUP / 3] - (code_top + 2)); }   // (code never written: by the tables from the first time)
+    else { E(0xE8); cold_rel(); EW(stub_off[(lform ? ST_DYN_FIRST_L : ST_DYN_FIRST) / 3] - (code_top + 2)); }
     E(0xE9); cold_rel(); EW(stub_off[ST_EXIT_TIME / 3] - (code_top + 2));
 }
 // Constant ROM0 -> ROMX exit (target fixed in 4000h-7FFFh): checks drc_keyx
@@ -697,21 +795,29 @@ static void dyn_const_site(uint16_t target, uint8_t has_cyc) {
     if (!has_cyc) { E(0x85); E(0xFF); }             // test di, di
     E(0x7E); E(19);                                 // jle T
     E(0x81); E(0x3E); EW(ADDR(drc_keyx)); EW(0xFFFF);   // cmp word [drc_keyx], key
-    E(0x75); E(5);                                  // jne M
+    E(aot_pass2 == 2 || aot_ro ? 0xEB : 0x75); E(5);    // jne M (code never written: always)
     E(0xEA); EW(0); EW(0);                          // jmp (patched to EB / E9 / EA)
     E(0xBE); EW(target);                            // M: mov si, target
-    E(0xE8); cold_rel(); EW(stub_off[ST_DYN_FIRST_C / 3] - (code_top + 2));
+    if (aot_pass2 == 2 || aot_ro) { E(0xE9); cold_rel(); EW(stub_off[ST_LOOKUP / 3] - (code_top + 2)); }
+    else { E(0xE8); cold_rel(); EW(stub_off[ST_DYN_FIRST_C / 3] - (code_top + 2)); }
     E(0xBE); EW(target);                            // T: mov si, target
     E(0xE9); cold_rel(); EW(stub_off[ST_EXIT_TIME / 3] - (code_top + 2));
 }
+// (a block of an image's other speed, gbd_run_frame: key bit 14)
+#define KEY_ODD 0x4000
+static uint8_t tr_odd;
 static uint16_t loop_body;  // in a block that starts with a call for a whole loop: where the loop's own code starts (0: no such call)
 // leave for a known address; link: the dispatcher may join the jump to
 // the block there
+static void aot_want(uint16_t target);
 static void exit_to(uint16_t target, uint8_t extra) {
+    if (drc_aot == 2) aot_want(target);
     mat();
     uint8_t link = in_ram ? target == blk_pc : (target < 0x4000 || (blk_pc >= 0x4000 && target >= 0x4000 && target < 0x8000));
     if (!(link && !in_ram && !after_ei && nst >= 0 && nst != nmem && n_dead(target))) nflush();
-    if (after_ei) {
+    // (tr_odd: no way to another block but the dispatcher's own joining -
+    // the routines' tables would find the image's block for the address)
+    if (after_ei || (tr_odd && !link)) {
         if (cyc + extra) { E(0x83); E(0xEF); E(cyc + extra); }
         E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(target);
         E(0xC7); E(0x06); EW(ADDR(drc_link)); EW(0);
@@ -742,6 +848,33 @@ static void exit_to(uint16_t target, uint8_t extra) {
         jmp_stub(ST_EXIT);
         return;
     }
+    if (aot_pass2 && link && !in_ram && !(loop_body && target == blk_pc)) {
+        // (the second pass: joined now, as gbd_run_frame joins an exit
+        // the first time it is taken; the time's way out as ever, with
+        // nothing for the dispatcher to join)
+        blk_t __far *t = in_cold ? 0 : find(target, target < 0x4000 ? drc_key0 : drc_keyx);
+        uint16_t at = code_top + 2;     // (where the jump is: drc_link)
+        int16_t near8 = t ? (int16_t) (t->off - at) : 0;
+        if (t && t->seg == code_seg && near8 >= -128 && near8 <= 127) {
+            E(0x7F); E((uint8_t) near8);            // jg there
+            E(0xEB); E(0x03);                       // jmp short (the time's way out)
+            E(0x90); E(0x90); E(0x90);
+        } else if (t && t->seg == code_seg) {
+            E(0x7E); E(0x05);
+            E(0xE9); EW(t->off - (at + 3)); E(0x90); E(0x90);
+        } else if (t) {
+            E(0x7E); E(0x05);
+            E(0xEA); EW(t->off); EW(t->seg);
+        } else {
+            E(0x7E); E(0x05);
+            E(0xE9); EW(2); E(0x90); E(0x90);
+        }
+        E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(target);
+        E(0xC7); E(0x06); EW(ADDR(drc_link)); EW(0);
+        E(0xC7); E(0x06); EW(ADDR(drc_link_seg)); EW(code_seg);
+        jmp_stub(ST_EXIT);
+        return;
+    }
     E(0x7E); E(0x05);                           // jle +5
     uint16_t site = code_top;
     if (loop_body && target == blk_pc) {
@@ -763,7 +896,7 @@ static void exit_dyn(uint8_t extra) {
     mat();
     nflush();
     if (cyc + extra) { E(0x83); E(0xEF); E(cyc + extra); }
-    if (after_ei) {
+    if (after_ei || tr_odd) {
         E(0x89); E(0x36); EW(ADDR(gb) + GB_PC);     // mov [gb.pc], si
         jmp_stub(ST_EXIT);
         return;
@@ -2452,12 +2585,24 @@ __attribute__((noinline)) static void translate_block(void) {
                 mat();
                 nflush();
                 if (next <= 0x4000 && !in_ram) call_stub(ST_BANK0);
-                else { call_stub(ST_BANKX); EW(next); }     // (it comes back with DI set: s_wrt's 9)
+                else {
+                    // (the run may go on through the dispatcher: the
+                    // cycles so far off the count first, as below)
+                    sub_cyc();
+                    call_stub(ST_BANKX); EW(next);          // (it comes back with DI set: s_wrt's 9)
+                }
             } else {
                 E(0xBE); EW(nn);                                // mov si, nn
                 if (y == 5) {
                     mat();
                     nflush();
+                    // (a write to the cartridge's registers or to an I/O
+                    // register may leave the block for the dispatcher,
+                    // gb_drc_asm.s, s_wrt: with the cycles of the
+                    // instructions so far, which were lost there - 28 in
+                    // R-Type DX's routine that ends with the RAM turned
+                    // off, seen against its image, patch 468)
+                    sub_cyc();
                     E(0xA2); EW(ADDR(drc_tmp));
                     call_stub(ST_WRT);
                     EW(next);
@@ -2765,7 +2910,11 @@ static uint8_t wait_modes(uint8_t s, uint8_t n) {
     return mask == 15 ? 0 : mask;
 }
 
-static blk_t __far *find(uint16_t pc, uint16_t key);
+static blk_t __far *find_done(uint16_t pc, uint16_t key) {
+    blk_t __far *b = find(pc, key);
+    if (b && aot_pass2 && (b->seg > code_seg || (b->seg == code_seg && b->off >= code_top))) return 0;
+    return b;
+}
 // the instructions of the block at pc, and the flags needed before each
 // (gb_asm.s, gbd_scan_fast: the instructions scan_block has nothing of
 // its own to do for, as many as come. 0: the next is scan_block's, or the
@@ -2773,9 +2922,14 @@ static blk_t __far *find(uint16_t pc, uint16_t key);
 // scan_cdir and scan_ccls are wanted)
 uint8_t gbd_scan_fast(void);
 uint16_t scan_pc, scan_tl1, scan_cdir[3];
+// (from which instruction a block ends where another already starts: the
+// seventh, a short block being dearer than a few instructions translated
+// twice; the image's builder from the second - its room is what runs
+// out, and what does not fit is the interpreter's: GB-AOT.md)
+uint16_t scan_min = 6;
 uint8_t scan_total, scan_anyk, scan_cok, scan_ccls[3];
 void gbd_scan_live(void);       // (gb_asm.s: i_live from i_fa, last to first)
-uint8_t i_fa[MAXI];
+#define i_fa ((uint8_t*) 0xFDD8)
 #define fa i_fa
 #define total scan_total
 __attribute__((noinline)) static void scan_block(uint16_t pc) {
@@ -2788,15 +2942,22 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
     uint8_t kn[3] = { 0, 0, 0 }, any = 0, has41 = 0;
     uint8_t clo[3], chi[3], ckn[3] = { 0, 0, 0 }, anyc = 0;
     uint16_t tl1 = tlen > 1 ? tlen - 1 : 0;
+    // (an image's block in the first ROM area ends before an instruction
+    // that could reach 4000h: the bytes there are another bank's when it
+    // runs - GB-AOT.md. The interpreter does such an instruction)
+    uint8_t edge = drc_aot && pc < 0x4000;
+    if (edge && tl1 > (uint16_t) (0x3FFD - pc)) tl1 = pc < 0x3FFD ? 0x3FFD - pc : 0;
     scan_tl1 = tl1;
+    scan_min = drc_aot == 2 ? 1 : 6;
     while (n_ins < MAXI && total < 90) {
+        if (edge && pc >= 0x3FFD && n_ins) break;
         if (!after_ei) {
             scan_pc = pc;
             uint8_t r = gbd_scan_fast();
             pc = scan_pc;
             if (r == 1) break;
             if (r == 2) {
-                if (find(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
+                if (find_done(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
                 continue;
             }
             if (r == 3) {
@@ -2903,10 +3064,10 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
         // through a second translation of the same code. Race Drivin'
         // jumps into the middle of its rows of unrolled instructions at
         // every place: 34,779 bytes of it translated for 22,102 there are.
-        if (n_ins >= 6 && !in_ram && !after_ei && pc < 0x8000) {
+        if (n_ins >= scan_min && !in_ram && !after_ei && pc < 0x8000) {
             // (drc_hash0, drc_hashx: the key's part of hash(), kept by the bank's change)
             uint16_t h = (pc ^ (pc >> 6) ^ (pc < 0x4000 ? drc_hash0 : drc_hashx)) & (TABLE_N - 1);
-            if ((DRC_HAS[h >> 3] & bit_of[h & 7]) && find(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
+            if ((DRC_HAS[h >> 3] & bit_of[h & 7]) && find_done(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
         }
         scan_anyk = any | anyc;
         scan_cok = 0;       // (scan_cdir, scan_ccls: made when gbd_scan_fast asks)
@@ -3168,8 +3329,101 @@ static blk_t __far *translate(uint16_t pc, uint16_t key);
 // time; not one of the first area under another bank (MBC1's mode), nor
 // one whose places in the table are all taken (no flush here). 0: the
 // code's room is nearly used up (two segments left to the game), stop.
+uint16_t drc_aot_drop;      // (the builder: blocks left out, their region full)
+// The builder's blocks closed over their own exits: where a block goes on
+// (its 40 instructions or its cost used up, a jump, the way past a call)
+// has to be a block too, or the image's interpreter is called there every
+// time - the list's starts are another run's cuts (tools/gbdyn's), not
+// these blocks'. Each such address in the ROM waits here (internal RAM
+// 9DA0h-9DFFh: 24 of address and key) and is translated after its block.
+#define AOT_WANT ((uint16_t*) GB_MPEND)    // (gbcswan: the maps' entries waiting, not used while the builder runs)
+#define AOT_WANT_MAX 24
+static uint8_t aot_want_n, aot_draining;
+uint16_t drc_aot_added;     // (blocks added so)
+static void aot_want(uint16_t target) {
+    if (in_ram || target >= 0x8000 || aot_want_n >= AOT_WANT_MAX) return;
+    // (the second area from the first: the bank is not known)
+    if (target >= 0x4000 && blk_pc < 0x4000) return;
+    AOT_WANT[aot_want_n * 2] = target;
+    AOT_WANT[aot_want_n * 2 + 1] = target < 0x4000 ? drc_key0 : drc_keyx;
+    aot_want_n++;
+}
+static uint8_t aot_hint;
+static uint8_t aot_rx_lim = 0xC;    // (the builder: the first area's blocks before this segment)
+static void aot_region(uint8_t c0);
 uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
-    if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
+    if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFE00) {
+        // (tools/gb2wsc.py: the blocks after this go into the region of
+        // port C0h's value key & FFh)
+        aot_region(key & 0xFF);
+        return 1;
+    }
+    if (drc_aot == 2 && pc == 0xFFFF && (key == 0xFC00 || key == 0xFC01)) {
+        // (the list again: the second pass; FC01h: and no exit keeps
+        // where it went first, for code that cannot be written)
+        aot_pass2 = 1 + (key & 1);
+        aot_p1_blocks = drc_blocks;
+        drc_aot_drop = 0;
+        drc_aot_added = 0;
+        if (drc_rx_seg) {
+            uint8_t home = drc_lin_hi >> 4;
+            drc_reg_c0 = home;
+            outportb(0xC0, home);
+        }
+        drc_rx_seg = 0;
+        drc_reg_n = 0;
+        aot_rx_lim = 0xC;
+        aot_want_n = 0;
+        // (scan_block asks about an address only where DRC_HAS has its
+        // bit, and where it asks a block near 4000h can end an
+        // instruction sooner: the bits as the first pass had them, set
+        // again block by block)
+        memset(DRC_HAS, 0, TABLE_N / 8);
+        code_bank(DRC_CODE_SEG);
+        return 1;
+    }
+    if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFB00) {
+        // (what the tool's run of the game saw, the builder running none:
+        // 1 the stack is in the cartridge's RAM, 2 the program goes there
+        // through pointers all the time - drc_cartp, set by counting in
+        // the plugin. Both are tested where they are used)
+        // (gbcswan: 16 the stack in a mapped bank of the work RAM, sp_wmap)
+        aot_hint = key & 0x13;
+        if (key & 2) drc_cartp = 1;
+        // (gbcswan: 4 the work RAM's banks mapped - the plugin maps them
+        // after counting SVBK's changes, and translates everything again;
+        // an image is built for the way the game was seen to run)
+        if ((key & 4) && gb_cgb && !gbc_wmap) gbc_wmap_go();
+        // (8 the Color at double speed: the blocks' cycles counted so. In
+        // the image what runs at the other speed - a game's first frames,
+        // before its switch - is translated as it comes, under keys of
+        // its own: gbd_run_frame)
+        aot_dbl = (key & 8) != 0;
+        return 1;
+    }
+    if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFD00) {
+        // (... and the first area's blocks end before segment key & 0Fh:
+        // the rest are the regions' own)
+        aot_rx_lim = key & 0xF;
+        return 1;
+    }
+    if (drc_aot == 2 && pc >= 0x3FFD && pc < 0x4000) return 1;    // (scan_block: the interpreter's)
+    if (drc_aot == 2) {
+        // (the builder: to the end of the last segment but one, never a
+        // flush; the last is the image's code from the Game Boy's RAM.
+        // A block that does not fit is left out and the list goes on: a
+        // next region's blocks may come after)
+        if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u && code_top > CODE_LIMIT) {
+            drc_aot_drop++;
+            return 1;
+        }
+        if (!drc_rx_seg && aot_rx_lim < 0xC && code_seg >= (uint16_t) (aot_rx_lim - 1) << 12 && code_top > CODE_LIMIT) {
+            drc_aot_drop++;
+            return 1;
+        }
+        if (drc_rx_seg && pc < 0x4000) { drc_aot_drop++; return 1; }    // (the first area's blocks come first)
+        if (drc_rx_seg && pc >= 0x4000 && key - 1 < 0x100) AOT_REG[key - 1] = drc_reg_c0;
+    } else if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
     if (pc >= 0x8000 || !key || key >= 0x8000) return 1;
     uint16_t old = gb.romx_bank;
     uint8_t moved = 0;
@@ -3179,12 +3433,28 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         gbf_plat_map();
         moved = 1;
     }
-    if (!find(pc, key)) {
+    if (!find_done(pc, key)) {
         uint16_t h = hash(pc, key);
         uint8_t i;
         for (i = 0; i < PROBES; i++)
-            if (!TABLE[PLACE(h, i)].key) break;
+            if (!TABLE[PLACE(h, i)].key || (TABLE[PLACE(h, i)].pc == pc && TABLE[PLACE(h, i)].key == key)) break;
         if (i < PROBES) translate(pc, key);
+    }
+    if (drc_aot == 2 && !aot_draining) {
+        // (the blocks this one goes on to, and theirs: the last wanted
+        // first, a few thousand at most for one of the list's)
+        aot_draining = 1;
+        uint16_t guard = 4000;
+        while (aot_want_n && guard--) {
+            aot_want_n--;
+            uint16_t wpc = AOT_WANT[aot_want_n * 2], wkey = AOT_WANT[aot_want_n * 2 + 1];
+            if (find_done(wpc, wkey)) continue;
+            uint16_t before = drc_blocks;
+            gbd_dyn_pre(wpc, wkey);
+            if (drc_blocks != before) drc_aot_added++;
+        }
+        aot_want_n = 0;
+        aot_draining = 0;
     }
     if (moved) {
         gb.romx_bank = old;
@@ -3193,12 +3463,206 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
     return 1;
 }
 
+// the builder starts a region (its port C0h value): the plugin's code and
+// the table as the first area's blocks left it (the plugin's own region,
+// which gets its own blocks last) copied there, the region put in view,
+// its own segments begun
+// a segment of the plugin's own region copied to another region's
+static void seg_copy(uint8_t seg, uint8_t c0) {
+    for (uint8_t k = 0; k < 32; k++) {
+        uint16_t off = (uint16_t) k << 11;
+        // (2 KiB at a time through DRC_EBUF: the RAM window shows one bank at a time)
+        lin_open_hi(drc_lin_hi, (uint16_t) seg << 12);
+        _fmemcpy((void*) DRC_EBUF, MK_FP(0x1000, off), 0x800);
+        gbd_lin_close();
+        lin_open_hi((uint16_t) c0 << 4, (uint16_t) seg << 12);
+        _fmemcpy(MK_FP(0x1000, off), (void*) DRC_EBUF, 0x800);
+        gbd_lin_close();
+    }
+}
+// a block of the Game Boy's RAM into the other regions' tables (translate:
+// the one in view has it): at the first place of its probes that is
+// free, or its own; none, and that region does without it (the
+// dispatcher there translates it again)
+static void aot_ram_entry(const blk_t *nb, uint16_t h) {
+    for (uint8_t r = 0; r < drc_reg_n; r++) {
+        uint8_t c0 = drc_reg_list[r];
+        if (c0 == drc_reg_c0) continue;
+        lin_open_hi((uint16_t) c0 << 4, DRC_TABLE_SEG);
+        blk_t __far *t = MK_FP(0x1000, 0);
+        for (uint8_t i = 0; i < PROBES; i++) {
+            blk_t __far *e = &t[PLACE(h, i)];
+            if (!e->key || (e->pc == nb->pc && e->key == nb->key)) {
+                *e = *nb;
+                break;
+            }
+        }
+        gbd_lin_close();
+    }
+}
+// the builder's end: the code the image translates from the Game Boy's
+// RAM goes into the last segment (every region's), not after the blocks
+void gbd_aot_built(void) {
+    // (the second pass: every block of the first, and no other)
+    if (aot_pass2 && drc_blocks - aot_p1_blocks != aot_p1_blocks) drc_aot_moved++;
+    aot_ro = aot_pass2 == 2;
+    aot_pass2 = 0;      // (the state the image starts from has these: the passes are over)
+    code_bank(DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u);
+}
+// An image's start (gb_main.c): what every region has the same - the
+// plugin's code, the first area's blocks, the RAM's segment - is in the
+// image in the plugin's own region only, and every other region wants a
+// copy: up to eight banks each, most of the seconds an image took to
+// start when they were all copied there (patch 455). Now a region gets
+// them when it is first put in view (gbd_aot_need: reg_switch,
+// gbd_reg_sync) and, before that, a piece at a time while a frame waits
+// for its time (gbd_aot_idle, gb_video.c: gbv_wait). drc_lz.ok says which
+// regions have them. What is written meanwhile to a segment every region
+// has (lin_put_all) goes to those that are whole: the copy brings it to
+// the others, and until then their banks may still hold the image's
+// sections (lz_job).
+// The interrupts stay on: they use the internal RAM and the ports only.
+// (drc_lz: a fixed place, gb_drc.h)
+// a piece of a PSRAM bank into another: read through the first ROM
+// window, which the game's mapping has again after
+static void bank_piece(uint8_t src, uint8_t dst, uint16_t off, uint16_t n) {
+    // (volatile: read here, before the port is written - the compiler
+    // put the read after it)
+    volatile uint16_t rom0 = inportw(WS_CART_EXTBANK_ROM0_PORT);
+    outportw(WS_CART_EXTBANK_ROM0_PORT, src & drc_lin_mask);
+    lin_open_hi(dst & 0xF0, (uint16_t) (dst & 0xF) << 12);
+    _fmemcpy(MK_FP(0x1000, off), MK_FP(0x2000, off), n);
+    gbd_lin_close();
+    outportw(WS_CART_EXTBANK_ROM0_PORT, rom0);
+}
+// the segments every region has, in the order they are copied
+static uint8_t lz_seg(uint8_t i) {
+    uint8_t n = drc_rx_seg - 5;
+    return i < n ? 5 + i : i == n ? 0xC : 0xE + (i - n - 1);
+}
+#define LZ_SEGS (drc_rx_seg - 5 + 3)
+/* What region c0 still wants, one bank at a time (patch 459): first the
+   image's banks left in the file - its own code if it is above the image,
+   and any bank kept in the file where this region's copies are about to
+   be written (the tools put the sections of the regions above in the
+   room the image has, which is there too: an image's region 1 to 3 is
+   the file's own banks) - then what every region has, from the plugin's
+   own region. 0: the region is whole. */
+static uint8_t lz_job(uint8_t c0, uint8_t *src, uint8_t *dst, uint8_t *late) {
+    for (uint8_t k = 0; k < drc_lz.late_n; k++) {
+        const uint8_t *e = drc_lz.late[k];
+        if (e[1] && (e[1] >> 4 == c0 || e[0] >> 4 == c0)) {
+            *src = e[0]; *dst = e[1]; *late = k;
+            return 1;
+        }
+    }
+    if (drc_lz.i >= LZ_SEGS) return 0;
+    uint8_t sg = lz_seg(drc_lz.i);
+    *src = (uint8_t) drc_lin_hi | sg;
+    *dst = (uint8_t) (c0 << 4) | sg;
+    *late = 0xFF;
+    return 1;
+}
+static void lz_job_done(uint8_t late) {
+    if (late != 0xFF) drc_lz.late[late][1] = 0;
+    else drc_lz.i++;
+    drc_lz.off = 0;
+}
+// the next region with nothing yet: the one the pieces go to
+static void lz_next(void) {
+    drc_lz.i = 0;
+    drc_lz.off = 0;
+    for (uint8_t i = 0; i < drc_reg_n; i++)
+        if (!LZ_OK(drc_reg_list[i])) { drc_lz.c0 = drc_reg_list[i]; return; }
+    drc_lz.left = 0;
+}
+// late: the image's banks gb_main.c has not copied (aot_copy)
+void gbd_aot_replicate(const uint8_t (*late)[2], uint8_t n) {
+    memset(&drc_lz, 0, sizeof(drc_lz));
+    LZ_OK(drc_lin_hi >> 4) = 1;
+    drc_lz.left = drc_reg_n > 1;
+    drc_lz.late_n = n;
+    memcpy(drc_lz.late, late, (uint16_t) n * 2);
+    lz_next();
+}
+// the region of the bank in view, about to be put in view, is not whole:
+// all of it now (the game stops for half a second, once a region)
+void gbd_aot_need(void) {
+    uint8_t c0 = AOT_REG[gb.romx_bank & 0xFF], src, dst, late;
+    if (!c0 || LZ_OK(c0)) return;
+    if (c0 != drc_lz.c0) {
+        // (not the one the pieces were going to: that one from its start
+        // again later - a bank half copied is copied whole then)
+        drc_lz.c0 = c0;
+        drc_lz.i = 0;
+        drc_lz.off = 0;
+    }
+    while (lz_job(c0, &src, &dst, &late)) {
+        uint16_t off = drc_lz.off;
+        if (off < 0x8000) bank_piece(src, dst, off, 0x8000 - off), off = 0x8000;
+        bank_piece(src, dst, off, -off);
+        lz_job_done(late);
+    }
+    LZ_OK(c0) = 1;
+    lz_next();
+    gbv_resync();
+}
+// a piece of 1 KiB (13 lines or so): gbv_wait, with the time for it
+void gbd_aot_idle(void) {
+    uint8_t c0 = drc_lz.c0, src, dst, late;
+    if (lz_job(c0, &src, &dst, &late)) {
+        bank_piece(src, dst, drc_lz.off, 0x400);
+        drc_lz.off += 0x400;
+        if (drc_lz.off) return;
+        lz_job_done(late);
+        if (lz_job(c0, &src, &dst, &late)) return;
+    }
+    LZ_OK(c0) = 1;
+    lz_next();
+}
+static void aot_region(uint8_t c0) {
+    uint16_t home = drc_lin_hi >> 4;
+    if (drc_reg_n >= sizeof(drc_reg_list)) return;
+    if (!drc_rx_seg) {
+        // (the first: the segments so far are the first area's, every
+        // region's)
+        drc_rx_seg = (code_seg >> 12) + (code_top > drc_stubs_size);
+        if (aot_rx_lim < 0xC) drc_rx_seg = aot_rx_lim;
+        drc_reg_n = 0;
+        memset(AOT_REG, 0, 0x100);
+    }
+    drc_reg_list[drc_reg_n++] = c0;
+    LZ_OK(c0) = 1;      // (the builder's regions are whole as they are made)
+    if (c0 != home) {
+        if (!aot_pass2) seg_copy(4, c0);    // (the second pass: the region's table is the first's)
+        seg_copy(0xE, c0);
+        seg_copy(0xF, c0);
+    }
+    ia16_disable_irq();
+    drc_reg_c0 = c0;
+    outportb(0xC0, c0);
+    ia16_enable_irq();
+    memset((uint8_t*) DRC_RC0, 0xFF, 0x2000);   // (the small tables: another region's blocks)
+    drc_link = 0;
+    drc_dlink = 0;
+    // (the routines at the start of every segment of the region's own,
+    // used or not: a block in another region's segment there may move to
+    // this one inside a routine - reg_switch - and go on in it)
+    for (uint8_t sg = drc_rx_seg + 1; sg < 0xC; sg++)
+        gbd_lin_put((uint16_t) sg << 12, 0, drc_stubs, drc_stubs_size);
+    code_bank((uint16_t) drc_rx_seg << 12);
+}
+
 static uint8_t tmpl_forms;      // (the count of forms a block of code in RAM starts with)
 __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t key) {
     for (;;) {
         if (code_top > CODE_LIMIT) {
-            if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u) flush();
-            else code_bank(code_seg + 0x1000);
+            // (an image: its translation is never thrown away - no room,
+            // the interpreter instead)
+            if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u) {
+                if (drc_aot) return 0;
+                flush();
+            } else code_bank(code_seg + 0x1000);
         }
         uint16_t h = hash(pc, key);
         blk_t __far *b = 0;
@@ -3207,13 +3671,20 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             if (!t->key || (t->pc == pc && t->key == key)) b = t;
         }
         if (!b) {
+            if (drc_aot) return 0;
             flush();
             continue;
         }
         blk_pc = pc;
         in_ram = key >= 0x8000;
-        sp_cart = gb.sp >= 0xA000 && gb.sp < 0xC000;
-        sp_wmap = gbc_wmap && gb.sp >= 0xD000 && gb.sp <= 0xE000;
+        tr_odd = !in_ram && (key & KEY_ODD);
+        sp_cart = (gb.sp >= 0xA000 && gb.sp < 0xC000) || (drc_aot == 2 && (aot_hint & 1));
+        // (the builder runs nothing: its stack is nowhere yet - the list's
+        // FB10h says where the game was seen to keep it. Link's Awakening
+        // DX's image, built for a stack below D000h, went through the
+        // routine at every PUSH, POP, CALL and RET: 31 frames a second
+        // where the plugin made 52)
+        sp_wmap = gbc_wmap && ((gb.sp >= 0xD000 && gb.sp <= 0xE000) || (drc_aot == 2 && (aot_hint & 16)));
         sp_rom = gb.sp < 0x3FFF ? 1 : gb.sp >= 0x4000 && gb.sp < 0x7FFF ? 2 : 0;
         cart_sure = drc_ram_ok == 1 && !drc_cart_unsure;
         es_ram = 0;
@@ -3242,7 +3713,11 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             nb.key = key;
             nb.off = code_top;
             nb.seg = code_seg;
+            if (aot_pass2 && (!b->key || b->off != nb.off || b->seg != nb.seg)) drc_aot_moved++;
             gbd_lin_put(DRC_TABLE_SEG, FP_OFF(b), &nb, sizeof(nb));
+            // (a block of the Game Boy's RAM: in every region's table, at
+            // a free place of each - their places are not the same)
+            if (in_ram && drc_rx_seg) aot_ram_entry(&nb, h);
         }
         if (pc < 0x8000) DRC_HAS[h >> 3] |= bit_of[h & 7];
         cold_off = in_ram;
@@ -3278,7 +3753,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         }
         gbd_lin_put(code_seg, first, (const uint8_t*) DRC_EBUF, code_top - first);
         drc_blocks++;
-        if (!in_ram) dyn_note(pc, key);
+        if (!in_ram && !tr_odd) dyn_note(pc, key);
         return b;
     }
 }
@@ -3311,7 +3786,9 @@ void gbd_run_frame(void) {
     // (the Color's work RAM banks: mapped from now on if the last frame
     // changed them often, gbf_hw.c; the blocks took D000h-DFFFh for the
     // rule's place)
-    if (gbc_wmap_check()) { flush(); drc_mflush = 1; }
+    // (not in an image, which is never translated again: it stays as it
+    // was built - tools/gb2wsc.py, the list's FB04h)
+    if (!drc_aot && gbc_wmap_check()) { flush(); drc_mflush = 1; }
     if (!drc_cartp) {
         // (the program keeps going to the cartridge's RAM through
         // pointers, 3000 times in 32 frames: everything again, with that
@@ -3320,7 +3797,7 @@ void gbd_run_frame(void) {
         // would be longer for nothing and translating them all again is a
         // third of a second.)
         static uint8_t fr;
-        if (drc_cart_req) {
+        if (drc_cart_req && !drc_aot) {
             drc_cartp = 1;
             flush();
             drc_mflush = 1;
@@ -3328,11 +3805,16 @@ void gbd_run_frame(void) {
     }
     while (!gb.frame_done) {
         if (drc_key0_break) {
-            // (the first ROM area has another bank: gbf_plat_map)
+            // (the first ROM area has another bank: gbf_plat_map. In an
+            // image nothing is thrown away: the table's keys say which
+            // bank a block is of)
             drc_key0_break = 0;
-            flush();
-            drc_mflush = 1;
+            if (!drc_aot) {
+                flush();
+                drc_mflush = 1;
+            }
         }
+        if (drc_cart_break && drc_aot) drc_cart_break = 0;
         if (drc_cart_break) {
             // (the cartridge's RAM is no longer what the blocks took it for)
             drc_cart_break = 0;
@@ -3389,6 +3871,23 @@ void gbd_run_frame(void) {
             }
             uint16_t pc = gb.pc;
             uint16_t key = pc < 0x4000 ? gb.rom0_bank + 1 : pc < 0x8000 ? gb.romx_bank + 1 : KEY_RAM;
+            // (an image at the speed it was not built for - Wario Land 3's
+            // first seven frames, before its switch to the double speed:
+            // the ROM's code translated now, as code in the RAM is, under
+            // the bank's key with bit 14 - blocks apart from the image's,
+            // their exits to addresses found as they run through here,
+            // translate; code in the RAM is the interpreter's then)
+            uint8_t odd = drc_aot == 1 && gb_dbl != aot_dbl;
+            if (odd) {
+                if (pc >= 0x8000) {
+                    drc_link = 0; drc_dlink = 0;
+                    to_gbf();
+                    gb_step();
+                    from_gbf();
+                    continue;
+                }
+                key |= KEY_ODD;
+            }
             blk_t __far *b = find(pc, key);
             if (b && key == KEY_RAM && !ram_same(b, pc)) {
                 // Code in RAM that is no longer the bytes translated. A
@@ -3436,6 +3935,7 @@ void gbd_run_frame(void) {
                         tmpl_forms = 0;
                         memset(tmpl_req, 0, 16);
                         if (drc_flushes != flushes) drc_link = 0;
+                        if (!b) goto aot_interp;
                         goto run;
                     }
                     memset(tmpl_req, 0, 16);
@@ -3468,12 +3968,38 @@ void gbd_run_frame(void) {
                     gbd_lin_put(FP_SEG(cnt), FP_OFF(cnt), &more, 1);
                 }
             }
+            if (!b && drc_aot && pc < 0x8000 && drc_rx_seg) {
+                // (an image: what was not translated before in the ROM is
+                // the interpreter's, an instruction at a time; code in
+                // the RAM is translated, in the code's last segment, as
+                // long as there is room)
+                // (gbcswan's image of one region, which holds some 2,300
+                // blocks of a game that may have 8,000: the ROM's code
+                // not in it is translated there too while there is room -
+                // Super Mario Bros. Deluxe's levels, not in a list made
+                // at its title, were 212,000 instructions the
+                // interpreter's in 900 frames, 5 frames a second. With
+                // regions, a block of the ROM would have to be in every
+                // region's table as the RAM's are: the interpreter's)
+            aot_interp:
+                drc_aot_miss++;
+                drc_link = 0; drc_dlink = 0;
+                to_gbf();
+                // (EI's delay and HALT's bug are the interpreter's to end:
+                // the next instruction is its too)
+                do {
+                    gb_step();
+                } while ((gb.ei_delay || gb.halt_bug) && !gb.halted && !gb.stopped && !gb.locked);
+                from_gbf();
+                continue;
+            }
             if (!b) {
                 uint16_t flushes = drc_flushes;
                 gb_phase = GB_PHASE_TRANS;
                 b = translate(pc, key);
                 gb_phase = GB_PHASE_DISP;
                 if (drc_flushes != flushes) drc_link = 0;
+                if (!b) goto aot_interp;
             }
         run:
             if (pc < 0x8000) {
@@ -3517,22 +4043,22 @@ void gbd_run_frame(void) {
                 uint8_t j[3];
                 uint16_t rel = stub_off[ST_LOOKUP / 3] - r;
                 j[0] = 0xE9; j[1] = rel & 0xFF; j[2] = rel >> 8;
-                gbd_lin_open(sg);
+                // (gbd_lin_put: into every region when the block is in
+                // a segment they all have)
                 if (pc < 0x8000) {
-                    _fmemcpy(MK_FP(0x1000, joff), jmp, jlen);
+                    gbd_lin_put(sg, joff, jmp, jlen);
                     if (drc_dlink_l == 2) {
-                        _fmemcpy(MK_FP(0x1000, r - 15), &key, 2);
+                        gbd_lin_put(sg, r - 15, &key, 2);
                     } else if (drc_dlink_l == 1) {
                         if (pc >= 0x4000)
-                            _fmemcpy(MK_FP(0x1000, r - 12), &key, 2);
-                        _fmemcpy(MK_FP(0x1000, r - 20), &pc, 2);
+                            gbd_lin_put(sg, r - 12, &key, 2);
+                        gbd_lin_put(sg, r - 20, &pc, 2);
                     } else {
-                        _fmemcpy(MK_FP(0x1000, r - 12), &pc, 2);
+                        gbd_lin_put(sg, r - 12, &pc, 2);
                     }
                 }
                 // (from now on the other addresses go by the tables)
-                _fmemcpy(MK_FP(0x1000, r - 3), j, 3);
-                gbd_lin_close();
+                gbd_lin_put(sg, r - 3, j, 3);
                 drc_dlink = 0;
             }
             if (drc_link) {
@@ -3564,6 +4090,7 @@ void gbd_run_frame(void) {
                 }
                 drc_link = 0;
             }
+            gbd_reg_sync();
             gb_phase = GB_PHASE_RUN;
             gbd_enter(b->off, b->seg);
             gb_phase = GB_PHASE_DISP;

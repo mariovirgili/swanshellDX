@@ -44,6 +44,11 @@ ROM_SIZES = [2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024]     # (the footer
 LIN_FIRST, LIN_BANKS = 0x74, 10          # PSRAM banks 74h-7Dh: the linear area's segments 4000h-D000h in the simulator
 HOME = 7                                 # (the plugin's own region: port C0h 7, banks 70h-7Fh)
 TAG_OFF, TAG_ON = b'GB2WSC1-TAG:off', b'GB2WSC1-TAG:on\0'
+# gbcswan (the Color's plugin, patch 468): the state it keeps is in PSRAM
+# banks of its own, outside the linear area - the internal RAM in 40h, the
+# work RAM's banks 1-7 in 43h (gb_map.h: GB_ST_BANK, GB_ST_BANK3) - and
+# they go into the image as sections of their own, copied back at the start
+EXTRA = []
 
 def build_date(data):
     m = re.search(rb'[A-Z][a-z]{2} [ \d]\d \d{4}\d\d:\d\d:\d\d', data)
@@ -61,6 +66,9 @@ def main():
     ap.add_argument('--regions', type=int, default=0, help='regions at least (a test: 2 splits even a small game)')
     ap.add_argument('--core', type=int, help='the blocks, of those given, the first area\'s segments are counted for (default: all)')
     ap.add_argument('--hints', type=int, default=0, choices=(0, 1, 2, 3), help='1: the stack is in the cartridge\'s RAM, 2: the cartridge\'s RAM through pointers all the time (GB2WSC.exe sees both in its run)')
+    ap.add_argument('--wmap', type=int, default=0, choices=(0, 1), help='gbcswan: 1 the work RAM\'s banks mapped (as a "GDYM" .dyn among those given says by itself)')
+    ap.add_argument('--double', type=int, default=0, choices=(0, 1), help='gbcswan: 1 the image built for the Color\'s double speed (as a list of tools/gb_scan.py --elf says by itself)')
+    ap.add_argument('--spmap', type=int, default=0, choices=(0, 1), help='gbcswan: 1 the stack in the work RAM\'s mapped banks, D000h-DFFFh (as a list of tools/gb_scan.py --elf says by itself)')
     ap.add_argument('--ro', type=int, default=0, choices=(0, 1), help='1: no exit keeps where it went first either (a test: code that is never written)')
     a = ap.parse_args()
 
@@ -74,18 +82,26 @@ def main():
         sys.exit('no aot_tag in the plugin (a plugin before GB2WSC?)')
     plugin = plugin.replace(TAG_OFF, TAG_ON)
     rom = open(a.rom, 'rb').read()
+    gbc = b'gbv_map88\0' in elf
+    if gbc: EXTRA[:] = [(0x40, 1), (0x43, 1)]
+    mapped = False      # (a played .dyn that says the work RAM's banks were mapped: "GDYM")
+    seen_h = 0          # (a list's own FFFFh, FB0nh: what tools/gb_scan.py's run saw, 4 mapped, 8 double speed, 16 the stack in the mapped banks)
 
     # the .dyn files' blocks, once each, in their order
     seen, blocks = set(), []
     n_first = 0         # (the first file's blocks: the ones that count most)
     for d in a.dyn:
         b = open(d, 'rb').read()
-        if b[:4] not in (b'GDY1', b'GDYA'):
+        if b[:4] not in (b'GDY1', b'GDYA') + ((b'GDYM',) if gbc else ()):
             sys.exit('%s: not a gbswan .dyn' % d)
+        if b[:4] == b'GDYM': mapped = True
         if (len(b) - 4) % 4:
             sys.exit('%s: cut short' % d)
         for i in range(4, len(b) - 3, 4):
             # (an older GDYA list's markers left out: the plan makes its own)
+            if b[i:i + 2] == b'\xff\xff' and b[i + 3] == 0xFB:
+                if gbc: seen_h |= b[i + 2] & 0x1C
+                continue
             if b[i:i + 2] == b'\xff\xff' and b[i + 3] >= 0xFC: continue
             if b[i:i + 4] not in seen:
                 seen.add(b[i:i + 4]); blocks.append(b[i:i + 4])
@@ -98,6 +114,16 @@ def main():
     else:
         tmp = tempfile.mkdtemp(prefix='gb2wsc')
 
+    if gbc:
+        # (gbcswan's image has one region yet - the frame's lists are in a
+        # segment of the linear area the other regions do not have: the
+        # blocks that fit the plugin's own seven segments, the first given)
+        cap = 7 * (int(SEG_ROOM * a.fill) // BLOCK)
+        if len(blocks) > cap:
+            print('gbcswan: one region, %d of the %d blocks given (the first)' % (cap, len(blocks)))
+            blocks = blocks[:cap]
+            n_first = min(n_first, cap)
+        if a.regions > 1: sys.exit('gbcswan: one region yet')
     rom_banks = (len(rom) + 0xFFFF) >> 16
     rom0 = [e for e in blocks if struct.unpack('<H', e[:2])[0] < 0x4000]
     banks = {}                          # (the second area's blocks by bank, in the order the banks come)
@@ -109,7 +135,8 @@ def main():
     for attempt in range(8):
         lst, regs, img_banks, planned, k, n0, core0, cap0 = regions_plan(rom0, banks, rom_banks, fill, a.regions, blocks, n_first, k_min, a.core, n0_max)
         # (FFFFh, FB00h + n: what a run of the game saw of the cartridge's RAM)
-        if a.hints: lst = [struct.pack('<HH', 0xFFFF, 0xFB00 | a.hints)] + lst
+        hints = a.hints | (4 if mapped or a.wmap else 0) | (8 if a.double else 0) | (16 if a.spmap else 0) | seen_h
+        if hints: lst = [struct.pack('<HH', 0xFFFF, 0xFB00 | hints)] + lst
         dyn = os.path.join(tmp, 'game.dyn')
         # ("GDYA": the builder's list - gb_main.c translates it all, nothing
         # taken for sure of the cartridge's RAM; FFFFh, FE00h + n: the blocks
@@ -172,7 +199,7 @@ def main():
     secs = sections(rom_banks, n, regs, k)
     assert secs is not None
     for at, to, cnt in secs:
-        src = HOME * 16 + to if to < 0x10 else to
+        src = HOME * 16 + to if to < 0x10 else to       # (a segment of the plugin's own region, or a PSRAM bank)
         img[at << 16:(at + cnt) << 16] = ps[src << 16:(src + cnt) << 16]
     for c0 in regs:
         if c0 != HOME and c0 * 16 + 4 < n:
@@ -212,7 +239,7 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio, k_min=0, core
     per_seg = int(SEG_ROOM * fill) // BLOCK
     # (all in the plugin's own region: seven segments, as milestone 1)
     if not force and len(flat) <= 7 * per_seg:
-        return flat, [], pow2(rom_banks + LIN_BANKS + 3), 0, 0, len(rom0), len(rom0), 0
+        return flat, [], pow2(rom_banks + LIN_BANKS + 3 + len(EXTRA)), 0, 0, len(rom0), len(rom0), 0
     # the first area's segments (every region's: k of the seven) against
     # the regions' own: the most blocks in
     # (first the blocks that count most - the first prio given: the run's,
@@ -244,7 +271,7 @@ def regions_plan(rom0, banks, rom_banks, fill, force, given, prio, k_min=0, core
     # Then above it, C0h 4 to 6, as many as the file has room to keep
     # (their own banks, copied up at the start).
     size = IMG_BANKS
-    if rom_banks + LIN_BANKS + 3 > size: sys.exit('the game is too big for an image of 4 MiB')
+    if rom_banks + LIN_BANKS + 3 + len(EXTRA) > size: sys.exit('the game is too big for an image of 4 MiB')
     low = [c for c in (1, 2, 3) if c * 16 + 4 >= rom_banks]
     high = [4, 5, 6]
     while high and sections(rom_banks, size, low + high + [HOME], k) is None: high.pop()
@@ -311,7 +338,7 @@ def sections(rom_banks, size, regs, k=0):
     game, before the description, but for the own banks of the regions
     inside the image. None: no room"""
     used = set(range(rom_banks)) | set(range(size - 3, size))
-    want = [(4, LIN_BANKS)]
+    want = [(4, LIN_BANKS)] + EXTRA
     for c0 in regs:
         if c0 == HOME: continue
         own = [(c0 * 16 + 4, 1), (c0 * 16 + 5 + k, 7 - k)]

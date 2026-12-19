@@ -196,6 +196,15 @@ def main():
         if r.returncode:
             sys.exit('the simulator failed:\n' + (r.stdout + r.stderr)[-2000:])
         counts['run'] = sum(put(e, 'r') for e in read_dyn(dyn))
+        # (gbcswan: how the game ran - most of its frames at double speed,
+        # the work RAM's banks mapped, the stack in them: the first entry,
+        # FFFFh, FB00h + 8, 4 and 16, for tools/gb2wsc.py; the plugin
+        # passes over it)
+        m = re.search(r'Color: double speed in (\d+) of (\d+) Game Boy frames, work RAM banks (\w+), stack at D000h-DFFFh in (\d+)', r.stdout)
+        if m:
+            seen = (8 if int(m.group(1)) * 2 > int(m.group(2)) else 0) | (4 if m.group(3) == 'mapped' else 0)
+            if (seen & 4) and int(m.group(4)) * 2 > int(m.group(2)): seen |= 16
+            if seen: out.insert(0, struct.pack('<HH', 0xFFFF, 0xFB00 | seen))
     if not a.no_static:
         roots = [(0x100, 0)] + [(v, 0) for v in (0x40, 0x48, 0x50, 0x58, 0x60)]
         # (a function reached only through a pointer - a table of them, an

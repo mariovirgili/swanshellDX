@@ -2836,6 +2836,7 @@ wrt_bank_al:
     mov di, sp
     mov di, [di]
     mov di, cs:[di]
+    call reg_switch             // (the block's own bytes read: now the region may move)
     cmp di, 0x4000
     jb 9b
     add sp, 2
@@ -2853,10 +2854,14 @@ wrt_bank_al:
     // (it has another bank), 0 no
     call s_cwrite
     cmp byte ptr [drc_must], 0
-    je 9b
+    jne 1f
+    call reg_switch             // (gbf_plat_map leaves the region to the block's way out)
+    jmp 9b
+1:
     mov di, sp
     mov di, [di]                // (where the call returns to: the word)
     mov di, cs:[di]             // the next instruction's address
+    call reg_switch
     cmp byte ptr [drc_must], 2
     jne 7f
     cmp di, 0x4000
@@ -2928,6 +2933,7 @@ bank0_set:
     mov [drc_segtab + 2], dx
     shr ax, 2
     out 0xD4, ax                // the ROM1 window's bank
+    call reg_switch             // (s_bank0: from a block of the first area, in every region)
     pop dx
 bank0_done:
     pop ax
@@ -3088,6 +3094,54 @@ far_no:
     jmp si
 
 // gbf_write(SI, drc_tmp), the registers kept
+// GB-AOT.md, regions: the region of the second ROM area's bank in view,
+// put in view (port C0h) - from a block of the first area (the same in
+// every region) or after the block's own bytes are read. Every register
+// and the flags kept
+reg_switch:
+    pushf
+    cmp byte ptr [drc_rx_seg], 0
+    jne 1f
+    popf
+    ret
+1:
+    push ax
+    push bx
+    mov bx, [gb + GB_ROMX]
+    xor bh, bh
+    mov al, [bx + 0xB700]       // AOT_REG
+    test al, al
+    jz 2f
+    cmp al, [drc_reg_c0]
+    je 2f
+    mov bl, al
+    and bl, 7                           // (LZ_OK, gb_drc.h)
+    cmp byte ptr [bx + 0xFC90], 0       // (drc_lz.ok: the region has its copy)
+    jne 3f
+    // (not yet: made now - gb_drc.c, gbd_aot_need)
+    push cx
+    push dx
+    push si
+    push di
+    push es
+    IA16_CALL gbd_aot_need
+    pop es
+    pop di
+    pop si
+    pop dx
+    pop cx
+    mov bx, [gb + GB_ROMX]
+    xor bh, bh
+    mov al, [bx + 0xB700]
+3:
+    mov [drc_reg_c0], al
+    out 0xC0, al
+2:
+    pop bx
+    pop ax
+    popf
+    ret
+
 s_cwrite:
     push ax
     push bx

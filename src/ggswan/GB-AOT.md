@@ -536,6 +536,84 @@ Game Boy frames within 1.5 seconds (2.3 with patch 455, 4.6 before);
 1,200 frames with keys and the run to the first level: every frame's
 hash as patch 451's and 455's images.
 
+## The Color: gbcswan's image, one region (patch 468)
+
+`tools/gb2wsc.py` given gbcswan's ELF and plugin makes a `.wsc` of a
+Color game the same way: milestones 1, 3 and 4.1 and the start of patches
+455 and 459, brought to `src/ggswan/gbc`. What is the Color's own:
+
+- **The state.** The image's first state has, besides the internal RAM
+  and the cartridge's RAM, PSRAM banks 40h and 43h (the internal RAM's
+  copy and the work RAM's banks): two more sections, copied at the start
+  with the tables, never later.
+- **Where the builder's notes are.** gbswan's were at 9C00h-9DFFh, which
+  is the Color's second bank of patterns: `AOT_REG` at B700h (the cold
+  code's last 256 bytes), `AOT_WANT` on the maps' waiting list (not used
+  while the builder runs), `drc_lz`, `drc_reg_list`, the sections' list
+  and the builder's two tables at FC90h-FDFFh - the C data ends at 0E00h.
+- **How the game runs, said by the list** (`FFFFh, FB00h + n`, the first
+  entry; `tools/gb_scan.py --elf` writes it from what its run saw, the
+  simulator's "Color:" line; `--wmap`, `--double`, `--spmap` by hand).
+  The builder runs nothing, so what the plugin finds out by running has
+  to be told: 4 the work RAM's banks mapped (the plugin maps them after
+  counting SVBK's changes and translates everything again); 8 the double
+  speed, the blocks' cycles counted half (`aot_dbl`); 16 the stack in the
+  mapped banks (`sp_wmap`: without it Link's Awakening DX's image went
+  through the routine at every PUSH, POP, CALL and RET, 31 frames a
+  second where the plugin made 52).
+- **The other speed.** A game at the double speed runs its first frames
+  at the normal one (Wario Land 3: seven). The image's blocks would count
+  those wrong; through the interpreter they took nine seconds. They are
+  translated as they come, into the last code segment, under the bank's
+  key with bit 14 (`KEY_ODD`): blocks apart from the image's, joined to
+  each other by the dispatcher, their exits to addresses found as they
+  run through the dispatcher (the routines' tables would find the image's
+  block). Code in the Game Boy's RAM is the interpreter's then.
+- **What the list has not.** One region holds some 2,300 blocks; a 1 MiB
+  game's static walk finds 8,000 and more, and `gb2wsc.py` keeps the
+  first that fit (the run's, then the walk's by bank). The ROM's code
+  not in the image is translated at run time into the last segment
+  while there is room, as the RAM's is - not the interpreter's as in
+  gbswan's image, where the regions hold everything. Super Mario Bros.
+  Deluxe's levels were 212,000 instructions the interpreter's in 900
+  frames, 5 frames a second.
+- **A fault of the plugin's seen against the image.** LD (nn), A to the
+  cartridge's registers (and the generic way to an I/O register) could
+  leave the block for the dispatcher without the cycles of the
+  instructions before it: 28 lost in R-Type DX's routine that ends with
+  the RAM turned off, where the image - which does not leave there -
+  counted them. Taken off before the call now (gbcswan only; gbswan has
+  the same code).
+
+Not yet: more regions (the frame's lists are in segment D000h of the
+linear area, which only the plugin's own region has) and so the games
+whose code does not fit one; `GB2WSC.exe` (the C# tool) for the Color;
+a game that changes speed as it plays (its other speed's blocks fill the
+last segment once and stay); ROMs of 4 MiB (the image would be 8).
+
+Measured (simulator, 900 Game Boy frames with keys, the image against
+the cold plugin of the same build, nine hashes a frame - the video
+memory's two banks, the work RAM in view and all its banks, the
+sprites, the high RAM, both palettes, the I/O registers):
+
+| game | speed, RAM | frames unlike | WonderSwan frames, image / plugin |
+|---|---|---|---|
+| Tetris DX | normal, copied | 0 | 1,499 / 1,954 |
+| R-Type DX | normal, copied | 400, the high RAM only: bytes below the stack | 1,574 / 1,722 |
+| Wario Land 3 | double, mapped | 5, in the first 21 | 2,198 / 2,430 |
+| Super Mario Bros. Deluxe | double, mapped | 2 | 1,897 / 2,271 |
+| Link's Awakening DX | double, mapped, stack there | 871 (below) | 1,633 / 2,198 |
+
+Link's Awakening DX: the vertical blank's interrupt is taken at a
+block's end, and the image's blocks are not the plugin's - 3 cycles
+apart at frame 12 (`GBRUN_ENTER`), and the game's random numbers take
+the time in. The work RAM and the sprites differ from frame 30 on; the
+picture is the same at frames 600 and 899. The plugin given the list as
+a `.dyn` is the cold plugin but for 4 frames of the first 80.
+(R-Type DX and Wario Land 3 were run before the patch's last two
+changes - the stack's hint, the ROM's code at run time - which their
+images do not use: no miss, no stack there.)
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

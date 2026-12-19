@@ -70,6 +70,9 @@ void gbf_plat_map(void) {
     drc_keyx = gb.romx_bank + 1;
     drc_hash0 = drc_key0 << 5;      // (their part of the table's hash)
     drc_hashx = drc_keyx << 5;
+    // (an image's regions: the bank's, unless a block runs - gb_drc_asm.s
+    // does it there, where the block's own code is no longer needed)
+    if (gb_phase != GB_PHASE_RUN) gbd_reg_sync();
     gbf_plat_ram();
     // the write that changes the second ROM area's bank (gb_drc_asm.s:
     // s_wrt): 2000h up to drc_mbc_top (its high byte), the bits of the
@@ -517,6 +520,7 @@ static void hw_test(uint16_t old_mask) {
 static FATFS fs;
 static FIL fp;
 static char rom_path[PATH_SIZE];
+static uint16_t cfg_dot;       // (cfg_ext: where rom_path's extension begins)
 
 /*
  * The linear area (the plugin's own code, the recompiler's memory, a state
@@ -717,6 +721,7 @@ static void state_path(void) {
 static void cfg_io_end(void);
 static void state_save(void) {
     ia16_disable_irq();
+    gbd_reg_home();     // (an image's regions: segment D000h is the plugin's own region's)
     gbd_ps_put(GB_ST_BANK, 0x0040, MK_FP(0x0000, 0x0040), 0xFFC0);
     // the cartridge's RAM and the PSRAM are both reached through the RAM
     // window: 2 KiB at a time through the internal RAM (ST_BUF: as it was,
@@ -752,13 +757,33 @@ static void state_save(void) {
 }
 
 static void refresh_set(uint8_t mode);
+// aot: the state a .wsc made by tools/gb2wsc.py brings, with the
+// translation it was taken with (the banks put back by aot_copy): nothing
+// translated is forgotten then, and no .dyn read
+static void state_load_x(uint8_t aot);
 static void state_load(void) {
-    if (st_mark_get() != ST_MAGIC) {
+    state_load_x(0);
+}
+static void state_load_x(uint8_t aot) {
+    // (a .wsc's state has no mark: its description says it is there)
+    if (!aot && st_mark_get() != ST_MAGIC) {
         gbv_note(FS("NONE"));
         return;
     }
-    // (REFRESH and SCREEN are the console's as they are now, not the state's)
+    // (this console's linear area, not the simulator's: aot)
+    uint16_t lin_hi = drc_lin_hi, lin_mask = drc_lin_mask;
+    // (REFRESH and SCREEN are the console's as they are now, not the
+    // state's - but an image's, which starts with the ones it was built with)
     uint8_t r_mode = refresh_mode, r_ips = refresh_ips;
+    // (an image's state of the player's: the code translated since it was
+    // kept - the Game Boy's RAM's - stays, and so does where the next
+    // block goes)
+    uint8_t keep_pos = !aot && drc_aot;
+    uint16_t pos_seg, pos_top;
+    gbd_code_pos(&pos_seg, &pos_top, 0);
+    struct drc_lz_t lz = drc_lz;      // (the regions copied so far: the console's, not the state's)
+    gbd_reg_home();     // (an image's regions: the plugin's own region in view)
+    uint8_t c0_now = drc_reg_c0;    // (the region in view: the console's, not the state's)
     ia16_disable_irq();
     // (FatFs's volume is the card's as it is now, not as it was)
     gbd_lin_put(DYN_LSEG, ST_KEEP_OFF, &fs, sizeof(fs));
@@ -775,8 +800,9 @@ static void state_load(void) {
     gbd_lin_close();
     gbd_dyn_n = dyn_n;
     // the cartridge's RAM: PSRAM and SRAM are both behind the RAM window,
-    // so 2 KiB at a time through ST_BUF, then ST_BUF itself again
-    for (uint16_t off = 0; off < 0x8000; off += 0x800) {
+    // so 2 KiB at a time through ST_BUF, then ST_BUF itself again. Not
+    // for a .wsc's: the menu has put the game's save there
+    for (uint16_t off = 0; off < 0x8000 && !aot; off += 0x800) {
         gbd_ps_get(GB_ST_BANK2, off, ST_BUF, 0x800);
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
         outportw(WS_CART_EXTBANK_RAM_PORT, 0);
@@ -791,8 +817,15 @@ static void state_load(void) {
         } else gbd_ps_put(GB_WRAMX_BANK, off, ST_BUF, 0x800);
     }
     gbd_ps_get(GB_ST_BANK, (uint16_t) ST_BUF, ST_BUF, 0x800);
+    if (aot) {
+        drc_lin_hi = lin_hi;
+        drc_lin_mask = lin_mask;
+    }
+    if (keep_pos) gbd_code_pos(&pos_seg, &pos_top, 1);
+    drc_lz = lz;
+    drc_reg_c0 = c0_now;
     gbf_plat_map();
-    gbd_flush();
+    if (!aot && !drc_aot) gbd_flush();     // (an image's translation is never thrown away)
     gb_sound_resync();          // (its record of the sound ports is the saved one: write them all again)
     st_req = 0;
     st_held = 2;
@@ -802,11 +835,23 @@ static void state_load(void) {
     exit_held = 0;
     ia16_enable_irq();
     gbv_pat_dirty = 1;          // (the sprites' copies compared with their tiles again)
-    refresh_ips = r_ips;
-    refresh_set(r_mode);        // (the ports and the line interrupt for it: the state brought back the variables only)
-    dyn_read(1);    // (the .dyn's blocks translated again: the state's load threw them away)
+    if (!aot) { refresh_mode = r_mode; refresh_ips = r_ips; }
+    refresh_set(refresh_mode);  // (the ports and the line interrupt for it: the state brought back the variables only)
+    if (aot) {
+        // (the state was taken with a file's path, in the simulator: this
+        // .wsc has none - no file is written or read)
+        rom_path[0] = 0;
+        cfg_dot = 0;
+        // (FatFs's own record of the simulator's volume: none here - every
+        // file call answers "not enabled", none reaches the card)
+        f_mount(0, "", 0);
+        // (and START + B shows NONE until a state of the player's is kept:
+        // the one in the image has the simulator's cartridge RAM)
+        st_mark(0);
+    }
+    if (!aot) dyn_read(1);    // (the .dyn's blocks translated again: the state's load threw them away)
     gbv_resync();
-    gbv_note(FS("LOAD"));
+    if (!aot) gbv_note(FS("LOAD"));
 }
 
 void gb_frame_keys(void) {
@@ -1054,7 +1099,6 @@ static uint8_t cfg_valid(const struct cfg *c) {
 }
 // rom_path is the state's (.st0, state_path): its extension made "cfg"
 // and back again
-static uint16_t cfg_dot;
 static void cfg_ext(uint8_t on) {
     if (!cfg_dot) {
         for (uint16_t n = 0; rom_path[n]; n++)
@@ -1115,14 +1159,30 @@ static uint8_t dyn_read_one(const char *path, uint8_t again, uint8_t go, uint8_t
     unsigned int br;
     if (f_open(&fp, path, FA_READ | FA_OPEN_EXISTING) != FR_OK) return go;
     if (f_read(&fp, b, 4, &br) == FR_OK && br == 4 && !memcmp(b, dyn_magic, 3)
-        && (b[3] == dyn_magic[3] || (b[3] == 'M' && gb_cgb))) {
+        && (b[3] == dyn_magic[3] || (b[3] == 'M' && gb_cgb) || b[3] == 'A')) {
+        if (b[3] == 'A') {
+            // (a whole game's blocks for an image: GB-AOT.md, tools/gb2wsc.py.
+            // Nothing taken for sure of the cartridge's RAM: no flush will
+            // set a block right in the image)
+            drc_aot = 2;
+            drc_cart_unsure = 1;
+        }
         while (f_read(&fp, b, 128, &br) == FR_OK && br >= 4) {
             // (the card's driver moves the windows: the translator reads
             // the game's code through them)
             cfg_io_end();
-            // (the blocks marked seen and put in the list of those
-            // waiting - gb_drc.c, gbd_dynq_start)
-            gbd_dynq_add(b, br / 4);
+            if (!drc_aot) {
+                // (the plugin: the blocks marked seen and put in the list
+                // of those waiting - gb_drc.c, gbd_dynq_start)
+                gbd_dynq_add(b, br / 4);
+                continue;
+            }
+            // (the builder of an image: every block now, in the list's order)
+            for (uint16_t i = 0; i + 4 <= br; i += 4) {
+                uint16_t pc = b[i] | (b[i + 1] << 8), key = b[i + 2] | (b[i + 3] << 8);
+                if (!again) gbd_dyn_seed(pc, key);
+                if (go) go = gbd_dyn_pre(pc, key);
+            }
         }
     }
     f_close(&fp);
@@ -1416,6 +1476,10 @@ static void menu_run(void) {
                     : item == MI_PAGE_STATES ? MP_STATES : item == MI_PAGE_OPTIONS ? MP_OPTIONS : MP_ABOUT;
                 sel = 0;
             } else if (item == MI_SAVE || item == MI_LOAD) {
+    // (the menu turned the WonderSwan's channels off, and the sound writes a
+    // port only when its value changes: silent until the game's channels
+    // changed - a new scene. Every port written again at the next frame)
+    gb_sound_resync();
                 if (!(p & WS_KEY_A)) continue;
                 st_req = item == MI_SAVE ? 1 : 2;   // (gb_emulate, the menu closed)
                 break;
@@ -1553,6 +1617,94 @@ static void bezel_load(void) {
     gbv_bezel_n = h.n;
 }
 
+/* ---- GB2WSC: the game and its translation in a .wsc of their own ----
+ * tools/gb2wsc.py runs this plugin (its .elf, in the simulator) on a
+ * game with the whole game's blocks (a "GDYA" list: dyn_read_one,
+ * drc_aot 2), keeps a state before the game's first instruction
+ * (gb_emulate: with all of them translated)
+ * and writes a .wsc: the game's ROM from its start (PSRAM bank 0, where
+ * load_rom puts it), the banks of that state and of the translation (the
+ * linear area's segments 4000h-D000h) after it, a description in the bank
+ * before this plugin's own two, and this plugin at the end with aot_tag
+ * set. Started as any .wsc, the plugin finds the description there: no
+ * path, no card - the banks put back where they were and the state
+ * brought back with what was translated; nothing in the ROM is
+ * translated again then (drc_aot 1: gb_drc.c). Only with the same build (the
+ * state's head), and only from that .wsc's own copy of the plugin
+ * (aot_tag: the PSRAM keeps an old .wsc's banks when the plugin is
+ * started from the menu after it). GB-AOT.md. */
+static const volatile char __far aot_tag[16] = "GB2WSC1-TAG:off";   // (":on" in a .wsc: tools/gb2wsc.py)
+#define AOT_SECS 16
+static uint8_t aot_n;                   // sections: 0 not a .wsc of these
+#define aot_sec ((uint8_t (*)[3]) 0xFCD0)   // (a fixed place of the internal RAM: gb_drc.h)    // the image's bank, the linear area's segment (2-Dh) or a PSRAM bank (40h-6Fh: a region's above the image), banks; in pieces (gb2wsc.py, sections)
+#define aot_size (*(uint32_t*) 0xFDA8)   // the game's ROM (a fixed place)
+static void aot_find(uint16_t banks) {
+    aot_n = 0;
+    // (the image's variables at fixed places: no C start-up clears them)
+    memset((void*) 0xFC90, 0, 0x70);
+    memset((void*) 0xFDA0, 0, 0x20);
+    if (aot_tag[12] != 'o' || aot_tag[13] != 'n' || banks < 16 || banks > 128) return;
+    outportw(WS_CART_EXTBANK_ROM0_PORT, banks - 3);
+    const uint8_t __far *d = MK_FP(0x2000, 0);
+    uint8_t h[16];
+    state_head(h);
+    uint8_t n = d[28];
+    if (_fmemcmp(d, "GB2WSC1", 8) || _fmemcmp(d + 8, h, 16) || !n || n > AOT_SECS) return;
+    uint32_t size = *(const uint32_t __far *) (d + 24);
+    uint16_t rom_banks = (uint16_t) ((size + 0xFFFFul) >> 16);
+    // (each section after the game, before the description, into the
+    // linear area below this plugin's code)
+    for (uint8_t i = 0; i < n; i++) {
+        const uint8_t __far *e = d + 29 + i * 3;
+        if (e[0] < rom_banks || !e[2] || e[0] + e[2] > banks - 3) return;
+        // (a region's: above the image, below the plugin's own region)
+        if (e[1] >= 0x10 ? e[1] < banks || e[1] + e[2] > 0x70 : e[1] < 2 || e[1] + e[2] > 0xE) return;
+    }
+    if (!size || rom_banks > banks - 3) return;
+    aot_size = size;
+    _fmemcpy(aot_sec, d + 29, n * 3);
+    aot_n = n;
+}
+// the sections' banks where they were, 32 KiB at a time from the ROM
+// window to the linear area's bank through the RAM window
+// late (patch 459): the banks left in the file for now - the code of the
+// regions above the image, copied when a region is first wanted or while
+// the frames wait (gb_drc.c, gbd_aot_need). Copied here: the plugin's own
+// region's, and every region's table (written at run time for the code
+// in the Game Boy's RAM, aot_ram_entry)
+static uint8_t aot_copy(uint8_t (*late)[2]) {
+    uint8_t n = 0;
+    ia16_disable_irq();
+    for (uint8_t i = 0; i < aot_n; i++)
+        for (uint8_t b = 0; b < aot_sec[i][2]; b++) {
+            uint8_t src = aot_sec[i][0] + b, dst = aot_sec[i][1] + b;
+            // (gbcswan: the state's banks, 40h and 43h, are no region's: now)
+            if (dst >= 0x10 && (dst & 0xF) > (DRC_TABLE_SEG >> 12) && n < AOT_LATE) {
+                late[n][0] = src; late[n][1] = dst;
+                n++;
+                continue;
+            }
+            outportw(WS_CART_EXTBANK_ROM0_PORT, src);
+            if (dst >= 0x10) gbd_bank_open(dst);
+            else gbd_lin_open((uint16_t) dst << 12);
+            _fmemcpy(MK_FP(0x1000, 0), MK_FP(0x2000, 0), 0x8000);
+            _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(0x2000, 0x8000), 0x8000);
+            gbd_lin_close();
+        }
+    ia16_enable_irq();
+    return n;
+}
+// the game's header, from the ROM already in the PSRAM
+static void aot_rom(void) {
+    uint8_t *buf = (uint8_t*) 0x6000;
+    outportw(WS_CART_EXTBANK_ROM0_PORT, 0);
+    _fmemcpy(buf, MK_FP(0x2000, 0), 0x200);
+    uint8_t err = gb_cart_header(buf, aot_size);
+    if (err) fail(FS("GB2WSC ROM"), err);
+    if (gb.rom_banks > rom_max_banks) fail(FS("ROM TOO BIG"), aot_size);
+    if (gb.ram_banks > 4) fail(FS("RAM OVER 32 KB"), gb.ram_banks);
+}
+
 void gb_emulate(void) {
     gbf_reset();
     gbd_init();
@@ -1562,6 +1714,29 @@ void gb_emulate(void) {
     bezel_load();   // (the border's bezel, if the card has one: patch 391)
     gbv_sides();
     dyn_load();     // (the blocks of the last times, translated now: patch 382)
+    if (aot_n) {
+        // (GB2WSC: the translation and the state the .wsc has)
+        // (the list on the stack: the state brings back the internal RAM)
+        uint8_t late[AOT_LATE][2];
+        uint8_t late_n = aot_copy(late);
+        state_load_x(1);
+        drc_aot = 1;        // (the builder's 2 came back with the state)
+        drc_reg_c0 = drc_lin_hi >> 4;   // (in view now: the plugin's own region)
+        gbd_aot_replicate(late, late_n);
+        gbd_reg_sync();
+    }
+    if (drc_aot == 2) {
+        gbd_aot_built();
+        // (GB-AOT.md, milestone 4.1: the second pass has to put every
+        // block where the first did - the joined exits say where)
+        if (drc_aot_moved) fail(FS("AOT LAYOUT"), drc_aot_moved);
+    }
+    // (tools/gb2wsc.py: the state of a .wsc kept here, before the game's
+    // first instruction - the simulator asks for it)
+    if (st_req == 1) {
+        st_req = 0;
+        state_save();
+    }
     uint8_t dyn_again = 0;
     for (;;) {
         gbd_run_frame();
@@ -1628,6 +1803,14 @@ int main(void) {
     text_print(FS("GBCSWAN"));
     text_dec(FS("PATCH"), GGSWAN_PATCH);
 
+    aot_find((old_mask & NILE_SEG_MASK_ROM_MASK) + 1);
+    if (aot_n) {
+        // (a .wsc of GB2WSC: rom_path stays empty - no file is looked for)
+        text_print("GB2WSC");
+        aot_rom();
+        gb_run();
+        return 0;
+    }
     // the path of the .gb file, left by the menu in the IPC area
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, NILE_SEG_RAM_IPC);

@@ -12,6 +12,9 @@
     .arch   i186
     .code16
     .intel_syntax noprefix
+// (gb_drc.c: at fixed places of the internal RAM, patch 468)
+    .set i_live, 0xFDB0
+    .set i_fa, 0xFDD8
 
     .section .text, "ax"
 
@@ -447,7 +450,7 @@ scf_put:
     jnz scf_end
     cmp byte ptr [in_ram], 0
     jne scf_ram
-    cmp di, 6
+    cmp di, [scan_min]
     jb scf_loop
     cmp si, 0x8000
     jae scf_loop

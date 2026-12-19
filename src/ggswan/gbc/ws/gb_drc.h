@@ -64,6 +64,45 @@ extern uint16_t drc_key0, drc_keyx;     // the table's key of the ROM bank at 00
 extern uint16_t drc_hash0, drc_hashx, drc_tseg;     // the keys' part of the table's hash; the table's segment
 extern uint8_t drc_must, drc_ram_ok;
 extern uint8_t drc_cart_assumed, drc_cart_break, drc_cart_unsure;
+#define AOT_REG ((uint8_t*) 0xB700)  // GB-AOT.md: by ROM bank, the port C0h value of the region with its blocks (0: none)
+extern uint8_t drc_rx_seg, drc_reg_c0, drc_reg_n;
+extern uint16_t drc_aot_drop, drc_aot_added, drc_aot_moved;
+void gbd_reg_sync(void);
+void gbd_bank_open(uint16_t bank);  // the RAM window on a PSRAM bank (gbd_lin_close after)
+void gbd_aot_replicate(const uint8_t (*late)[2], uint8_t n);
+// (patch 455: a region's copy of what every region has, made when it is
+// first wanted or a piece at a time before - gb_drc.c, gbd_aot_replicate.
+// Kept through a state's load: gb_main.c)
+#define AOT_LATE 24         // (three regions above the image, seven banks of their own code each at most)
+struct drc_lz_t {
+    uint8_t ok[8];      // by port C0h's value: the region has its copy
+    uint8_t left;       // regions without one yet (0: nothing to do)
+    uint8_t c0, i;      // the pieces' region, its segment (lz_seg)
+    uint16_t off;       // and how far in it
+    // (patch 459) the image's banks not copied at the start: the code of
+    // the regions above the image - the file's bank, the PSRAM bank it
+    // goes to (0: done)
+    uint8_t late_n, late[AOT_LATE][2];
+};
+// (patch 468, gbcswan) At fixed places of the internal RAM, not in the C
+// data, which ends at 0E00h (the Game Boy's OAM) and had 9 bytes left:
+// FC90h-FCFFh, between the frame's changes (GB_RAW, to FC8Fh) and the OAM
+// kept (FD00h), and FDA0h on after it. Cleared by gb_main.c, aot_find.
+// gb_drc_asm.s has drc_lz's address as a number (reg_switch).
+#define drc_lz (*(struct drc_lz_t*) 0xFC90)
+#define drc_reg_list ((uint8_t*) 0xFDA0)    // 8
+// (a region's place in ok: port C0h's value is 1 to 6 for the regions made
+// and 3Fh for the plugin's own, the linear area as the menu leaves it -
+// its low three bits, 7. Patch 455 used the value itself: a byte 63 past
+// drc_lz was written for the plugin's own region)
+#define LZ_OK(c0) drc_lz.ok[(c0) & 7]
+void gbd_aot_need(void);
+void gbd_aot_idle(void);
+void gbd_aot_built(void);
+void gbd_reg_home(void);            // the plugin's own region in view (the state's segment D000h)           // the builder's end: the RAM's code into the last segment       // an image's start: what all regions have the same, into each            // the region of the bank in view, in view
+extern uint8_t drc_aot;            // GB-AOT.md: 2 building an image, 1 running one
+extern uint32_t drc_aot_miss;
+void gbd_code_pos(uint16_t *seg, uint16_t *top, uint8_t set);    // (the code's next place: read, or set)      // (the image's instructions run by the interpreter)
 extern uint16_t drc_cart_breaks;
 extern uint8_t drc_mbc_and, drc_mbc_z1, drc_p1_tab[4];
 extern uint16_t drc_mbc_top, drc_mbc_lo, drc_mbc_or, drc_mbc_hi, drc_bank_mask;

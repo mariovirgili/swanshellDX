@@ -337,6 +337,8 @@ def h_sd(uc, addr, size, name):
         if not st.get('gbv_armed', True): return
         st['gbv_armed'] = False
         st['gbframes'] += 1
+        if GBC and uc.mem_read(syms['gb_dbl'] & 0xFFFF, 1)[0]: st['dblframes'] = st.get('dblframes', 0) + 1
+        if GBC and 0xD000 <= int.from_bytes(uc.mem_read((syms['gb'] & 0xFFFF) + 8, 2), 'little') <= 0xE000: st['spdframes'] = st.get('spdframes', 0) + 1
         if os.environ.get('GBRUN_SCROLL'): print('G %d scx %d ws %d line %d' % (st['gbframes'], iram.raw[0x0F43 if GBC else 0x9F43], st['frame'], st['line']))
         if FHASH:
             # GBRUN_FHASH=file: the Game Boy's memory at each of its frames' ends (to find where two runs part)
@@ -812,6 +814,13 @@ if os.environ.get('GBRUN_ENTER'):
         m = uc.mem_read(syms['gb'] & 0xFFFF, 12)
         print('E %d pc=%04X pos=%d line=%d cyc=%d' % (st['gbframes'], m[10] | m[11] << 8, pos, pos // 114, r('gbf_cyc', 2, True)))
     uc.hook_add(UC_HOOK_CODE, h_en, None, syms['gbd_enter'], syms['gbd_enter'])
+    # (and the interpreter's instructions, "S": gb_step)
+    def h_es(uc, addr, size, _):
+        if not e0 <= st['gbframes'] <= e1: return
+        r = lambda n, k=2, sg=False: int.from_bytes(uc.mem_read(syms[n] & 0xFFFF, k), 'little', signed=sg)
+        m = uc.mem_read(syms['gb'] & 0xFFFF, 12)
+        print('S %d pc=%04X gbf_cyc=%d' % (st['gbframes'], m[10] | m[11] << 8, r('gbf_cyc', 2, True)))
+    uc.hook_add(UC_HOOK_CODE, h_es, None, syms['gb_step'], syms['gb_step'])
 if os.environ.get('GBRUN_TRANS'):
     # GBRUN_TRANS=frame: from that Game Boy frame on, every block translated:
     # its address, is it code in RAM, the ROM banks' keys, flushes so far
@@ -1173,6 +1182,9 @@ if GBTIME:
     # (the translator's work: the same blocks, byte for byte, from two builds?)
     if os.environ.get('GBRUN_CODEDUMP'): open(os.environ['GBRUN_CODEDUMP'], 'wb').write(b''.join(bytes(psram[LB(i)].raw) for i in range(4, 0xD)))
     print('translated: table %08X code %08X' % (zlib.crc32(bytes(psram[LB(4)].raw)), zlib.crc32(b''.join(bytes(psram[LB(i)].raw) for i in range(5, 0xD)))))
+    if GBC:
+        # (tools/gb_scan.py reads this line: what an image is built for)
+        print('Color: double speed in %d of %d Game Boy frames, work RAM banks %s, stack at D000h-DFFFh in %d' % (st.get('dblframes', 0), st['gbframes'], 'mapped' if uc.mem_read(syms['gbc_wmap'] & 0xFFFF, 1)[0] else 'copied', st.get('spdframes', 0)))
     if 'drc_aot_miss' in syms and syms.get('drc_aot') is not None:
         _m = int.from_bytes(uc.mem_read(syms['drc_aot_miss'] & 0xFFFF, 4), 'little')
         _a = uc.mem_read(syms['drc_aot'] & 0xFFFF, 1)[0]
