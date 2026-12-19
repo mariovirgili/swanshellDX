@@ -300,6 +300,11 @@ s_lookup:
 // (Donkey Kong Land, R-Type II and Race Drivin' go through code in RAM
 // tens of times a frame; each was a round through C.)
 s_lookup_ram:
+    // (at the speed the blocks are not for, the first form's key is
+    // BFFFh, gb_drc.c: the dispatcher's)
+    cmp byte ptr [drc_kodd + 1], 0
+    jne 9b
+    nop                         // (the routines' size even)
     cmp si, 0xC000
     jb 9b
     mov di, si
@@ -2818,6 +2823,7 @@ wrt_bank_al:
     mov [gb + GB_ROMX], ax
     mov dx, ax
     inc dx
+    or dx, [drc_kodd]           // (the other speed's keys: gb_drc.c, kodd_set; the hash drops the bit)
     mov [drc_keyx], dx
     shl dx, 5
     mov [drc_hashx], dx
@@ -2921,6 +2927,7 @@ bank0_set:
     mov [gb + GB_ROMX], ax
     mov dx, ax
     inc dx
+    or dx, [drc_kodd]           // (the other speed's keys: gb_drc.c, kodd_set; the hash drops the bit)
     mov [drc_keyx], dx
     shl dx, 5
     mov [drc_hashx], dx

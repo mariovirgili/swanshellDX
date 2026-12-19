@@ -431,6 +431,10 @@ if os.environ.get('GBRUN_TRLOG'):
             trc[(pc, bk if 0x4000 <= pc < 0x8000 else 0)] += 1; trn[0] += 1
     def h_flush_(uc, addr, size, _):
         if st['gbframes'] >= _trf: trc[('flush', 0)] += 1
+        # (and why, as far as the plugin's own notes say: the return address too)
+        sp = uc.reg_read(UC_X86_REG_SP); ss = uc.reg_read(UC_X86_REG_SS)
+        ret = int.from_bytes(uc.mem_read(ss * 16 + sp, 2), 'little')
+        print('FLUSH %d from %04X %s' % (st['gbframes'], ret, ' '.join('%s=%d' % (n_, iram.raw[syms[n_] & 0xFFFF]) for n_ in ('drc_cart_breaks', 'drc_cartp', 'drc_cart_unsure', 'gbc_wmap', 'gb_dbl', 'drc_spd_fixed', 'drc_flushes') if n_ in syms)))
     uc.hook_add(UC_HOOK_CODE, h_tr_blk, None, syms['translate_block'], syms['translate_block'])
     if 'flush' in syms: uc.hook_add(UC_HOOK_CODE, h_flush_, None, syms['flush'], syms['flush'])
     import atexit

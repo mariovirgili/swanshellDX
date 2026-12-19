@@ -97,6 +97,10 @@ struct drc_lz_t {
 // drc_lz was written for the plugin's own region)
 #define LZ_OK(c0) drc_lz.ok[(c0) & 7]
 void gbd_aot_need(void);
+void gbd_keep(uint16_t *v, uint8_t set);
+extern uint8_t drc_spd_fixed, drc_cartp;
+extern uint16_t drc_kodd;            // 4000h while the Color runs at the speed the blocks are not for: in every key
+void gbd_speed_fix(void);            // the blocks counted for the double speed from now on (a list says so)
 void gbd_lists_made(uint16_t off);   // gbcswan: a list of the frame made (gb_video.c): the regions' copies
 void gbd_aot_idle(void);
 void gbd_aot_built(void);

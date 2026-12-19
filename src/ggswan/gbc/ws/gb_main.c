@@ -58,16 +58,18 @@ void gbf_plat_map(void) {
     drc_segtab[1] = 0x3000 + (gbf_romx_off >> 4) - 0x400;
     // (the first ROM area's bank has changed: MBC1's mode. s_exit_dyn's
     // small table for that area has no bank in it)
-    if (drc_key0 != gb.rom0_bank + 1) {
+    // (drc_kodd: the keys of the blocks of the other speed, gb_drc.c)
+    uint16_t k0 = (gb.rom0_bank + 1) | drc_kodd;
+    if (drc_key0 != k0) {
         memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
         // (and the blocks' own jumps to addresses there - the joined
         // exits, and from patch 192 the exits that remember where they
         // went - have no bank in them either: everything translated is
         // forgotten, gbd_run_frame)
-        drc_key0_break = 1;
+        drc_key0_break |= 1;
     }
-    drc_key0 = gb.rom0_bank + 1;
-    drc_keyx = gb.romx_bank + 1;
+    drc_key0 = k0;
+    drc_keyx = (gb.romx_bank + 1) | drc_kodd;
     drc_hash0 = drc_key0 << 5;      // (their part of the table's hash)
     drc_hashx = drc_keyx << 5;
     // (an image's regions: the bank's, unless a block runs - gb_drc_asm.s
@@ -617,8 +619,20 @@ static uint8_t exit_held;
  * Kept and brought back between two frames, in gb_emulate, where
  * nothing translated is being run; what was translated is then
  * forgotten (it is made again as the game goes on). */
+// (and, after the mark, "kept in this session": a state the plugin kept
+// itself since it started, not one read from the card - state_load_x)
 static void st_mark(uint32_t v) {
-    gbd_ps_put(GB_ST_BANK2, 0x8000, &v, 4);
+    uint32_t w[2] = { v, 0 };
+    gbd_ps_put(GB_ST_BANK2, 0x8000, w, 8);
+}
+static void st_live(void) {
+    uint32_t v = 1;
+    gbd_ps_put(GB_ST_BANK2, 0x8004, &v, 4);
+}
+static uint8_t st_live_get(void) {
+    uint32_t v;
+    gbd_ps_get(GB_ST_BANK2, 0x8004, &v, 4);
+    return v == 1;
 }
 static uint32_t st_mark_get(void) {
     uint32_t v;
@@ -744,6 +758,7 @@ static void state_save(void) {
     gbd_ps_get(GB_ST_BANK, (uint16_t) ST_BUF, ST_BUF, 0x800);
     gbf_plat_ram();
     st_mark(ST_MAGIC);
+    st_live();
     ia16_enable_irq();
     gbv_note(FS("SAVE"));
     // the file (a second or so: the WonderSwan's sound off meanwhile)
@@ -781,6 +796,15 @@ static void state_load_x(uint8_t aot) {
     uint8_t keep_pos = !aot && drc_aot;
     uint16_t pos_seg, pos_top;
     gbd_code_pos(&pos_seg, &pos_top, 0);
+    // (the plugin: a state it kept itself, with nothing thrown away since
+    // - the count of flushes in the state is the one now: the blocks
+    // translated then are all there still, with those made after. They
+    // stay, as an image's: no flush, the list not gone through again -
+    // with DYN LOAD: AT START that was the whole list translated at
+    // every load, seconds of a still picture)
+    uint16_t kv[5];
+    gbd_keep(kv, 0);
+    uint8_t same = !aot && !drc_aot && st_live_get();
     struct drc_lz_t lz = drc_lz;      // (the regions copied so far: the console's, not the state's)
     gbd_reg_home();     // (an image's regions: the plugin's own region in view)
     uint8_t c0_now = drc_reg_c0;    // (the region in view: the console's, not the state's)
@@ -824,8 +848,10 @@ static void state_load_x(uint8_t aot) {
     if (keep_pos) gbd_code_pos(&pos_seg, &pos_top, 1);
     drc_lz = lz;
     drc_reg_c0 = c0_now;
+    if (same && drc_flushes != kv[3]) same = 0;
+    if (same) gbd_keep(kv, 1);
     gbf_plat_map();
-    if (!aot && !drc_aot) gbd_flush();     // (an image's translation is never thrown away)
+    if (!aot && !drc_aot && !same) gbd_flush();     // (an image's translation is never thrown away)
     gb_sound_resync();          // (its record of the sound ports is the saved one: write them all again)
     st_req = 0;
     st_held = 2;
@@ -849,7 +875,7 @@ static void state_load_x(uint8_t aot) {
         // the one in the image has the simulator's cartridge RAM)
         st_mark(0);
     }
-    if (!aot) dyn_read(1);    // (the .dyn's blocks translated again: the state's load threw them away)
+    if (!aot && !same) dyn_read(1);    // (the .dyn's blocks translated again: the state's load threw them away)
     gbv_resync();
     if (!aot) gbv_note(FS("LOAD"));
 }
@@ -1149,6 +1175,19 @@ static void dyn_ext(uint8_t on) {
     rom_path[cfg_dot + 3] = on ? 'n' : '0';
 }
 static const uint8_t dyn_magic[4] = { 'G', 'D', 'Y', '1' };
+// What the game was found to do, kept in the list as an entry FFFFh,
+// FB00h + flags (tools/gb2wsc.py's hints: the same bits) and set at the
+// next start before a block is translated: 2 the cartridge's RAM through
+// pointers (drc_cartp), 8 the Color's double speed (the blocks counted for
+// it from the start: gb_drc.c, gbd_speed_fix), 20h the cartridge's RAM not
+// taken for sure (drc_cart_unsure). Each was a flush in the game's first
+// frames - Wario Land 3: at frames 9 and 16 - and with DYN LOAD: AT START
+// the whole list translated again at each: three times in all.
+#define DYN_F_KNOWN 0x2A
+static uint8_t dyn_flags;
+static uint8_t dyn_flags_now(void) {
+    return (drc_cartp ? 2 : 0) | (gb_dbl ? 8 : 0) | (drc_cart_unsure ? 0x20 : 0);
+}
 // at the start: the file's blocks marked seen and translated again
 static void dyn_load(void) {
     dyn_read(0);
@@ -1172,6 +1211,10 @@ static uint8_t dyn_read_one(const char *path, uint8_t again, uint8_t go, uint8_t
             // the game's code through them)
             cfg_io_end();
             if (!drc_aot) {
+                // (what a session found out of the game, dyn_save: FFFFh,
+                // FB00h + flags)
+                for (uint16_t i = 0; i + 4 <= br; i += 4)
+                    if (b[i] == 0xFF && b[i + 1] == 0xFF && b[i + 3] == 0xFB) dyn_flags |= b[i + 2];
                 // (the plugin: the blocks marked seen and put in the list
                 // of those waiting - gb_drc.c, gbd_dynq_start)
                 gbd_dynq_add(b, br / 4);
@@ -1236,8 +1279,14 @@ static void dyn_read(uint8_t again) {
             cfg_io_end();       // (the card's driver moved the windows)
             gbc_wmap_go();
         }
+        if (!again) dyn_flags = 0;
         uint8_t go = dyn_read_one(rom_path, again, 1, b);
         if (dyn_dist_path(b)) dyn_read_one((const char*) b, again, go, b);
+        if (!again && !drc_aot) {
+            if (dyn_flags & 2) drc_cartp = 1;
+            if (dyn_flags & 0x20) drc_cart_unsure = 1;
+            if ((dyn_flags & 8) && gb_cgb) gbd_speed_fix();
+        }
     }
     dyn_ext(0);
     cfg_io_end();
@@ -1248,7 +1297,8 @@ static void dyn_read(uint8_t again) {
 static void dyn_save(void) {
     unsigned int bw;
     uint8_t b[256];
-    if (!gbd_dyn_n && !gbc_wmap) return;     // (mapped: the mark, even with no new block)
+    uint8_t fl = dyn_flags_now() & ~dyn_flags & DYN_F_KNOWN;
+    if (!gbd_dyn_n && !gbc_wmap && !fl) return;     // (mapped: the mark, even with no new block)
     dyn_ext(1);
     if (!cfg_dot || f_open(&fp, rom_path, FA_READ | FA_WRITE | FA_OPEN_ALWAYS) != FR_OK) {
         dyn_ext(0);
@@ -1276,6 +1326,11 @@ static void dyn_save(void) {
         gbd_lin_close();
         if (f_write(&fp, b, k * 4, &bw) != FR_OK || bw != k * 4) bad = 1;
         i += k;
+    }
+    if (fl && !bad) {
+        b[0] = 0xFF; b[1] = 0xFF; b[2] = fl; b[3] = 0xFB;
+        if (f_write(&fp, b, 4, &bw) != FR_OK || bw != 4) bad = 1;
+        else dyn_flags |= fl;
     }
     if (f_close(&fp) != FR_OK) bad = 1;
     if (!bad) gbd_dyn_n = 0;

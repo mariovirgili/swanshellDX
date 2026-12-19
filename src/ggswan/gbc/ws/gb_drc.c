@@ -195,6 +195,18 @@ void gbd_code_pos(uint16_t *seg, uint16_t *top, uint8_t set) {
     if (set) { code_seg = *seg; code_top = *top; }
     else { *seg = code_seg; *top = code_top; }
 }
+// (a state's load that keeps what is translated, gb_main.c: where the
+// next block goes, how many there are, the count of flushes, and whether
+// any block takes the cartridge's RAM for sure)
+void gbd_keep(uint16_t *v, uint8_t set) {
+    if (set) {
+        code_seg = v[0]; code_top = v[1]; drc_blocks = v[2];
+        if (v[4]) drc_cart_assumed = 1;
+        drc_link = 0; drc_dlink = 0;
+    } else {
+        v[0] = code_seg; v[1] = code_top; v[2] = drc_blocks; v[3] = drc_flushes; v[4] = drc_cart_assumed;
+    }
+}
 static void code_bank(uint16_t seg) {
     code_seg = seg;
     gbd_lin_put(seg, 0, drc_stubs, drc_stubs_size);
@@ -691,8 +703,28 @@ static void jmp_stub(uint8_t st) {
 // FB08h: the builder runs nothing, the Color is at its normal speed there)
 static uint8_t ds_frac;
 static uint8_t aot_dbl;
+// (drc_spd_fixed: the plugin with a list that says the game's speed -
+// gb_main.c, dyn_flags. The blocks are for aot_dbl whatever the speed is
+// now, as an image's; those of the other speed have keys of their own,
+// gbd_run_frame, and the switch throws nothing away)
+uint8_t drc_spd_fixed;
+static uint8_t tr_odd;
+void gbd_speed_fix(void) { aot_dbl = 1; drc_spd_fixed = 1; }
+// The blocks of the speed the others are not for (a game's first frames
+// before its switch, a game that plays at both): the same table, the
+// bank's key with bit 14, in drc_key0 and drc_keyx themselves - so the
+// routines' lookups, the joined exits and the small tables are each
+// speed's own (the first area's small table has no key in it: cleared at
+// the switch). The table's hash drops the bit.
+uint16_t drc_kodd;
+static void kodd_set(uint16_t v) {
+    drc_kodd = v;
+    drc_key0 = (gb.rom0_bank + 1) | v;
+    drc_keyx = (gb.romx_bank + 1) | v;
+    memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
+}
 static uint8_t ds_cyc(uint8_t n) {
-    if (!(drc_aot == 2 ? aot_dbl : gb_dbl)) return n;
+    if (!((drc_aot == 2 || drc_spd_fixed) ? (tr_odd ? !aot_dbl : aot_dbl) : gb_dbl)) return n;
     n += ds_frac;
     ds_frac = n & 1;
     return n >> 1;
@@ -805,7 +837,6 @@ static void dyn_const_site(uint16_t target, uint8_t has_cyc) {
 }
 // (a block of an image's other speed, gbd_run_frame: key bit 14)
 #define KEY_ODD 0x4000
-static uint8_t tr_odd;
 static uint16_t loop_body;  // in a block that starts with a call for a whole loop: where the loop's own code starts (0: no such call)
 // leave for a known address; link: the dispatcher may join the jump to
 // the block there
@@ -815,9 +846,7 @@ static void exit_to(uint16_t target, uint8_t extra) {
     mat();
     uint8_t link = in_ram ? target == blk_pc : (target < 0x4000 || (blk_pc >= 0x4000 && target >= 0x4000 && target < 0x8000));
     if (!(link && !in_ram && !after_ei && nst >= 0 && nst != nmem && n_dead(target))) nflush();
-    // (tr_odd: no way to another block but the dispatcher's own joining -
-    // the routines' tables would find the image's block for the address)
-    if (after_ei || (tr_odd && !link)) {
+    if (after_ei) {
         if (cyc + extra) { E(0x83); E(0xEF); E(cyc + extra); }
         E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(target);
         E(0xC7); E(0x06); EW(ADDR(drc_link)); EW(0);
@@ -896,7 +925,7 @@ static void exit_dyn(uint8_t extra) {
     mat();
     nflush();
     if (cyc + extra) { E(0x83); E(0xEF); E(cyc + extra); }
-    if (after_ei || tr_odd) {
+    if (after_ei) {
         E(0x89); E(0x36); EW(ADDR(gb) + GB_PC);     // mov [gb.pc], si
         jmp_stub(ST_EXIT);
         return;
@@ -3314,7 +3343,13 @@ uint8_t gbd_dynq_step(void) {
     _fmemcpy(r, MK_FP(0x1000, gbd_dynq_i * 4), 4);
     gbd_lin_close();
     gbd_dynq_i++;
-    if (!gbd_dyn_pre(r[0], r[1])) gbd_dynq_i = gbd_dynq_n;
+    // (the list's blocks are of the speed the blocks are for: not under
+    // the other speed's keys, should that be the speed now)
+    uint16_t ko = drc_kodd;
+    if (ko) kodd_set(0);
+    uint8_t go = gbd_dyn_pre(r[0], r[1]);
+    if (ko) kodd_set(ko);
+    if (!go) gbd_dynq_i = gbd_dynq_n;
     return gbd_dynq_i < gbd_dynq_n;
 }
 // from the list's start: the first ones now
@@ -3730,7 +3765,7 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         }
         blk_pc = pc;
         in_ram = key >= 0x8000;
-        tr_odd = !in_ram && (key & KEY_ODD);
+        tr_odd = in_ram ? drc_kodd != 0 : (key & KEY_ODD) != 0;
         sp_cart = (gb.sp >= 0xA000 && gb.sp < 0xC000) || (drc_aot == 2 && (aot_hint & 1));
         // (the builder runs nothing: its stack is nowhere yet - the list's
         // FB10h says where the game was seen to keep it. Link's Awakening
@@ -3863,8 +3898,11 @@ void gbd_run_frame(void) {
             // (the first ROM area has another bank: gbf_plat_map. In an
             // image nothing is thrown away: the table's keys say which
             // bank a block is of)
+            // (2 alone: the Color's speed switched. With the blocks'
+            // speed fixed nothing is thrown away either)
+            uint8_t why = drc_key0_break;
             drc_key0_break = 0;
-            if (!drc_aot) {
+            if (!drc_aot && ((why & 1) || !drc_spd_fixed)) {
                 flush();
                 drc_mflush = 1;
             }
@@ -3925,26 +3963,25 @@ void gbd_run_frame(void) {
                 continue;
             }
             uint16_t pc = gb.pc;
-            uint16_t key = pc < 0x4000 ? gb.rom0_bank + 1 : pc < 0x8000 ? gb.romx_bank + 1 : KEY_RAM;
-            // (an image at the speed it was not built for - Wario Land 3's
+            // (an image, or the plugin with a list that says the game's
+            // speed, at the speed the blocks are not for - Wario Land 3's
             // first seven frames, before its switch to the double speed:
-            // the ROM's code translated now, as code in the RAM is, under
-            // the bank's key with bit 14 - blocks apart from the image's,
-            // their exits to addresses found as they run through here,
-            // translate; code in the RAM is the interpreter's then)
-            uint8_t odd = drc_aot == 1 && gb_dbl != aot_dbl;
-            if (odd) {
-                if (pc >= 0x8000) {
+            // the ROM's code translated as it comes under keys of its
+            // own, kodd_set)
+            if (drc_aot == 1 || drc_spd_fixed) {
+                uint16_t v = gb_dbl != aot_dbl ? KEY_ODD : 0;
+                if (v != drc_kodd) {
+                    kodd_set(v);
                     drc_link = 0; drc_dlink = 0;
-                    to_gbf();
-                    gb_step();
-                    from_gbf();
-                    continue;
                 }
-                key |= KEY_ODD;
             }
+            // (code in the RAM at that speed: its first form under BFFFh,
+            // the others under their bytes' hash turned over - not found
+            // by the routine, gb_drc_asm.s, s_lookup_ram)
+            uint16_t kram = KEY_RAM ^ drc_kodd;
+            uint16_t key = pc < 0x4000 ? (gb.rom0_bank + 1) | drc_kodd : pc < 0x8000 ? (gb.romx_bank + 1) | drc_kodd : kram;
             blk_t __far *b = find(pc, key);
-            if (b && key == KEY_RAM && !ram_same(b, pc)) {
+            if (b && key == kram && !ram_same(b, pc)) {
                 // Code in RAM that is no longer the bytes translated. A
                 // program that keeps changing a routine there (an operand,
                 // a jump's target: Donkey Kong Land, R-Type II, Race
@@ -3985,7 +4022,7 @@ void gbd_run_frame(void) {
                         uint16_t flushes = drc_flushes;
                         tmpl_forms = *cnt;
                         gb_phase = GB_PHASE_TRANS;
-                        b = translate(pc, KEY_RAM);
+                        b = translate(pc, kram);
                         gb_phase = GB_PHASE_DISP;
                         tmpl_forms = 0;
                         memset(tmpl_req, 0, 16);
@@ -4015,6 +4052,7 @@ void gbd_run_frame(void) {
                 } else {
                     for (uint8_t i = 0; i < len; i++) h = (h << 3 | h >> 13) ^ gbf_read(pc + i);
                 }
+                if (drc_kodd) h = ~h;
                 key = 0x8000 | (h & 0x7FFE);
                 b = find(pc, key);
                 if (b && !ram_same(b, pc)) b = 0;

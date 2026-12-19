@@ -295,7 +295,7 @@ void gb_step(void) {
                     // timer and DIV still count as at the normal speed)
                     if (gb_cgb) {
                         gb_dbl ^= 1;
-                        drc_key0_break = 1;
+                        drc_key0_break |= 2;    // (2: the speed; 1: the first area's bank, gbf_plat_map)
                     }
 #endif
                     return;

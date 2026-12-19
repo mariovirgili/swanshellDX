@@ -565,10 +565,12 @@ Color game the same way: milestones 1, 3 and 4.1 and the start of patches
   at the normal one (Wario Land 3: seven). The image's blocks would count
   those wrong; through the interpreter they took nine seconds. They are
   translated as they come, into the last code segment, under the bank's
-  key with bit 14 (`KEY_ODD`): blocks apart from the image's, joined to
-  each other by the dispatcher, their exits to addresses found as they
-  run through the dispatcher (the routines' tables would find the image's
-  block). Code in the Game Boy's RAM is the interpreter's then.
+  key with bit 14 (`drc_kodd`, since patch 475 in `drc_key0` and
+  `drc_keyx` themselves, so the routines' lookups and the joined exits
+  are each speed's own; the first area's small table, which has no key,
+  is cleared at the switch). Code in the Game Boy's RAM has its first
+  form under BFFFh then, found by the dispatcher only. The plugin does
+  the same when its `.dyn` says the game's speed (below).
 - **What the list has not.** One region holds some 2,300 blocks; a 1 MiB
   game's static walk finds 8,000 and more, and `gb2wsc.py` keeps the
   first that fit (the run's, then the walk's by bank). The ROM's code
