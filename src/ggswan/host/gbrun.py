@@ -1216,6 +1216,7 @@ if GBTIME:
     # (the translator's work: the same blocks, byte for byte, from two builds?)
     if os.environ.get('GBRUN_CODEDUMP'): open(os.environ['GBRUN_CODEDUMP'], 'wb').write(b''.join(bytes(psram[LB(i)].raw) for i in range(4, 0xD)))
     print('translated: table %08X code %08X' % (zlib.crc32(bytes(psram[LB(4)].raw)), zlib.crc32(b''.join(bytes(psram[LB(i)].raw) for i in range(5, 0xD)))))
+    print('blocks %s' % ', '.join('%s %d' % (n_[4:], int.from_bytes(uc.mem_read(syms[n_] & 0xFFFF, 2), 'little')) for n_ in ('drc_blocks', 'drc_flushes', 'drc_cold_fails') if n_ in syms))
     if GBC:
         # (tools/gb_scan.py reads this line: what an image is built for)
         print('Color: double speed in %d of %d Game Boy frames, work RAM banks %s, stack at D000h-DFFFh in %d' % (st.get('dblframes', 0), st['gbframes'], 'mapped' if uc.mem_read(syms['gbc_wmap'] & 0xFFFF, 1)[0] else 'copied', st.get('spdframes', 0)))

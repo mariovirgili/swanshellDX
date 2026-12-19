@@ -1264,6 +1264,47 @@ static uint16_t predicted(uint8_t r, uint8_t imm, uint8_t wr) {
     return 0;
 }
 
+// (patch 482) The same for a read through BC or DE (LD A, (BC) / (DE),
+// the address in SI too) that goes to the ROM: a table read through a
+// pointer, where the usual tests - the RAM first - came to a taken jump,
+// both areas' segments loaded and some 25 cycles on the console (Wario
+// Land 3 builds its list of sprites so, its hottest block). Where the
+// pair points as the block is translated says which area: one test of
+// its high byte ("cmp dh, 40h / jl" is true below 4000h and from 8000h
+// up, the byte taken as signed; "jae" for the first area), the area's
+// segment, the read - 12 cycles - and the usual tests after it for when
+// it points elsewhere. Only while the block has not loaded the pair's
+// high byte before the read (INC and DEC of the pair keep it where it was, nearly
+// always), and only for a block translated as it is about to run: the
+// registers say nothing in the builder or as a list is read (pre_run).
+static uint8_t pr_pair;         // 1 BC, 2 DE: the read being translated is through it
+static uint8_t pre_run;
+static uint8_t pair_moves(uint8_t op, uint8_t b1) {
+    uint8_t k = (op >> 4) & 3;
+    if (op < 0x20) return ((op & 0x0F) == 0x01 || (op & 0x0F) == 0x04 || (op & 0x0F) == 0x05 || (op & 0x0F) == 0x06) ? 1 << k : 0;
+    if (op >= 0x40 && op < 0x60 && !(op & 0x08)) return (op & 7) != ((op >> 3) & 7) ? 1 << (k & 1) : 0;
+    if (op == 0xC1 || op == 0xD1) return 1 << (k & 1);
+    if (op == 0xCB && (b1 >> 6) != 1 && (b1 & 7) < 4 && !(b1 & 1)) return 1 << ((b1 & 7) >> 1);
+    return 0;
+}
+static uint16_t predicted_pair(uint8_t r) {
+    if (!pr_pair || in_ram || cold_off || in_cold || pre_run || drc_aot == 2) return 0;
+    // (looked for here, at the few reads there are, not at every instruction)
+    for (uint8_t k = 0; k < cur_i; k++)
+        if (pair_moves(rb(i_pc[k]), rb(i_pc[k] + 1)) & pr_pair) return 0;
+    uint8_t h = pr_pair == 1 ? gb.b : gb.d;
+    if (h >= 0x80) return 0;
+    E(0x80); E(pr_pair == 1 ? 0xFD : 0xFE); E(0x40);            // cmp ch / dh, 40h
+    E(h < 0x40 ? 0x73 : 0x7C); E(0);                            // jae / jl: not that area
+    uint16_t j = code_top;
+    es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (h < 0x40 ? 0 : 2));    // mov es, [its segment]
+    E(0x26); E(0x8A); E(r << 3 | 4);                            // mov r, es:[si]
+    E(0xEB); E(0);
+    uint16_t done = code_top;
+    code[j - 1] = code_top - j;
+    return done;
+}
+
 // r (an x86 8 bit register) = the byte at HL (hl) or at SI
 static void read_to(uint8_t r, uint8_t hl) {
     if (cur_dir) {
@@ -1328,7 +1369,7 @@ static void read_to(uint8_t r, uint8_t hl) {
         cold_end();
         return;
     }
-    uint16_t pdone = hl && !cdone ? predicted(r, 0, 0) : 0;
+    uint16_t pdone = cdone ? 0 : hl ? predicted(r, 0, 0) : predicted_pair(r);
     uint16_t j = range_check(hl);
     E(0x8A); E(0x80 | r << 3 | (hl ? 7 : 4)); EW(GB_DW);   // mov r, [bx or si - 6000h]
     uint16_t done = slow_starts(j, hl, 0);
@@ -2333,7 +2374,7 @@ __attribute__((noinline)) static void translate_block(void) {
             case 2:
                 if (y < 4) {                                    // (BC), (DE)
                     E(0x89); E(y < 2 ? 0xCE : 0xD6);            // mov si, cx / dx
-                    if (y & 1) read_to(0, 0);
+                    if (y & 1) { pr_pair = y < 2 ? 1 : 2; read_to(0, 0); pr_pair = 0; }
                     else write_from(0, 0, 0, next);
                 } else if (y & 1) {                             // LD A, (HL+) / (HL-)
                     read_to(0, 1);
@@ -3495,7 +3536,7 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         uint8_t i;
         for (i = 0; i < PROBES; i++)
             if (!TABLE[PLACE(h, i)].key || (TABLE[PLACE(h, i)].pc == pc && TABLE[PLACE(h, i)].key == key)) break;
-        if (i < PROBES) translate(pc, key);
+        if (i < PROBES) { pre_run = 1; translate(pc, key); pre_run = 0; }
     }
     if (drc_aot == 2 && !aot_draining) {
         // (the blocks this one goes on to, and theirs: the last wanted
