@@ -2,7 +2,7 @@
 // folder of the .wsc files, the games chosen, the plugin's settings the
 // images start with, and a log. From a command line (no window):
 //   Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...
-//       [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..3]
+//       [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..31]
 //       [-dyn file]... [-lists folder] [-bezel file]
 //       [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -65,8 +65,8 @@ namespace Gb2Wsc
             Font = new Font("Segoe UI", 9f);
             const AnchorStyles BL = AnchorStyles.Bottom | AnchorStyles.Left;
 
-            Row(elfBox, "Plugin gbswan.elf:", 10, delegate { PickFile(elfBox, "gbswan.elf|*.elf"); });
-            Row(binBox, "Plugin PLUG_GB.BIN:", 40, delegate { PickFile(binBox, "PLUG_GB.BIN|*.BIN"); });
+            Row(elfBox, "Plugin gbswan.elf:", 10, delegate { PickFile(elfBox, "gbswan.elf, gbcswan.elf|*.elf"); });
+            Row(binBox, "Plugin PLUG_GB.BIN:", 40, delegate { PickFile(binBox, "PLUG_GB.BIN, PLUG_GBC.BIN|*.BIN"); });
             Row(srcBox, "Games' folder:", 70, delegate { if (PickDir(srcBox, "The folder of the Game Boy games (.gb)")) Fill(); });
             Row(dstBox, ".wsc folder:", 100, delegate { PickDir(dstBox, "The folder the .wsc files go in"); });
             subBox.Text = "Subfolders too";
@@ -234,7 +234,9 @@ namespace Gb2Wsc
             try
             {
                 string dir = Path.GetDirectoryName(Path.GetFullPath(elfBox.Text));
-                foreach (string p in new[] { Path.Combine(dir, "PLUG_GB.BIN"), Path.Combine(Path.Combine(Path.Combine(Path.GetDirectoryName(dir) ?? dir, "dist"), "NILESWAN"), "PLUG_GB.BIN") })
+                // (gbcswan.elf goes with PLUG_GBC.BIN)
+                string bin = Path.GetFileName(elfBox.Text).ToLowerInvariant().StartsWith("gbc") ? "PLUG_GBC.BIN" : "PLUG_GB.BIN";
+                foreach (string p in new[] { Path.Combine(dir, bin), Path.Combine(Path.Combine(Path.Combine(Path.GetDirectoryName(dir) ?? dir, "dist"), "NILESWAN"), bin) })
                     if (File.Exists(p)) { binBox.Text = p; return; }
             }
             catch (Exception) { }
@@ -264,8 +266,12 @@ namespace Gb2Wsc
                 var files = new List<string>();
                 try
                 {
-                    foreach (string p in Directory.GetFiles(src, "*.gb", subBox.Checked ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly))
-                        if (Path.GetExtension(p).ToLowerInvariant() == ".gb") files.Add(p);
+                    // (.gbc too: gbcswan's images, with its .elf and PLUG_GBC.BIN)
+                    foreach (string p in Directory.GetFiles(src, "*.gb*", subBox.Checked ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly))
+                    {
+                        string x = Path.GetExtension(p).ToLowerInvariant();
+                        if (x == ".gb" || x == ".gbc") files.Add(p);
+                    }
                 }
                 catch (Exception e) { Log("The list: " + e.Message); }
                 files.Sort(StringComparer.OrdinalIgnoreCase);
@@ -415,13 +421,13 @@ namespace Gb2Wsc
             }
             if (outDir == null || inputs.Count == 0)
             {
-                Console.Error.WriteLine("Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ... [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..3] [-dyn file]... [-lists folder] [-bezel file] [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]");
+                Console.Error.WriteLine("Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ... [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..31] [-dyn file]... [-lists folder] [-bezel file] [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]");
                 return 2;
             }
             var roms = new List<string>();
             foreach (string p in inputs)
             {
-                if (Directory.Exists(p)) { foreach (string f in Directory.GetFiles(p, "*.gb")) roms.Add(f); }
+                if (Directory.Exists(p)) { foreach (string f in Directory.GetFiles(p, "*.gb")) roms.Add(f); foreach (string f in Directory.GetFiles(p, "*.gbc")) roms.Add(f); }
                 else roms.Add(p);
             }
             int bad = 0;

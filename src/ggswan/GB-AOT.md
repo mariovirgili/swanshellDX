@@ -585,7 +585,7 @@ Color game the same way: milestones 1, 3 and 4.1 and the start of patches
   counted them. Taken off before the call now (gbcswan only; gbswan has
   the same code).
 
-Not yet (the regions: patch 471): `GB2WSC.exe` (the C# tool) for the Color;
+Not yet (the regions: patch 471; `GB2WSC.exe` for the Color: patch 474):
 a game that changes speed as it plays (its other speed's blocks fill the
 last segment once and stay); ROMs of 4 MiB (the image would be 8).
 

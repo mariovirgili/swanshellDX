@@ -697,10 +697,17 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p459";
+        public const string Version = "1.p474";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
-        const int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 100, Block0Min = 84;
+        // (gbswan's; gbcswan's - Run: its routines at a segment's start are
+        // 1D00h bytes and its blocks longer)
+        static int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 100, Block0Min = 84;
+        // (gbcswan: the image's state has PSRAM banks 40h and 43h too, two
+        // sections more, and a region's bank nDh is its copy of the
+        // frame's lists - tools/gb2wsc.py, EXTRA)
+        static bool Gbc;
+        static int Extra { get { return Gbc ? 2 : 0; } }
 
         public static string UnicornVersion() { return Uc.Version(); }
 
@@ -743,11 +750,16 @@ namespace Gb2Wsc
             for (int i = 0; i < romBanks && i < size; i++) used[i] = true;
             for (int i = size - 3; i < size; i++) used[i] = true;
             var want = new List<int[]> { new[] { 4, LinBanks } };
+            if (Gbc) { want.Add(new[] { 0x40, 1 }); want.Add(new[] { 0x43, 1 }); }
             foreach (int c in regs)
             {
                 if (c == Home) continue;
                 // (its own banks: the table, the code after the first area's k segments)
-                if (c * 16 + 4 < size) { used[c * 16 + 4] = true; for (int i = c * 16 + 5 + k; i < c * 16 + 12; i++) used[i] = true; }
+                if (c * 16 + 4 < size)
+                {
+                    used[c * 16 + 4] = true; for (int i = c * 16 + 5 + k; i < c * 16 + 12; i++) used[i] = true;
+                    if (Gbc) used[c * 16 + 0xD] = true;
+                }
                 else { want.Add(new[] { c * 16 + 4, 1 }); want.Add(new[] { c * 16 + 5 + k, 7 - k }); }
             }
             // (patch 459: the banks the plugin fills in the regions inside the
@@ -797,7 +809,7 @@ namespace Gb2Wsc
             if (force == 0 && flat.Count <= 7 * perSeg)
             {
                 p.List = flat;
-                p.Size = Pow2(romBanks + LinBanks + 3);
+                p.Size = Pow2(romBanks + LinBanks + 3 + Extra);
                 if (p.Size < 0) throw new Exception("the game is too big for an image of 4 MiB");
                 return p;
             }
@@ -834,7 +846,7 @@ namespace Gb2Wsc
             // 6, as many as the file has room to keep (their own banks,
             // copied up at the start).
             int size = ImgBanks;
-            if (romBanks + LinBanks + 3 > size) throw new Exception("the game is too big for an image of 4 MiB");
+            if (romBanks + LinBanks + 3 + Extra > size) throw new Exception("the game is too big for an image of 4 MiB");
             var cands = new List<int>();
             for (int c = 1; c <= 3; c++) if (c * 16 + 4 >= romBanks) cands.Add(c);
             int nLow = cands.Count;
@@ -930,13 +942,18 @@ namespace Gb2Wsc
         static IEnumerable<uint> ReadDyn(string path)
         {
             byte[] b = File.ReadAllBytes(path);
-            if (b.Length < 4 || b[0] != 'G' || b[1] != 'D' || b[2] != 'Y' || (b[3] != '1' && b[3] != 'A')) throw new Exception(Path.GetFileName(path) + ": not a gbswan .dyn");
+            if (b.Length < 4 || b[0] != 'G' || b[1] != 'D' || b[2] != 'Y' || (b[3] != '1' && b[3] != 'A' && b[3] != 'M')) throw new Exception(Path.GetFileName(path) + ": not a gbswan .dyn");
+            // (gbcswan's "GDYM": played with the work RAM's banks mapped; a
+            // list's own FFFFh, FB0nh, as tools/gb_scan.py --elf writes it)
+            if (b[3] == 'M') dynHints |= 4;
             for (int i = 4; i + 4 <= b.Length; i += 4)
             {
+                if (b[i] == 0xFF && b[i + 1] == 0xFF && b[i + 3] == 0xFB) { dynHints |= b[i + 2] & 0x1C; continue; }
                 if (b[i] == 0xFF && b[i + 1] == 0xFF && b[i + 3] >= 0xFC) continue;    // (an older list's markers)
                 yield return (uint) (b[i] | b[i + 1] << 8 | b[i + 2] << 16 | b[i + 3] << 24);
             }
         }
+        static int dynHints;
         static byte[] DynBytes(char kind, List<uint> l)
         {
             var b = new byte[4 + l.Count * 4];
@@ -971,7 +988,19 @@ namespace Gb2Wsc
             byte[] plugin = File.ReadAllBytes(o.Plugin), elf = File.ReadAllBytes(o.Elf), rom = File.ReadAllBytes(romPath);
             string why = GbMachine.Check(rom);
             if (why != null) throw new Exception(why);
-            if (rom[0x143] == 0xC0) throw new Exception("for the Game Boy Color only: gbswan does not run it (gbcswan's images are to come)");
+            // (gbcswan's .elf has the Color's maps: tools/gb2wsc.py's test)
+            Gbc = new Elf(elf).Syms.ContainsKey("gbv_map88");
+            if (rom[0x143] == 0xC0 && !Gbc) throw new Exception("for the Game Boy Color only: gbswan does not run it (give gbcswan's .elf and PLUG_GBC.BIN)");
+            if (Gbc) { SegRoom = 0xF000 - 0x1D00; Block = 180; Block0 = 130; Block0Min = 105; }
+            else { SegRoom = 0xF000 - 0x1700; Block = 140; Block0 = 100; Block0Min = 84; }
+            bool color = Gbc && (rom[0x143] & 0x80) != 0;
+            byte[] cfg = o.Cfg;
+            if (Gbc && cfg != null)
+            {
+                // (gbcswan's struct cfg: the console's screen is pad[3]; pad[2] is COLOR FIX)
+                cfg = (byte[]) cfg.Clone();
+                cfg[12] = cfg[11]; cfg[11] = 0;
+            }
             string bd = BuildDate(plugin);
             if (bd == null || bd != BuildDate(elf)) throw new Exception("the .elf and the .BIN are not of the same build");
             if (plugin.Length > 0x20000) throw new Exception("the plugin is over 128 KiB");
@@ -988,19 +1017,22 @@ namespace Gb2Wsc
             Action<IEnumerable<uint>> take = l => { foreach (uint e in l) if ((e >> 16) != 0 && seen.Add(e)) blocks.Add(e); };
             int nPrio = 0;      // (the blocks that count most: the run's and the played ones; of lists given, the first's)
             int hints = o.Hints < 0 ? 0 : o.Hints;
+            dynHints = 0;
             int nCore = int.MaxValue;     // (the blocks before the raw ROM's tier)
             if (o.DynFiles != null)
             {
                 foreach (string f in o.DynFiles) { take(ReadDyn(f)); if (nPrio == 0) nPrio = blocks.Count; }
+                if (Gbc) hints |= dynHints;
             }
             else
             {
                 var run = new List<uint>();
-                long stackCart = 0, stackOther = 0, cartAcc = 0, frames = 0;
+                long stackCart = 0, stackOther = 0, cartAcc = 0, frames = 0, stackWram = 0, dblFrames = 0;
+                bool mapped = false;
                 for (int pass = 0; pass < Math.Max(1, o.Passes); pass++)
                 {
                     if (cancelled != null && cancelled()) throw new Exception("cancelled");
-                    var g = new GbMachine(rom, false);
+                    var g = new GbMachine(rom, color);
                     var rec = new BlockRecorder(g);
                     g.Rec = rec;
                     var keys = new KeyPattern(pass);
@@ -1013,16 +1045,23 @@ namespace Gb2Wsc
                         if (g.Locked) break;
                     }
                     stackCart += g.StackCart; stackOther += g.StackOther; cartAcc += g.CartAccesses;
+                    stackWram += g.StackWram; dblFrames += g.DblFrames;
+                    if (g.WramMapped) mapped = true;
                     run.AddRange(rec.Order);
                 }
                 take(run);
                 // (the plugin's own measure for the second: 3,000 accesses in 32 frames)
                 if (o.Hints < 0) hints = (stackCart > stackOther ? 1 : 0) | (frames > 0 && (cartAcc - 2 * stackCart) * 32 >= 3000 * frames ? 2 : 0);
+                // (gbcswan, the builder runs nothing: 4 the work RAM's banks
+                // mapped, 8 most frames at the double speed, 16 the stack
+                // in the mapped banks - GB-AOT.md, "The Color")
+                if (color && o.Hints < 0)
+                    hints |= (mapped ? 4 : 0) | (dblFrames * 2 > frames ? 8 : 0) | (mapped && stackWram * 2 > stackCart + stackOther ? 16 : 0);
                 int nRun = blocks.Count;
                 string beside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(romPath)), name + ".dyn");
                 if (o.UseOld && File.Exists(beside))
                 {
-                    try { take(ReadDyn(beside)); } catch (Exception) { }
+                    try { take(ReadDyn(beside)); if (Gbc && o.Hints < 0) hints |= dynHints & 4; } catch (Exception) { }
                 }
                 int nOld = blocks.Count - nRun;
                 nPrio = blocks.Count;
@@ -1031,7 +1070,8 @@ namespace Gb2Wsc
                 var stat = o.Tiers >= 0 ? FullScan.Blocks(rom, o.Tiers) : new List<uint>();
                 take(stat);
                 note(string.Format("{0}: {1} blocks (run {2}, played {3}, static {4}){5}", name, blocks.Count, nRun, nOld, blocks.Count - nRun - nOld,
-                    hints == 0 ? "" : ", the cartridge's RAM: " + ((hints & 1) != 0 ? "the stack" : "") + (hints == 3 ? ", " : "") + ((hints & 2) != 0 ? "through pointers" : "")));
+                    ((hints & 3) == 0 ? "" : ", the cartridge's RAM: " + ((hints & 1) != 0 ? "the stack" : "") + ((hints & 3) == 3 ? ", " : "") + ((hints & 2) != 0 ? "through pointers" : ""))
+                    + ((hints & 0x1C) == 0 ? "" : ", the Color:" + ((hints & 8) != 0 ? " double speed" : "") + ((hints & 4) != 0 ? " work RAM banks mapped" : "") + ((hints & 16) != 0 ? " with the stack" : ""))));
                 if (o.ListsDir != null)
                 {
                     Directory.CreateDirectory(o.ListsDir);
@@ -1076,7 +1116,7 @@ namespace Gb2Wsc
                     twice.Add(Marker(0xFC00, 0));
                     twice.AddRange(plan.List);
                 }
-                using (var b = new Builder(elf, rom, DynBytes('A', twice), o.Cfg, bezel, cancelled))
+                using (var b = new Builder(elf, rom, DynBytes('A', twice), cfg, bezel, cancelled))
                 {
                     b.Run();
                     ps = b.Psram; st = b.State;

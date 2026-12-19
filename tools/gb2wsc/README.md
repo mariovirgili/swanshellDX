@@ -19,6 +19,14 @@ What it does for each game:
 3. writes the image: the game, the translation's banks (up to four
    regions), the plugin (`PLUG_GB.BIN`) with its tag set.
 
+**Game Boy Color games** (`.gbc`, patch 474): give gbcswan's build -
+`build/gbcswan.elf` and `dist/NILESWAN/PLUG_GBC.BIN` - in place of
+gbswan's. The run then also sees how the game uses the Color (most
+frames at the double speed, the work RAM's banks changed often, the
+stack in them) and tells the builder, which runs nothing and cannot find
+out (`GB-AOT.md`, "The Color"). With gbswan's build a Color-only game is
+refused, as before.
+
 The image is the plugin's work: build the repository's gbswan again and
 make the images again to have a newer plugin in them. The `.elf` and the
 `.BIN` must be of one build (`build/gbswan.elf`,
@@ -64,13 +72,14 @@ Delete it for the defaults.
 
     Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...
         [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F]
-        [-hints -1..3]
+        [-hints -1..31]
         [-dyn file]... [-lists folder] [-bezel file]
         [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]
 
 `-hints`: the cartridge's RAM - 1 the stack is there, 2 the game goes
 there through pointers all the time, 3 both, 0 neither; -1 (the default)
-as the run saw.
+as the run saw. For gbcswan add 4 (the work RAM's banks mapped), 8 (the
+double speed), 16 (the stack in the mapped banks).
 
 `-dyn`: the lists to use in place of the run and the walk (the first
 one's blocks go in first); `-lists`: the lists it made, written as `.dyn`

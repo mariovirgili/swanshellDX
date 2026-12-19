@@ -160,7 +160,7 @@ namespace GbDyn
     public static class DynCompiler
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p459";
+        public const string Version = "1.p474";
         public static readonly string[] Extensions = { ".gb", ".gbc" };
 
         public static bool IsGame(string path)
@@ -1133,6 +1133,7 @@ namespace GbDyn
         {
             frameDone = true;
             Frames++;
+            if (dbl) DblFrames++;
             RtcFrame();
             if (cgb && !WramMapped)
             {
@@ -1152,7 +1153,10 @@ namespace GbDyn
         // (for GB2WSC: pushes and pops with the stack in the cartridge's
         // RAM and elsewhere, accesses to the cartridge's RAM)
         public long StackCart, StackOther, CartAccesses;
-        void StackAt() { if ((sp & 0xE000) == 0xA000) StackCart++; else StackOther++; }
+        // (and for gbcswan's images: pushes and pops with the stack at
+        // D000h-DFFFh, the frames at the Color's double speed)
+        public long StackWram, DblFrames;
+        void StackAt() { if ((sp & 0xE000) == 0xA000) StackCart++; else { StackOther++; if (sp >= 0xD000 && sp <= 0xE000) StackWram++; } }
         void Push16(int v) { StackAt(); sp--; Wr(sp, (byte) (v >> 8)); sp--; Wr(sp, (byte) v); }
         int Pop16() { StackAt(); int lo = Rd(sp++); return lo | Rd(sp++) << 8; }
         int BC { get { return b << 8 | c; } }
