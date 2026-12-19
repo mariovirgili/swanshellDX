@@ -1178,54 +1178,6 @@ static uint8_t dyn_dist_path(uint8_t *b) {
 }
 // again: after a state's load, the blocks translated anew only (the list
 // of those new since the start and the banks' mark as they are)
-// The menu's DYN LOAD: AT START, the whole list translated now - seconds
-// with nothing on the screen (six for a long list). A note and a bar on
-// screen 1 meanwhile, as the menu shows itself (gbv_menu: the vertical
-// blank leaves the screen alone), in the middle of the Game Boy's picture:
-// two rows of twenty cells, put back as they were after (not through
-// MENU_KEEP, which is the translator's buffer). IN PLAY: the first blocks
-// only, as ever.
-static void dyn_start(void) {
-    gbd_dynq_start(0);
-    if (!dyn_full || gbd_dynq_i >= gbd_dynq_n) return;
-    uint16_t keep[40];
-    for (uint8_t i = 0; i < 20; i++) {
-        keep[i] = SCR1_MAP[7 * 32 + 4 + i];
-        keep[20 + i] = SCR1_MAP[9 * 32 + 4 + i];
-        SCR1_MAP[7 * 32 + 4 + i] = FONT_TILE | (1 << 9);
-    }
-    menu_put(7, 8, "LOADING DYN");
-    menu_put(9, 4, "--------------------");
-    uint8_t ints = inportb(WS_INT_ENABLE_PORT);
-    uint8_t backdrop = inportb(0x01);
-    ia16_disable_irq();
-    gbv_menu = 1;
-    outportb(WS_INT_ENABLE_PORT, ints & ~WS_INT_ENABLE_LINE_MATCH);
-    ia16_enable_irq();
-    if (refresh_split) gbv_refresh();
-    outportb(WS_SOUND_CH_CTRL_PORT, 0);
-    outportb(0x10, 0);
-    outportb(0x11, 0);
-    outportb(0x01, (1 << 4) | 0);
-    outportb(WS_DISPLAY_CTRL_PORT, WS_DISPLAY_CTRL_SCR1_ENABLE);
-    uint8_t shown = 0;
-    while (gbd_dynq_step()) {
-        uint8_t f = (uint32_t) gbd_dynq_i * 20 / gbd_dynq_n;
-        while (shown < f) menu_put(9, 4 + shown++, ">");
-    }
-    for (uint8_t i = 0; i < 20; i++) {
-        SCR1_MAP[7 * 32 + 4 + i] = keep[i];
-        SCR1_MAP[9 * 32 + 4 + i] = keep[20 + i];
-    }
-    ia16_disable_irq();
-    outportb(0x01, backdrop);
-    ws_int_ack(WS_INT_ACK_LINE_MATCH);
-    outportb(WS_INT_ENABLE_PORT, ints);
-    gbv_menu = 0;
-    ia16_enable_irq();
-    gbv_resync();
-    gb_sound_resync();
-}
 static void dyn_read(uint8_t again) {
     uint8_t b[128];
     if (!again) gbd_dyn_clear();
@@ -1235,7 +1187,7 @@ static void dyn_read(uint8_t again) {
     if (!again) drc_key0_break = 0;
     if (again && !drc_aot) {
         // (the list is in memory: gone through again, no file read)
-        dyn_start();
+        gbd_dynq_start(dyn_full);
         return;
     }
     dyn_ext(1);
@@ -1245,7 +1197,7 @@ static void dyn_read(uint8_t again) {
     }
     dyn_ext(0);
     cfg_io_end();
-    if (!drc_aot) dyn_start();
+    if (!drc_aot) gbd_dynq_start(dyn_full);
 }
 // the blocks translated since, added at the file's end (a file that is not
 // one of these: written anew)
