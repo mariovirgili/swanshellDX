@@ -160,7 +160,7 @@ namespace GbDyn
     public static class DynCompiler
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p477";
+        public const string Version = "1.p478";
         public static readonly string[] Extensions = { ".gb", ".gbc" };
 
         public static bool IsGame(string path)
@@ -425,6 +425,9 @@ namespace GbDyn
         readonly GbMachine g;
         public readonly List<uint> Order = new List<uint>();
         readonly HashSet<uint> seen = new HashSet<uint>();
+        // (the Color's speed a block was entered at: 1 normal, 2 double, 3
+        // both - gbcswan's images have the blocks of both, Gb2WscCore.cs)
+        public readonly Dictionary<uint, int> Speeds = new Dictionary<uint, int>();
         // (a quick test for "a block starts here": a bit for each place of the ROM, by area)
         readonly byte[] bits;
         public bool Boundary = true;    // the next instruction starts a block
@@ -450,6 +453,9 @@ namespace GbDyn
         {
             int key = (pc < 0x4000 ? g.Rom0Bank : g.RomxBank) + 1;
             uint e = (uint) (pc | key << 16);
+            int sp; Speeds.TryGetValue(e, out sp);
+            int now = g.Dbl ? 2 : 1;
+            if ((sp & now) == 0) Speeds[e] = sp | now;
             if (!seen.Add(e)) return;
             int i = BitIndex(pc);
             bits[i >> 3] |= (byte) (1 << (i & 7));
@@ -525,6 +531,7 @@ namespace GbDyn
         int vbk, svbk = 1;
         byte key1;
         bool dbl;
+        public bool Dbl { get { return dbl; } }
 
         // ---- CPU ----
         byte a, f, b, c, d, e, h, l;

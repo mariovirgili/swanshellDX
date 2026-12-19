@@ -192,7 +192,13 @@ void gbd_ps_get(uint8_t bank, uint16_t off, void __far *dst, uint16_t n) {
 // where the next block goes (gb_main.c: an image's state brought back
 // keeps them - the code in the PSRAM is not the state's)
 void gbd_code_pos(uint16_t *seg, uint16_t *top, uint8_t set) {
-    if (set) { code_seg = *seg; code_top = *top; }
+    // (set: an image's state brought back - its small tables may know
+    // blocks of the last segment thrown away since, aot_rt_flush)
+    if (set) {
+        code_seg = *seg; code_top = *top;
+        memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
+        memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
+    }
     else { *seg = code_seg; *top = code_top; }
 }
 // (a state's load that keeps what is translated, gb_main.c: where the
@@ -3457,14 +3463,24 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
             return 1;
         }
         if (drc_rx_seg && pc < 0x4000) { drc_aot_drop++; return 1; }    // (the first area's blocks come first)
-        if (drc_rx_seg && pc >= 0x4000 && key - 1 < 0x100) AOT_REG[key - 1] = drc_reg_c0;
+        if (drc_rx_seg && pc >= 0x4000 && (key & ~KEY_ODD) - 1 < 0x100) AOT_REG[(key & ~KEY_ODD) - 1] = drc_reg_c0;
     } else if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
     if (pc >= 0x8000 || !key || key >= 0x8000) return 1;
+    // (the builder: a block the tool's run saw at the speed the image is
+    // not for - a game's menus at the normal speed, its play at the double
+    // one, R-Type DX - comes with bit 14 in its key and is translated for
+    // that speed, under that key; where it goes on is wanted so too)
+    uint16_t ko = drc_kodd;
+    if (drc_aot == 2 && (key & KEY_ODD) != ko) kodd_set(key & KEY_ODD);
+    else if (drc_aot != 2 && (key & KEY_ODD)) return 1;
     uint16_t old = gb.romx_bank;
     uint8_t moved = 0;
     if (key != (pc < 0x4000 ? drc_key0 : drc_keyx)) {
-        if (pc < 0x4000 || key - 1 >= gb.rom_banks) return 1;
-        gb.romx_bank = key - 1;
+        if (pc < 0x4000 || (key & ~KEY_ODD) - 1 >= gb.rom_banks) {
+            if (drc_kodd != ko) kodd_set(ko);
+            return 1;
+        }
+        gb.romx_bank = (key & ~KEY_ODD) - 1;
         gbf_plat_map();
         moved = 1;
     }
@@ -3495,6 +3511,7 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         gb.romx_bank = old;
         gbf_plat_map();
     }
+    if (drc_kodd != ko) kodd_set(ko);
     return 1;
 }
 
@@ -3527,7 +3544,7 @@ static void aot_ram_entry(const blk_t *nb, uint16_t h) {
         blk_t __far *t = MK_FP(0x1000, 0);
         for (uint8_t i = 0; i < PROBES; i++) {
             blk_t __far *e = &t[PLACE(h, i)];
-            if (!e->key || (e->pc == nb->pc && e->key == nb->key)) {
+            if (!e->key || (e->pc == nb->pc && e->key == nb->key) || (e->key == 0x7FFF && e->pc == 0xFFFF)) {
                 *e = *nb;
                 break;
             }
@@ -3741,6 +3758,45 @@ static void aot_region(uint8_t c0) {
     code_bank((uint16_t) drc_rx_seg << 12);
 }
 
+// An image's last code segment - what it translates as the game runs: code
+// in the Game Boy's RAM, the ROM's code it has not, the other speed's -
+// full: until patch 478 the interpreter from then on (R-Type DX, whose
+// menus at the normal speed filled it before its play, which runs code
+// from the RAM: 3 frames a second on the console). Now those blocks are
+// thrown away and the segment used again: their places in every whole
+// region's table marked "was here" (FFFFh, 7FFFh: not free, so the probes
+// go on past them; a new block may take one), the small tables emptied.
+// Nothing outside the segment jumps into it: gbd_run_frame joins no exit
+// of the image's own blocks to a block there.
+#define RT_SEG (DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u)
+#define TOMB(t) ((t)->key == 0x7FFF && (t)->pc == 0xFFFF)
+uint16_t drc_rt_flushes;
+static void rt_sweep(void) {
+    blk_t __far *t = MK_FP(0x1000, 0);
+    for (uint16_t i = 0; i < TABLE_N; i++)
+        if (t[i].key && t[i].seg == RT_SEG) { t[i].pc = 0xFFFF; t[i].key = 0x7FFF; }
+}
+static void aot_rt_flush(void) {
+    if (!drc_reg_n) {
+        gbd_lin_open(DRC_TABLE_SEG);
+        rt_sweep();
+        gbd_lin_close();
+    }
+    for (uint8_t r = 0; r < drc_reg_n; r++) {
+        uint8_t c0 = drc_reg_list[r];
+        if (!LZ_OK(c0)) continue;       // (not copied yet: its table is the image's)
+        lin_open_hi((uint16_t) c0 << 4, DRC_TABLE_SEG);
+        rt_sweep();
+        gbd_lin_close();
+    }
+    memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
+    memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
+    drc_link = 0;
+    drc_dlink = 0;
+    code_bank(RT_SEG);
+    drc_flushes++;      // (gbd_run_frame: the exit just taken is gone)
+    drc_rt_flushes++;
+}
 static uint8_t tmpl_forms;      // (the count of forms a block of code in RAM starts with)
 __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t key) {
     for (;;) {
@@ -3748,15 +3804,16 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             // (an image: its translation is never thrown away - no room,
             // the interpreter instead)
             if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u) {
-                if (drc_aot) return 0;
-                flush();
+                if (drc_aot == 1) aot_rt_flush();
+                else if (drc_aot) return 0;
+                else flush();
             } else code_bank(code_seg + 0x1000);
         }
         uint16_t h = hash(pc, key);
         blk_t __far *b = 0;
         for (uint8_t i = 0; i < PROBES && !b; i++) {
             blk_t __far *t = &TABLE[PLACE(h, i)];
-            if (!t->key || (t->pc == pc && t->key == key)) b = t;
+            if (!t->key || (t->pc == pc && t->key == key) || TOMB(t)) b = t;
         }
         if (!b) {
             if (drc_aot) return 0;
@@ -4106,6 +4163,12 @@ void gbd_run_frame(void) {
                 rc[1] = key;
                 rc[2] = b->off;
                 rc[3] = b->seg;
+            }
+            // (an image: no exit outside the last segment joined to a
+            // block in it - aot_rt_flush throws those away)
+            if (drc_aot == 1 && b->seg == RT_SEG) {
+                if (drc_dlink && drc_dlink_seg != RT_SEG) drc_dlink = 0;
+                if (drc_link && drc_link_seg != RT_SEG) drc_link = 0;
             }
             if (drc_dlink) {
                 // an exit to an address found as the program runs, taken

@@ -655,6 +655,32 @@ walk's 8,827 blocks: seven regions, 6,829 translated, 5 frames unlike
 region changes, no instruction the interpreter's, 2,012 WonderSwan
 frames (the plugin 2,271).
 
+## The Color: a game of two speeds (patch 478)
+
+R-Type DX's menus run at the normal speed and its play at the double
+one. Its image, built for the double speed, translated every block of
+the menus as the game ran into the one segment an image has for that
+(patch 468) - the segment was full before the play began (58,686 of its
+61,440 bytes at the game's choice of version), and the play, which runs
+code from the Game Boy's RAM, found no room: the interpreter, 3 frames a
+second on the console.
+
+- **Both speeds in the image.** The tool's run notes the speed each
+  block was entered at (`BlockRecorder.Speeds`); those entered at the
+  speed the image is not for are given to the builder again, after their
+  own entry, with bit 14 in the key. `gbd_dyn_pre` translates such an
+  entry with `drc_kodd` set - for that speed, under that key, and the
+  blocks it goes on to with it. R-Type DX at the same place: 7,876 bytes
+  of the segment used (the routines' 7,430 and one block).
+- **The segment used again.** When it is full the blocks in it are
+  thrown away (`aot_rt_flush`): their places in every whole region's
+  table marked FFFFh, 7FFFh - not free, so a probe goes on past them,
+  and a new block may take one - the small tables emptied, the segment
+  written from its start. So that nothing is left jumping into it,
+  `gbd_run_frame` joins no exit of a block outside the segment to a
+  block in it (those go through the dispatcher every time), and a
+  state's load empties the small tables.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

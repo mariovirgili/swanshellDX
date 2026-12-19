@@ -697,7 +697,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p477";
+        public const string Version = "1.p478";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
         // (gbswan's; gbcswan's - Run: its routines at a segment's start are
@@ -1018,6 +1018,7 @@ namespace Gb2Wsc
             int nPrio = 0;      // (the blocks that count most: the run's and the played ones; of lists given, the first's)
             int hints = o.Hints < 0 ? 0 : o.Hints;
             dynHints = 0;
+            var oddSet = new HashSet<uint>();
             int nCore = int.MaxValue;     // (the blocks before the raw ROM's tier)
             if (o.DynFiles != null)
             {
@@ -1029,6 +1030,7 @@ namespace Gb2Wsc
                 var run = new List<uint>();
                 long stackCart = 0, stackOther = 0, cartAcc = 0, frames = 0, stackWram = 0, dblFrames = 0;
                 bool mapped = false;
+                var speeds = new Dictionary<uint, int>();
                 for (int pass = 0; pass < Math.Max(1, o.Passes); pass++)
                 {
                     if (cancelled != null && cancelled()) throw new Exception("cancelled");
@@ -1048,6 +1050,7 @@ namespace Gb2Wsc
                     stackWram += g.StackWram; dblFrames += g.DblFrames;
                     if (g.WramMapped) mapped = true;
                     run.AddRange(rec.Order);
+                    foreach (var kv in rec.Speeds) { int sp; speeds.TryGetValue(kv.Key, out sp); speeds[kv.Key] = sp | kv.Value; }
                 }
                 take(run);
                 // (the plugin's own measure for the second: 3,000 accesses in 32 frames)
@@ -1057,6 +1060,14 @@ namespace Gb2Wsc
                 // in the mapped banks - GB-AOT.md, "The Color")
                 if (color && o.Hints < 0)
                     hints |= (mapped ? 4 : 0) | (dblFrames * 2 > frames ? 8 : 0) | (mapped && stackWram * 2 > stackCart + stackOther ? 16 : 0);
+                // (the blocks the run entered at the speed the image is not
+                // for: given again with bit 14 in the key, after their own
+                // entry - the builder translates them for that speed)
+                if (color)
+                {
+                    int other = (hints & 8) != 0 ? 1 : 2;
+                    foreach (var kv in speeds) if ((kv.Value & other) != 0) oddSet.Add(kv.Key);
+                }
                 int nRun = blocks.Count;
                 string beside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(romPath)), name + ".dyn");
                 if (o.UseOld && File.Exists(beside))
@@ -1110,6 +1121,16 @@ namespace Gb2Wsc
                 // pass writes the exits joined - GB-AOT.md, milestone 4.1)
                 // A plugin from before patch 449 has no second pass and would
                 // take the second list for more blocks: it gets the list once)
+                if (oddSet.Count > 0)
+                {
+                    var l2 = new List<uint>(plan.List.Count + oddSet.Count);
+                    foreach (uint e in plan.List)
+                    {
+                        l2.Add(e);
+                        if ((e & 0xFFFF) != 0xFFFF && oddSet.Contains(e)) l2.Add(e | 0x40000000u);
+                    }
+                    plan.List = l2;
+                }
                 var twice = new List<uint>(plan.List);
                 if (new Elf(elf).Syms.ContainsKey("drc_aot_moved"))
                 {
