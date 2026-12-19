@@ -2388,6 +2388,8 @@ wrt_bank_al:
     call reg_switch             // (the block's own bytes read: now the region may move)
     cmp di, 0x4000
     jb 9b
+    cmp di, 0x8000
+    jae 9b                      // (and code in the Game Boy's RAM is not the bank's either: gbcswan's, patch 480)
     add sp, 2
     mov [gb + GB_PC], di
     jmp s_exit
@@ -2415,6 +2417,8 @@ wrt_bank_al:
     jne 7f
     cmp di, 0x4000
     jb 9b                       // (code in the first ROM area: on)
+    cmp di, 0x8000
+    jae 9b                      // (and code in the Game Boy's RAM is not the bank's either: gbcswan's, patch 480)
 7:
     add sp, 2
     mov [gb + GB_PC], di

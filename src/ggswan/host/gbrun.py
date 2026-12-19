@@ -917,6 +917,19 @@ if os.environ.get('GBRUN_STUBS') and CYCLES and 'drc_stubs' in syms:
         f = max(1, (st['gbframes'] if GBTIME else st['frame']) - PROF_FROM)
         print('routines entered a frame: ' + ', '.join('%s %.0f' % (k, v / f) for k, v in stub_n.most_common(40)))
     _ae5.register(_stub_out)
+if os.environ.get('GBRUN_RAMPC') and 's_lookup_ram' in syms:
+    # GBRUN_RAMPC=1: the addresses in the Game Boy's RAM s_lookup_ram is entered for (SI), a frame
+    import collections as _c7, atexit as _ae7
+    ram_n = _c7.Counter()
+    _ro = syms['s_lookup_ram'] - syms['drc_stubs']
+    def h_rampc(uc, addr, size, _):
+        if (st['gbframes'] if GBTIME else st['frame']) < PROF_FROM: return
+        ram_n[uc.reg_read(UC_X86_REG_SI)] += 1
+    for seg in range(5, 13): uc.hook_add(UC_HOOK_CODE, h_rampc, None, (seg << 16) + _ro, (seg << 16) + _ro)
+    def _ram_out():
+        f = max(1, (st['gbframes'] if GBTIME else st['frame']) - PROF_FROM)
+        print('code in RAM entered a frame: ' + ', '.join('%04X %.1f' % (k, v / f) for k, v in ram_n.most_common(24)))
+    _ae7.register(_ram_out)
 if os.environ.get('GBRUN_SPRHASH') and 'gbv_sprites_asm' in syms:
     # GBRUN_SPRHASH=1: the WonderSwan's sprite table (5800h, 512 bytes) as it is each time gbv_sprites_asm
     # is entered - what the call before left - all of them in one checksum (the same from two builds: the
