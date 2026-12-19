@@ -28,6 +28,9 @@ namespace Gb2Wsc
         // (every game of the folder, shown or not: the list shows those the filter lets through)
         readonly List<ListViewItem> all = new List<ListViewItem>();
         readonly TextBox filterBox = new TextBox();
+        // (the games checked, kept here: an item's own Checked cannot be asked while it is
+        // not in the list or is still being put there - .NET throws, patch 483)
+        readonly HashSet<ListViewItem> picked = new HashSet<ListViewItem>();
         bool filling;
         readonly Button goBtn = new Button(), stopBtn = new Button();
         readonly ProgressBar bar = new ProgressBar();
@@ -98,7 +101,15 @@ namespace Gb2Wsc
             list.Columns.Add("Game", 520);
             list.Columns.Add("Played .dyn", 80);
             list.Columns.Add("Result", 180);
-            list.ItemChecked += delegate { if (!filling) Count(); };
+            list.ItemChecked += (s, ev) =>
+            {
+                if (filling) return;
+                bool on;
+                try { on = ev.Item.Checked; }
+                catch (ArgumentOutOfRangeException) { return; }
+                if (on) picked.Add(ev.Item); else picked.Remove(ev.Item);
+                Count();
+            };
             list.KeyDown += (s, ev) =>
             {
                 if (ev.KeyCode == Keys.Space && list.SelectedItems.Count > 1)
@@ -275,6 +286,7 @@ namespace Gb2Wsc
             if (running || key == listed) return;
             listed = key;
             all.Clear();
+            picked.Clear();
             if (Directory.Exists(src))
             {
                 var files = new List<string>();
@@ -319,6 +331,11 @@ namespace Gb2Wsc
             list.BeginUpdate();
             list.Items.Clear();
             list.Items.AddRange(shown.ToArray());
+            foreach (ListViewItem it in shown)
+            {
+                try { it.Checked = picked.Contains(it); }
+                catch (ArgumentOutOfRangeException) { }
+            }
             list.EndUpdate();
             filling = false;
             if (keep != null && keep.ListView == list) { keep.Selected = true; keep.Focused = true; keep.EnsureVisible(); }
@@ -332,8 +349,7 @@ namespace Gb2Wsc
         }
         void Count()
         {
-            int c = 0;
-            foreach (ListViewItem it in all) if (it.Checked) c++;
+            int c = picked.Count;
             countLbl.Text = list.Items.Count == all.Count ? string.Format("{0} of {1} games checked", c, all.Count)
                 : string.Format("{0} of {1} games checked, {2} shown", c, all.Count, list.Items.Count);
         }
@@ -355,7 +371,7 @@ namespace Gb2Wsc
             var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (ListViewItem it in all)
             {
-                if (!it.Checked) continue;
+                if (!picked.Contains(it)) continue;
                 string outp;
                 try { outp = Path.GetFullPath(Path.Combine(dst, Path.GetFileNameWithoutExtension((string) it.Tag) + ".wsc")); }
                 catch (Exception e) { Log(it.Text + ": " + e.Message); continue; }
