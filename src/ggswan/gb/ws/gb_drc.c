@@ -2170,12 +2170,23 @@ __attribute__((noinline)) static void translate_block(void) {
                 mat();
                 nflush();
                 if (next <= 0x4000 && !in_ram) call_stub(ST_BANK0);
-                else { call_stub(ST_BANKX); EW(next); }     // (it comes back with DI set: s_wrt's 9)
+                else {
+                    // (the run may go on through the dispatcher: the
+                    // cycles so far off the count first, as below)
+                    sub_cyc();
+                    call_stub(ST_BANKX); EW(next);          // (it comes back with DI set: s_wrt's 9)
+                }
             } else {
                 E(0xBE); EW(nn);                                // mov si, nn
                 if (y == 5) {
                     mat();
                     nflush();
+                    // (a write to the cartridge's registers or to an I/O
+                    // register may leave the block for the dispatcher,
+                    // gb_drc_asm.s, s_wrt: with the cycles of the
+                    // instructions so far, which were lost there - as
+                    // gbcswan's, patch 468)
+                    sub_cyc();
                     E(0xA2); EW(ADDR(drc_tmp));
                     call_stub(ST_WRT);
                     EW(next);
