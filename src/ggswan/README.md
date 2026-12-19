@@ -215,10 +215,10 @@ the keys do.
 | START | START. It reaches the game a tenth of a second after it is pressed (pressed and let go sooner, it is pressed for the game then): pressed with another key within that time it is not the game's |
 | Y3 (Y down), Y2 (Y right) | SELECT |
 | START + A, held half a second | **The state kept**: the game as it is at that moment (`SAVE` at the top of the left border) |
-| START + B, held half a second | **The state brought back** (`LOAD`; `NONE` when none has been kept). A pause of a moment follows, and others as the game goes on: what was translated is translated again |
+| START + B, held half a second | **The state brought back** (`LOAD`; `NONE` when none has been kept). A state kept in this session comes back with what was translated still there (patch 476); one read from its file is followed by pauses as the game goes on, what was translated being translated again |
 | START + Y1 (Y up), held for a second | Back to the menu |
 | START + Y4 (Y left) | The numbers in the left border, on and off |
-| START + Y3 (Y down) | The on-screen menu (patch 229): VIDEO (FRAMESKIP, REFRESH, PROFILER, PALETTE: GREY, GREEN, POCKET, LIGHT or SOFT, the four shades, patch 393; BORDER: BEZEL or BLACK, the bezel from `/NILESWAN/GBBEZEL.BIN`, patch 391), AUDIO, STATES, OPTIONS (settings for all games, `/NILESWAN/PLUG_GB.CFG`, or for this game), ABOUT |
+| START + Y3 (Y down) | The on-screen menu (patch 229): VIDEO (FRAMESKIP, REFRESH, PROFILER, PALETTE: GREY, GREEN, POCKET, LIGHT or SOFT, the four shades, patch 393; BORDER: BEZEL or BLACK, the bezel from `/NILESWAN/GBBEZEL.BIN`, patch 391), SCREEN: STOCK or IPS, for the screen kits on which REFRESH 60 and 50 moved the picture down, patch 454), AUDIO, STATES, OPTIONS (settings for all games, `/NILESWAN/PLUG_GB.CFG`, or for this game; DYN LOAD: the `.dyn`'s blocks translated IN PLAY, a few at the start and the rest while the frames wait, or all AT START, patch 462), ABOUT |
 
 The state is kept in the cartridge's PSRAM and, since patch 182, in a
 file next to the ROM with `.st0` for its extension, written when the
@@ -231,6 +231,31 @@ it was: bringing one back undoes a save the game made after it.
 
 A `.st0` file is the plugin's own memory, so it is that build's of the
 plugin: with another `PLUG_GB.BIN` it is passed over (`NONE`).
+
+The `.dyn` file next to a game (or in `/NILESWAN/DYN`) lists the blocks
+its code was translated in; `tools/gbdyn` makes them on a PC without
+playing. `tools/gb2wsc` compiles a game ahead of time into a `.wsc` of
+its own (`GB-AOT.md`; a work in progress).
+
+## gbcswan: the Game Boy Color plugin
+
+`PLUG_GBC.BIN` (`make -f Makefile.ggswan GBC=1`), `.gbc` files, sources of
+its own in `gbc/` (forked from gbswan's, patch 400; `GBCSWAN-*.md` say how
+the Color's machine is laid on the WonderSwan Color). The keys, the state,
+the `.dyn` file and the on-screen menu are gbswan's, with these
+differences:
+
+- VIDEO also has COLOR FIX (the colors as the Color's screen showed
+  them).
+- The settings are in `/NILESWAN/PLUG_GBC.CFG`.
+- A game compiled ahead of time by `tools/gb2wsc` (an image) keeps its
+  state in `/NILESWAN/STATES/<game>.st0` and writes no settings file
+  (patch 479).
+
+What it does of the Color: the palettes, both banks of the video memory,
+the work RAM's banks, the double speed, the HBlank and the general DMA.
+Not done: the infrared port, MBC7 (Kirby Tilt 'n' Tumble). Its heaviest
+games (Wario Land 3, Donkey Kong Country) run well below full speed.
 
 ## smsswan: the Master System plugin
 
@@ -1090,3 +1115,4 @@ say more). Some have no patch number in their subject.
 - gbcswan: LD A, (BC) and LD A, (DE) where the pair points into the ROM as the block is translated read it first by one test of the pair's high byte and the area's segment (12 cycles on the console), the usual tests - the RAM first, some 25 cycles for the ROM - after it. Wario Land 3's list of sprites is built from tables read through DE. In the simulator, with the console's costs: Wario Land 3 54,225 -> 53,517 cycles a frame, Super Mario Bros. Deluxe 64,151 -> 63,401, Zelda DX and Tetris DX as they were. Not in gbswan: 0.4% at most in three games there. gbrun.py prints the blocks, the flushes and the blocks translated twice (patch 482)
 - Gb2Wsc.exe 1.p483: 1.p481 stopped with an exception as its window opened on Windows (an item's Checked asked while the list was still putting the item in place: .NET throws there, Mono does not). The games checked are now kept by the window itself (patch 483)
 - gbcswan, with the work RAM's banks mapped: an access through a pointer to D000h-DFFFh is the first of the slow ways, by one test where the fast test's jump lands (20 cycles on the console for 28 and more: it came after the tests for the high RAM and the ROM), and BIT n, (HL) and A op (HL), which went to the routine for it (some 60 cycles), have that way too. Wario Land 3 keeps what moves in a level there: in the simulator, with the console's costs, 53,517 -> 49,051 cycles a frame; Super Mario Bros. Deluxe 63,401 -> 62,872, Zelda DX 36,729 -> 36,096, Tetris DX (no banks mapped) 62,787 -> 62,894 (patch 484)
+- README: the Game Boy Color plugin, the Game Boy plugins' new settings, GbDyn and Gb2Wsc, and the games compiled ahead of time as a work in progress; gbcswan's manual; the release has a third zip, the two PC tools with the Game Boy plugins' builds Gb2Wsc asks for (patch 485)

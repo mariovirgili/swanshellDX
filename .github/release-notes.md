@@ -10,10 +10,12 @@ The plugins show their patch number (`PATCH` at the top right of the start scree
   - `PATCHES`: the START+Y1 patch files of [SwanShell_RebootPatcher](https://github.com/mariovirgili/SwanShell_RebootPatcher);
   - `ICONS`: icon sets made with [SwanShell_IconEditor](https://github.com/mariovirgili/SwanShell_IconEditor) (Theme > Icons);
   - `WALLPAPERS`: wallpapers (Theme > Wallpaper).
+- **SwanShellDX-tools-@TAG@.zip** (optional, for a Windows PC): GbDyn (`.dyn` files for the Game Boy plugins without playing) and Gb2Wsc (Game Boy and Game Boy Color games compiled ahead of time into `.wsc` files, **a work in progress**), as sources with their build scripts (`build.cmd`, `build.bat`: the C# compiler that Windows has) and `unicorn.dll`, and in `plugin` the files Gb2Wsc asks for, of this release's build: `gbswan.elf` with `PLUG_GB.BIN`, `gbcswan.elf` with `PLUG_GBC.BIN`.
 
 ## What it adds to swanshell
 
-- Eight emulator plugins, each with a dynamic recompiler to the console's V30MZ: Game Gear (`.gg`), Master System (`.sms`), SG-1000 (`.sg`), Game Boy (`.gb`), ColecoVision (`.col`, with an on-screen keypad: START + Y2 (Y right), and a BIOS written from scratch), MSX1 (`.rom`, `.mx1`, with C-BIOS), and two experimental: ZX Spectrum 48K (`.sna`, `.z80`, `.tap`) and SC-3000 with the SF-7000 disk unit (`.sf`, alpha). Battery saves, save states (START + A / START + B held), an on-screen menu (START + Y3 (Y down)), back to the menu with START + Y1 (Y up). Each plugin's manual: [src/ggswan/README.md](https://github.com/mariovirgili/swanshellDX/blob/SwanShellDX/src/ggswan/README.md).
+- Nine emulator plugins, each with a dynamic recompiler to the console's V30MZ: Game Gear (`.gg`), Master System (`.sms`), SG-1000 (`.sg`), Game Boy (`.gb`), Game Boy Color (`.gbc`), ColecoVision (`.col`, with an on-screen keypad: START + Y2 (Y right), and a BIOS written from scratch), MSX1 (`.rom`, `.mx1`, with C-BIOS), and two experimental: ZX Spectrum 48K (`.sna`, `.z80`, `.tap`) and SC-3000 with the SF-7000 disk unit (`.sf`, alpha). Battery saves, save states (START + A / START + B held), an on-screen menu (START + Y3 (Y down)), back to the menu with START + Y1 (Y up). Each plugin's manual: [src/ggswan/README.md](https://github.com/mariovirgili/swanshellDX/blob/SwanShellDX/src/ggswan/README.md).
+- Game Boy and Game Boy Color games compiled ahead of time into `.wsc` files by a PC tool (Gb2Wsc, in the tools zip): a work in progress, for the nileswan only.
 - START + Y1 (Y up) back to the menu from WonderSwan games (Settings > System > Advanced).
 - Game pictures (viewer and thumbnails), icon sets, wallpapers, menu music, VGM player improvements, favorites, recent and most played lists, IPS/BPS patches applied at launch, ROM info, save backups, a Help page.
 
@@ -26,7 +28,9 @@ See the [README](https://github.com/mariovirgili/swanshellDX/blob/SwanShellDX/RE
 - The MSX plugin runs C-BIOS (included); an MSX1 BIOS copied as `/NILESWAN/MSX.ROM` is used instead when present.
 - The ColecoVision plugin uses the ColecoVision BIOS (8 KB) copied as `/NILESWAN/COLECO.ROM` (not included); without it, a built-in BIOS written from scratch (its title screen says CUSTOM BIOS). No Super Game Module games yet.
 - Master System: while the plugin's numbers (FPS, profiler) are shown, every sprite is drawn in front of the background; the FPS can be read in the on-screen menu's VIDEO page instead (GAME FPS).
-- Some games run below full speed in their heaviest scenes.
+- Some games run below full speed in their heaviest scenes; the Game Boy Color plugin is new and its heaviest games are well below it.
+- A save state (`.st0`) belongs to the plugin's build that made it: a state of an older release is passed over.
+- Games compiled ahead of time: an image is 4 MiB at most with its ROM, holds the plugin it was made with (make it again after an update) and has no on-card settings yet.
 
 ## Tools
 

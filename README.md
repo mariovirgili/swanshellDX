@@ -6,11 +6,14 @@ flash cartridge for the WonderSwan, WonderSwan Color and SwanCrystal.
 
 It keeps everything swanshell does and adds:
 
-- **Eight emulator plugins**: Game Gear, Master System, SG-1000, Game Boy,
-  ColecoVision, MSX1, and two still experimental: the ZX Spectrum 48K and
-  the SC-3000 with the SF-7000 disk unit. They run on the console's own 3 MHz V30MZ, each with a
+- **Nine emulator plugins**: Game Gear, Master System, SG-1000, Game Boy,
+  Game Boy Color, ColecoVision, MSX1, and two still experimental: the ZX
+  Spectrum 48K and the SC-3000 with the SF-7000 disk unit. They run on the console's own 3 MHz V30MZ, each with a
   **dynamic recompiler** that turns the guest CPU's code into V30MZ code as
   the game runs.
+- **Game Boy and Game Boy Color games compiled ahead of time** (a work in
+  progress): a PC tool translates the whole game beforehand and writes it as
+  a `.wsc` file that starts from the menu like a WonderSwan game.
 - **A ColecoVision BIOS written from scratch**, free to distribute, which also
   lets the recompiler run its routines as native code.
 - **START + Y1 back to the menu from any WonderSwan game**, by patching the
@@ -74,6 +77,7 @@ on the microSD card.
 | `PLUG_SG.BIN` (sgswan) | Sega SG-1000 | `.sg` | stable | [manual](src/ggswan/README.md#sgswan-the-sg-1000-plugin) |
 | `PLUG_SF.BIN` (sfswan) | Sega SC-3000 with the SF-7000 disk unit | `.sf` disk images | **alpha, experimental** | [manual](src/ggswan/README.md#sfswan-the-sc-3000-with-the-sf-7000s-disks-alpha-experimental) |
 | `PLUG_GB.BIN` (gbswan) | Nintendo Game Boy | `.gb` (MBC1, MBC2, MBC3 with its clock, MBC5) | stable | [manual](src/ggswan/README.md#gbswan-the-game-boy-plugin) |
+| `PLUG_GBC.BIN` (gbcswan) | Nintendo Game Boy Color | `.gbc` | new | [manual](src/ggswan/README.md#gbcswan-the-game-boy-color-plugin) |
 | `PLUG_CV.BIN` (cvswan) | ColecoVision | `.col` (up to 32 KiB, or MegaCart up to 1 MiB) | stable | [manual](src/ggswan/README.md#cvswan-the-colecovision-plugin) |
 | `PLUG_MSX.BIN` (msxswan) | MSX1 | `.rom`, `.mx1` (plain and MegaROM, up to 512 KiB) | new | [manual](src/ggswan/README.md#msxswan-the-msx1-plugin) |
 | `PLUG_ZX.BIN` (zxswan) | ZX Spectrum 48K | `.sna`, `.z80` snapshots, `.tap` tapes | **experimental** | [manual](src/ggswan/README.md#zxswan-the-zx-spectrum-48k-plugin-experimental) |
@@ -94,10 +98,13 @@ on the microSD card.
 - Battery saves (`.sav` next to the ROM).
 - **Save states** (`.st0` next to the ROM): START + A held to save, START + B
   held to load. A state brought back keeps the code already translated.
+  A state belongs to the plugin's build that made it: after an update the
+  old `.st0` is passed over (the game's own `.sav` is not touched).
 - **An on-screen menu** (START + Y3 (Y down)) with video, audio, state and
   option pages; the options are saved for the plugin or for one game. In it:
   - the screen's **refresh rate**, 75, 60 or 50 Hz, for the original screen
-    and for IPS screens;
+    and for IPS screens (gbswan and gbcswan also have **SCREEN: STOCK / IPS**,
+    for the screen kits on which 60 and 50 Hz moved the picture down);
   - frame skip, and a stretch of the whole picture into the 144 lines where
     the system's picture is taller;
   - the profiler: frames a second, where the time goes, and **PROFILER
@@ -174,8 +181,10 @@ chip, are VIDEO > SPRITE LIMIT.
 ### Game Boy (gbswan)
 
 The Game Boy's 160x144 picture fits the WonderSwan's screen whole, with its
-four shades. Its CPU has a recompiler of its own; cartridges with MBC1, MBC2,
-MBC3 (with its clock) and MBC5, and their battery saves.
+four shades (five palettes to choose from, VIDEO > PALETTE) and, in the side
+borders, a bezel (`/NILESWAN/GBBEZEL.BIN`, in the extras) or black. Its CPU
+has a recompiler of its own; cartridges with MBC1, MBC2, MBC3 (with its clock)
+and MBC5, up to 4 MiB, and their battery saves.
 
 <p>
 <img src="docs/images/gb-list.png" alt="A folder of Game Boy games, with a thumbnail" width="224">
@@ -183,6 +192,20 @@ MBC3 (with its clock) and MBC5, and their battery saves.
 <img src="docs/images/gb-sml.png" alt="Game Boy: Super Mario Land" width="224">
 <img src="docs/images/gb-sml2.png" alt="Game Boy: Super Mario Land 2" width="224">
 </p>
+
+### Game Boy Color (gbcswan)
+
+A plugin of its own, made from gbswan: the Color's palettes on the
+WonderSwan Color's own, both banks of the video memory, the eight banks of
+work RAM, the double speed, the HBlank and general DMA. `.gbc` files.
+VIDEO > COLOR FIX shows the colors as the Color's screen
+did. It is new: the heaviest games (Wario Land 3, Donkey Kong Country) are
+well below full speed, and their speed is what is being worked on now.
+
+Both Game Boy plugins keep a `.dyn` file next to a game (below, "Translation
+kept between sessions"); OPTIONS > DYN LOAD says when its blocks are
+translated: IN PLAY, a few at the start and the rest while the frames wait,
+or all AT START.
 
 ### MSX1 (msxswan)
 
@@ -327,8 +350,10 @@ and runs the translation.
   inline cache that remembers where it went before. Rarely used paths are moved
   out of the way ("cold islands") so the usual path runs straight.
 - **Translation kept between sessions.** The blocks a game needs are listed in
-  a `.dyn` file next to the ROM and translated at the start, so the game does
-  not stutter the first time it reaches new code.
+  a `.dyn` file next to the ROM (or in `/NILESWAN/DYN`) and translated at the
+  start, so the game does not stutter the first time it reaches new code. For
+  the Game Boy plugins a PC tool, GbDyn, makes these files without playing
+  (below, "Tools").
 - **The hardware where the game waits on it.** Loops that wait for the video
   chip's status or a timer are recognised and their time passed at once, with
   the cycles counted exactly. Copies and fills of video memory are done in
@@ -346,8 +371,37 @@ and runs the translation.
 - **Test modes** for finding a problem: the recompiler without links, without
   fast paths, or checking every block against the interpreter.
 
-The Game Boy plugin has its own recompiler for the Game Boy's CPU; the other
-seven share the Z80 recompiler.
+The two Game Boy plugins have their own recompiler for the Game Boy's CPU;
+the other seven share the Z80 recompiler.
+
+### Games compiled ahead of time (work in progress)
+
+A dynamic recompiler translates while the game runs, on the console. For the
+Game Boy and the Game Boy Color the same translator can also be run
+beforehand, on a PC: **Gb2Wsc** (below, "Tools") finds a game's code - by
+running it with its keys pressed, from a played `.dyn`, and by walking the
+ROM - has the plugin's own build translate all of it, and writes a `.wsc`
+file holding the game, the translation and the plugin. The file starts from
+the menu like a WonderSwan game, with nothing left to translate for the code
+that was found; code met later is still translated as it comes. A Color
+image keeps its state (START + A / START + B) in `/NILESWAN/STATES`; a Game
+Boy image keeps it in memory only, for now.
+
+This is a work in progress:
+
+- it is for the nileswan only (the image uses the cartridge's PSRAM and
+  card), and an image is 4 MiB at most, the game's ROM included;
+- an image holds the plugin it was made with: to get a newer plugin's fixes
+  the image is made again, and a state made by the old image is passed over;
+- images of Tetris DX, Super Mario Bros. Deluxe, The Legend of Zelda: Link's
+  Awakening DX, Wario Land 3, R-Type DX, Super Mario Land and Super Mario
+  Land 2 have been made; on the console Zelda DX played well, R-Type DX was
+  very slow in play and Super Mario Land 2 slower than in the plugin - the
+  fixes made since are not yet checked on the console;
+- an image has the settings it was made with (the tool sets them); it has no
+  on-card settings file yet.
+
+How it is made: [src/ggswan/GB-AOT.md](src/ggswan/GB-AOT.md).
 
 ### Speed on the console
 
@@ -488,7 +542,9 @@ to the menu, the hardware diagnostics, and the help of a setting:
 
 ## Tools
 
-Three Windows tools make the files that SwanShellDX reads from the card.
+Windows tools make the files that SwanShellDX reads from the card. The first
+three have repositories of their own; GbDyn and Gb2Wsc are in this one, under
+`tools/`, and in each release's `SwanShellDX-tools` zip.
 
 ### SwanShell_ImageBuilder
 
@@ -523,6 +579,25 @@ console in color and mono, 16x16 and 8x8.
 <img src="docs/images/tool-iconeditor.png" alt="SwanShell_IconEditor" width="640">
 </p>
 
+### GbDyn
+
+[tools/gbdyn](tools/gbdyn/README.md) makes the Game Boy plugins' `.dyn` files
+without playing: it runs each `.gb` / `.gbc` game for some thousands of frames
+with its keys pressed and writes down the blocks the plugin would translate.
+A folder of games at a time; the files go next to the games or in
+`/NILESWAN/DYN`. Built with the C# compiler that Windows has (`build.cmd`).
+
+### Gb2Wsc (work in progress)
+
+[tools/gb2wsc](tools/gb2wsc/README.md) compiles Game Boy and Game Boy Color
+games ahead of time into `.wsc` files (above, "Games compiled ahead of
+time"). It needs the plugin's build it is to put in the images, both files of
+one build: `gbswan.elf` with `PLUG_GB.BIN`, or `gbcswan.elf` with
+`PLUG_GBC.BIN` (in the tools zip, or `build/` and `dist/NILESWAN/` after
+`make`). A window with the games' folder, a filter over the list, the
+plugin's settings for the images, several games at once; or a command line.
+Built with `build.bat`; `unicorn.dll` (Unicorn Engine, GPL-2.0) is beside it.
+
 ## Installation
 
 1. Get the files: take them from a
@@ -552,7 +627,7 @@ Requirements, as for swanshell:
 Then:
 
     git submodule update --init --recursive
-    make          # the menu and the eight plugins
+    make          # the menu and the nine plugins
     make dist     # also the BIOS files, C-BIOS, fonts and licences, in dist/
 
 `make plugin-ggswan` builds only the plugins. The plugins and how they are
