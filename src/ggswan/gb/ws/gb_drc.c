@@ -178,6 +178,18 @@ void gbd_code_pos(uint16_t *seg, uint16_t *top, uint8_t set) {
     if (set) { code_seg = *seg; code_top = *top; }
     else { *seg = code_seg; *top = code_top; }
 }
+// (a state's load that keeps what is translated, gb_main.c: where the
+// next block goes, how many there are, the count of flushes, and whether
+// any block takes the cartridge's RAM for sure)
+void gbd_keep(uint16_t *v, uint8_t set) {
+    if (set) {
+        code_seg = v[0]; code_top = v[1]; drc_blocks = v[2];
+        if (v[4]) drc_cart_assumed = 1;
+        drc_link = 0; drc_dlink = 0;
+    } else {
+        v[0] = code_seg; v[1] = code_top; v[2] = drc_blocks; v[3] = drc_flushes; v[4] = drc_cart_assumed;
+    }
+}
 static void code_bank(uint16_t seg) {
     code_seg = seg;
     gbd_lin_put(seg, 0, drc_stubs, drc_stubs_size);
