@@ -693,7 +693,8 @@ registers), mounts it and makes `/NILESWAN/STATES`: the state is
 `/NILESWAN/STATES/<name>.st0`, read at the start if it is there and
 written at START + A as the plugin's; PROFILER SAVE writes `.pf0`-`.pf9`
 beside it. The settings and the list of blocks are not written. With no
-card or no name the image is as before ("NO CARD" at the start, FILE at
+card or no name the image is as before ("NOSD" at the start - "CARD" when
+it is there: a note shows four characters -, FILE at
 START + A). gbcswan only until it is seen to work on the console - in the
 simulator the card's calls are answered by the host.
 

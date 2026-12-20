@@ -693,9 +693,13 @@ static uint8_t state_file_write(void) {
     return bad;
 }
 // (before the game: the internal RAM at 6000h is free, as for the ROM)
+// (patch 487: not in an image - aot_card reads the file after the image's
+// own state has brought the internal RAM back, the game's work RAM too.
+// There ST_BUF, 2 KiB at a time)
 static void state_file_read(void) {
     unsigned int br;
-    uint8_t *buf = gb_wram;
+    uint8_t *buf = drc_aot ? ST_BUF : gb_wram;
+    uint16_t step = drc_aot ? 0x800 : 0x2000;
     uint8_t h[16];
     st_mark(0);                         // (the PSRAM may still hold another game's)
     if (f_open(&fp, rom_path, FA_READ | FA_OPEN_EXISTING) != FR_OK) return;
@@ -708,7 +712,7 @@ static void state_file_read(void) {
         uint8_t bank = part == 2 ? GB_ST_BANK3 : part ? GB_ST_BANK2 : GB_ST_BANK;
         uint32_t left = part == 2 ? 0x7000ul : part ? 0x8000ul : 0xFFC0ul;
         while (left && !bad) {
-            uint16_t n = left > 0x2000 ? 0x2000 : (uint16_t) left;
+            uint16_t n = left > step ? step : (uint16_t) left;
             if (f_read(&fp, buf, n, &br) != FR_OK || br != n) bad = 1;
             gbd_ps_put(bank, off, buf, n);
             off += n;
@@ -1800,12 +1804,12 @@ static void aot_card(const char *nm) {
         f_mount(0, "", 0);
         cfg_io_end();
         rom_path[0] = 0;
-        gbv_note(FS("NO CARD"));
+        gbv_note(FS("NOSD"));      // (a note shows four characters)
         return;
     }
     state_file_read();      // (a state kept before: START + B has it)
     cfg_io_end();
-    gbv_note(FS("CARD OK"));
+    gbv_note(FS("CARD"));
 }
 static void aot_rom(void) {
     uint8_t *buf = (uint8_t*) 0x6000;

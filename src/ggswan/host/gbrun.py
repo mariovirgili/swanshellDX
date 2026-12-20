@@ -338,6 +338,9 @@ def h_sd(uc, addr, size, name):
         if not st.get('gbv_armed', True): return
         st['gbv_armed'] = False
         st['gbframes'] += 1
+        # (GBRUN_SRAMBAD=1: the cartridge's RAM - the SRAM's first 32 KiB - loses what is written,
+        # FFh again at every Game Boy frame: a console whose SRAM does not keep it)
+        if os.environ.get('GBRUN_SRAMBAD'): ctypes.memset(sram[0], 0xFF, 0x8000)
         if GBC and uc.mem_read(syms['gb_dbl'] & 0xFFFF, 1)[0]: st['dblframes'] = st.get('dblframes', 0) + 1
         if GBC and 0xD000 <= int.from_bytes(uc.mem_read((syms['gb'] & 0xFFFF) + 8, 2), 'little') <= 0xE000: st['spdframes'] = st.get('spdframes', 0) + 1
         if os.environ.get('GBRUN_SCROLL'): print('G %d scx %d ws %d line %d' % (st['gbframes'], iram.raw[0x0F43 if GBC else 0x9F43], st['frame'], st['line']))
@@ -886,7 +889,9 @@ if os.environ.get('GBRUN_DYNSITE') and CYCLES and 's_exit_dyn' in syms:
     import collections as _c4, atexit as _ae4
     dyn_last4 = {}; dyn_c4 = _c4.Counter()
     dyn_first4 = {}; dyn_fkey4 = {}; dyn_site_n4 = _c4.Counter(); dyn_site_t4 = _c4.defaultdict(set)
-    dyn_offs = set(syms[n] - syms['drc_stubs'] for n in ('s_exit_dyn', 's_exit_dyn_f'))
+    dyn_tc4 = _c4.Counter(); dyn_second4 = {}
+    # (GBRUN_DYNSITE=2: at s_lookup, where an exit goes once it has been somewhere else than the first time)
+    dyn_offs = set(syms[n] - syms['drc_stubs'] for n in ((('s_lookup',) if os.environ['GBRUN_DYNSITE'] == '2' else ('s_exit_dyn', 's_exit_dyn_f'))))
     def h_dyn(uc, addr, size, _):
         if (st['gbframes'] if GBTIME else st['frame']) < PROF_FROM: return
         site = prev_a[0]; t = uc.reg_read(UC_X86_REG_SI)
@@ -903,11 +908,16 @@ if os.environ.get('GBRUN_DYNSITE') and CYCLES and 's_exit_dyn' in syms:
             if t >= 0x4000 and t < 0x8000 and (site & 0xFFFF) and dyn_fkey4.get(site) == int.from_bytes(uc.mem_read(syms['drc_keyx'] & 0xFFFF, 2), 'little'): dyn_c4['same as first, 4000h up, same bank'] += 1
         if site not in dyn_fkey4: dyn_fkey4[site] = int.from_bytes(uc.mem_read(syms['drc_keyx'] & 0xFFFF, 2), 'little')
         dyn_site_n4[site] += 1; dyn_site_t4[site].add(t)
+        dyn_tc4[(site, t | int.from_bytes(uc.mem_read(syms['drc_keyx'] & 0xFFFF, 2), 'little') << 16 if 0x4000 <= t < 0x8000 else t)] += 1
+        if site not in dyn_second4 and dyn_first4[site] != t: dyn_second4[site] = t
+        if dyn_second4.get(site) == t: dyn_c4['the second place the exit went (a second entry)'] += 1
         dyn_last4[site] = t
     for seg in range(5, 13):
         for o in dyn_offs:
             uc.hook_add(UC_HOOK_CODE, h_dyn, None, (seg << 16) + o, (seg << 16) + o)
     _ae4.register(lambda: print('dynamic exits: ' + ', '.join('%s %d' % kv for kv in dyn_c4.most_common()) + ', sites %d' % len(dyn_last4)))
+    _ae4.register(lambda: print('\n'.join('site %05X: %s' % (k, bytes(uc.mem_read(k - 28, 34)).hex()) for k, n in dyn_site_n4.most_common(8))))
+    _ae4.register(lambda: print('dynamic exits, the sites: ' + '; '.join('%05X %d -> %s' % (k, n, ' '.join('%X:%d' % (t, c) for (s2, t), c in sorted(dyn_tc4.items(), key=lambda kv: -kv[1]) if s2 == k)[:60]) for k, n in dyn_site_n4.most_common(14))))
     _ae4.register(lambda: print('dynamic exits by site (times, targets): ' + ' '.join('%d/%d' % (n, len(dyn_site_t4[k])) for k, n in dyn_site_n4.most_common(24))))
 if os.environ.get('GBRUN_TRLOG') and 'translate_block' in syms and 'blk_pc' in syms:
     # GBRUN_TRLOG=1: every block translated from GBRUN_PROF_FROM on: the Game Boy frame, its address
