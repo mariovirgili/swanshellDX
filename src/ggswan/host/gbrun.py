@@ -30,7 +30,10 @@ cartridge's ports without their wait. GBRUN_KIND=1 with it: the cycles of
 the translated code and of its routines by what they go on (fetching,
 accesses, jumps, the cycle count, N). GBRUN_WRT=1: the addresses the
 routines s_wrt and s_rd are called for. GBRUN_BLKREG=pc (hex): the Game Boy
-registers at each entry of the block translated for that address. GBRUN_OAMSAME=1: how many times
+registers at each entry of the block translated for that address. GBRUN_REGCMP=1
+(an image, at the end: the segments every region has, each region's against
+the plugin's own - the runs of bytes that differ, the long ones listed: a
+block one region has not). GBRUN_OAMSAME=1: how many times
 the sprites are rebuilt with the OAM unchanged.
 Prints, at the end and every 75 frames: Game Boy frames shown, and
 instructions (or cycles) run a Game Boy frame; with GBRUN_CYCLES, where
@@ -1213,6 +1216,33 @@ if os.environ.get('GBRUN_SYMS'):
     # GBRUN_SYMS=name,name,...: the plugin's variables (16 bits) at the end
     mem = bytes(iram.raw)
     print(' '.join('%s=%d' % (n, mem[syms[n] & 0xFFFF] | mem[(syms[n] & 0xFFFF) + 1] << 8) for n in os.environ['GBRUN_SYMS'].split(',')))
+if os.environ.get('GBRUN_REGCMP') and IMAGE:
+    # GBRUN_REGCMP=1: what every region of an image has the same (the first
+    # area's blocks, the RAM's segment), each region's PSRAM bank against the
+    # plugin's own region's. A join or a dynamic exit patched in one region
+    # only is a short run; a long one is code a region has not (patch 488)
+    m_ = bytes(iram.raw)
+    # (gbcswan has the two at fixed places, gb_drc.h)
+    lz_ = syms['drc_lz'] & 0xFFFF if 'drc_lz' in syms else 0xFC90
+    rl_ = syms['drc_reg_list'] & 0xFFFF if 'drc_reg_list' in syms else 0xFDA0
+    regs = [x for x in m_[rl_:rl_ + 8] if x]
+    rx = m_[syms['drc_rx_seg'] & 0xFFFF]
+    home = (m_[syms['drc_lin_hi'] & 0xFFFF] | m_[(syms['drc_lin_hi'] & 0xFFFF) + 1] << 8) >> 4
+    mask = SEG_MASK[0] & 0x7F
+    print('regions %s, their copies (drc_lz.ok) %s' % (' '.join('%X' % x for x in regs), m_[lz_:lz_ + 8].hex(' ')))
+    for c0 in regs:
+        if ((c0 << 4) & mask) == ((home << 4) & mask) or not rx: continue
+        if not m_[lz_ + (c0 & 7)]: continue      # (no copy yet)
+        for sg in list(range(5, rx)) + [0xC]:
+            a_ = psram[((c0 << 4) | sg) & mask].raw; b_ = psram[((home << 4) | sg) & mask].raw
+            runs = []; i_ = 0
+            while i_ < 0x10000:
+                if a_[i_] != b_[i_]:
+                    j_ = i_
+                    while j_ < 0x10000 and a_[j_:j_ + 4] != b_[j_:j_ + 4]: j_ += 1
+                    runs.append((i_, j_ - i_)); i_ = j_
+                else: i_ += 1
+            if runs: print('region %X segment %X000h: %d runs differ, of 16 bytes or more: %s' % (c0, sg, len(runs), ' '.join('%04X+%d' % r for r in runs if r[1] >= 16) or 'none'))
 if os.environ.get('GBRUN_PEEK'):
     # GBRUN_PEEK=addr,addr,...: bytes of the internal RAM at the end (hex)
     mem = bytes(iram.raw)

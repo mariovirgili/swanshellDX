@@ -141,12 +141,34 @@ void gbd_lin_close(void) {
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, lin_prev);
 }
+// The region the copies are going to (drc_lz.c0, not whole yet) has this
+// segment already, or its first part: 1. What is written to the segment
+// from now on has to go there too - the copy does not come by again.
+// (Patch 488: it did not. Wario Land 3's far call in the high RAM was
+// translated anew, for another bank, while a region had its copy of the
+// RAM's segment and still waited for the plugin's two: the block was in
+// every region but that one, where the dispatcher - or the block itself,
+// after its own bank write - went on in bytes that were never written.
+// A black screen on the console after the language's choice.)
+static uint8_t lz_has(uint8_t c0, uint16_t seg) {
+    if (c0 != drc_lz.c0) return 0;
+    // (the image's banks kept in the file come first, lz_job: until
+    // then the segment's bank there may be one of them)
+    for (uint8_t k = 0; k < drc_lz.late_n; k++) {
+        const uint8_t *e = drc_lz.late[k];
+        if (e[1] && (e[1] >> 4 == c0 || e[0] >> 4 == c0)) return 0;
+    }
+    uint8_t s = seg >> 12;
+    uint8_t i = s == 0xC ? drc_rx_seg - 5 : s - 5;      // (its place in the order, lz_seg)
+    return i < drc_lz.i || (i == drc_lz.i && drc_lz.off);
+}
 // (src: not in the RAM window) a segment every region has the same: into all
 static void lin_put_all(uint16_t seg, uint16_t off, const void __far *src, uint16_t n) {
     for (uint8_t i = 0; i < drc_reg_n; i++) {
         // (an image's region not whole yet gets it with its copy, and
-        // its banks may still hold the image's sections: gbd_aot_need)
-        if (drc_aot == 1 && !LZ_OK(drc_reg_list[i])) continue;
+        // its banks may still hold the image's sections: gbd_aot_need -
+        // but for the segments its copy is past)
+        if (drc_aot == 1 && !LZ_OK(drc_reg_list[i]) && !lz_has(drc_reg_list[i], seg)) continue;
         lin_open_hi((uint16_t) drc_reg_list[i] << 4, seg);
         _fmemcpy(MK_FP(0x1000, off), src, n);
         gbd_lin_close();
