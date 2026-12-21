@@ -1780,6 +1780,17 @@ static void aot_name(char *nm, uint8_t max) {
     nm[k] = 0;
     gbf_plat_map();
 }
+// The MCU restarted into its native mode: main()'s comment (the files'
+// dates and times).
+static void mcu_restart(void) {
+    nile_spi_set_control(NILE_SPI_CLOCK_CART | NILE_SPI_DEV_NONE);
+    if (nile_mcu_reset(false)) {
+        ws_delay_us(NILE_MCU_NATIVE_RESET_TIME_US);
+        nile_spi_set_control(NILE_SPI_CLOCK_CART | NILE_SPI_DEV_MCU);
+        nile_mcu_native_mcu_spi_set_speed_sync(0);   // (as the menu: the first command may fail)
+    }
+    nile_spi_set_control(NILE_SPI_CLOCK_FAST | NILE_SPI_DEV_NONE);
+}
 static void aot_card(const char *nm) {
     static const char __far dir[] = "/NILESWAN/STATES";
     char d[20];
@@ -1791,9 +1802,28 @@ static void aot_card(const char *nm) {
     while (*nm && i < PATH_SIZE - 6) rom_path[i++] = *nm++;
     rom_path[i] = '.'; rom_path[i + 1] = 's'; rom_path[i + 2] = 't'; rom_path[i + 3] = '0';
     rom_path[i + 4] = 0;
-    outportb(IO_NILE_POW_CNT, inportb(IO_NILE_POW_CNT) | NILE_POW_TF);
-    outportw(IO_NILE_SPI_CNT, NILE_SPI_CLOCK_FAST | NILE_SPI_DEV_NONE);
-    int16_t r = f_mount(&fs, "", 1);
+    // (Patch 492. An image is started as a cartridge's game: the
+    // cartridge's clock was off until main() and the card has no power.
+    // The files an image writes have FatFs's fixed date, 31 October 2025:
+    // the MCU does not answer get_fattime. Taken for main()'s restart of
+    // it not holding - it is the first thing done with the clock just on
+    // - and so done again here, a second or more later. And the card:
+    // mounted up to three times, its power off for a quarter of a second
+    // between one and the next - NOSD was reported on the console with a
+    // card that earlier builds' images found. Neither seen in the
+    // simulator, which has no MCU and no card.)
+    mcu_restart();
+    int16_t r = FR_DISK_ERR;
+    for (uint8_t t = 0; t < 3 && r != FR_OK; t++) {
+        if (t) {
+            f_mount(0, "", 0);
+            outportb(IO_NILE_POW_CNT, inportb(IO_NILE_POW_CNT) & ~NILE_POW_TF);
+            ws_delay_ms(250);
+        }
+        outportb(IO_NILE_POW_CNT, inportb(IO_NILE_POW_CNT) | NILE_POW_TF);
+        outportw(IO_NILE_SPI_CNT, NILE_SPI_CLOCK_FAST | NILE_SPI_DEV_NONE);
+        r = f_mount(&fs, "", 1);
+    }
     if (r == FR_OK) {
         r = f_mkdir(d);
         if (r == FR_EXIST) r = FR_OK;
@@ -1904,13 +1934,7 @@ int main(void) {
     // command FFh), which the plugins are: restarted here into its native
     // mode, or every file written would get FatFs's fixed date, 31 October
     // 2025 00:00. (Its RTC keeps the time across the restart.)
-    nile_spi_set_control(NILE_SPI_CLOCK_CART | NILE_SPI_DEV_NONE);
-    if (nile_mcu_reset(false)) {
-        ws_delay_us(NILE_MCU_NATIVE_RESET_TIME_US);
-        nile_spi_set_control(NILE_SPI_CLOCK_CART | NILE_SPI_DEV_MCU);
-        nile_mcu_native_mcu_spi_set_speed_sync(0);   // (as the menu: the first command may fail)
-    }
-    nile_spi_set_control(NILE_SPI_CLOCK_FAST | NILE_SPI_DEV_NONE);
+    mcu_restart();
     outportw(IO_NILE_SEG_MASK, (old_mask & NILE_SEG_MASK_ROM_MASK) | (0xF << NILE_SEG_MASK_RAM_SHIFT));
 
     drc_lin_mask = lin_move(old_mask & NILE_SEG_MASK_ROM_MASK);
