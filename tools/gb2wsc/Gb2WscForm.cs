@@ -23,7 +23,7 @@ namespace Gb2Wsc
     {
         readonly TextBox elfBox = new TextBox(), binBox = new TextBox(), srcBox = new TextBox(), dstBox = new TextBox(), bezelBox = new TextBox();
         readonly CheckBox subBox = new CheckBox(), oldBox = new CheckBox(), cfgBox = new CheckBox(), muteBox = new CheckBox(), borderBox = new CheckBox();
-        readonly ComboBox scanBox = new ComboBox(), fsBox = new ComboBox(), palBox = new ComboBox(), refBox = new ComboBox();
+        readonly ComboBox scanBox = new ComboBox(), fsBox = new ComboBox(), palBox = new ComboBox(), refBox = new ComboBox(), sizeBox = new ComboBox();
         readonly NumericUpDown framesBox = new NumericUpDown(), passesBox = new NumericUpDown(), volBox = new NumericUpDown(), jobsBox = new NumericUpDown();
         readonly ListView list = new ListView();
         // (every game of the folder, shown or not: the list shows those the filter lets through)
@@ -191,7 +191,12 @@ namespace Gb2Wsc
             Controls.Add(stopBtn);
             L("at once", 205, y + 2, BL);
             Num(jobsBox, 255, y + 2, 45, 1, 16, Math.Max(1, Environment.ProcessorCount / 2), 1);
-            bar.SetBounds(310, y + 3, 510, 22);
+            // (patch 496) the image's size: a Color game's image in the
+            // layout of the games of 4 MiB, with eight regions - for a
+            // game whose seen blocks an image of 4 MiB has no room for
+            L("image", 310, y + 2, BL);
+            Combo(sizeBox, 350, y + 2, 185, new[] { "4 MiB (6 for a game of 4)", "6 MiB: more regions (Color)", "8 MiB: more regions (Color)" }, 0);
+            bar.SetBounds(545, y + 3, 275, 22);
             bar.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             Controls.Add(bar);
 
@@ -207,7 +212,7 @@ namespace Gb2Wsc
             settings = new ToolSettings(this);
             settings.Add("elf", elfBox); settings.Add("plugin", binBox); settings.Add("games", srcBox); settings.Add("wsc", dstBox);
             settings.Add("subfolders", subBox); settings.Add("frames", framesBox); settings.Add("passes", passesBox);
-            settings.Add("scan", scanBox); settings.Add("played", oldBox); settings.Add("jobs", jobsBox);
+            settings.Add("scan", scanBox); settings.Add("played", oldBox); settings.Add("jobs", jobsBox); settings.Add("image", sizeBox);
             settings.Add("settings", cfgBox); settings.Add("frameskip", fsBox); settings.Add("volume", volBox); settings.Add("mute", muteBox);
             settings.Add("palette", palBox); settings.Add("refresh", refBox); settings.Add("border", borderBox); settings.Add("bezel", bezelBox);
             settings.Load();
@@ -387,6 +392,7 @@ namespace Gb2Wsc
                 Elf = elfBox.Text, Plugin = binBox.Text,
                 Frames = (int) framesBox.Value, Passes = (int) passesBox.Value,
                 UseOld = oldBox.Checked, Tiers = scanBox.SelectedIndex - 1,
+                BigSize = sizeBox.SelectedIndex == 1 ? 96 : sizeBox.SelectedIndex == 2 ? 128 : 0,
                 Bezel = bezelBox.Text.Trim().Length > 0 ? bezelBox.Text.Trim() : null,
                 Cfg = cfgBox.Checked ? Cfg.Make(fsBox.SelectedIndex, (int) volBox.Value, muteBox.Checked, palBox.SelectedIndex, borderBox.Checked, refBox.SelectedIndex == 3 ? 0 : refBox.SelectedIndex == 4 ? 2 : refBox.SelectedIndex, refBox.SelectedIndex >= 3) : null
             };

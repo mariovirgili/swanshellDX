@@ -37,19 +37,24 @@ namespace Gb2Wsc
         public string ListsDir;         // (a test: the lists written there as .dyn files)
         public List<string> DynFiles;   // (a test: these lists, not the run and the walk)
         public int Hints = -1;          // 1 the stack in the cartridge's RAM, 2 the cartridge's RAM through pointers; -1: as the run saw
-        public int BigSize;             // (a test: a game of 4 MiB's image made of 96 or 128 banks; 0: the smaller that holds the blocks)
+        public int BigSize;             // 96 or 128: a Color game's image of 6 or 8 MiB, in the layout of the games of 4 MiB (eight regions); 0: 4 MiB, and for a game of 4 MiB the smaller that holds the blocks
     }
 
     public sealed class BuildResult
     {
         public string Rom, Out, Error;
         public int Given, Done, SizeKb, RomKb;
+        public int Seen, SeenOut;       // the blocks the run saw and the played ones; those of them the image has not
         public string Regions = "";
         public override string ToString()
         {
             if (Error != null) return Path.GetFileName(Rom) + ": " + Error;
-            return string.Format("{0}: {1} KiB, the game {2} KiB, {3} blocks given, {4} translated{5}", Path.GetFileName(Out), SizeKb, RomKb,
-                Given, Done, Regions.Length > 0 ? ", regions " + Regions : "");
+            // (patch 496: "of the N seen in the run or played, M left out" -
+            // those are translated as the game runs; many, and a bigger
+            // image has room for them)
+            return string.Format("{0}: {1} KiB, the game {2} KiB, {3} blocks given, {4} translated{5}{6}", Path.GetFileName(Out), SizeKb, RomKb,
+                Given, Done, Regions.Length > 0 ? ", regions " + Regions : "",
+                Seen > 0 ? string.Format("; of the {0} seen in the run or played, {1} left out", Seen, SeenOut) : "");
         }
     }
 
@@ -704,7 +709,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p494";
+        public const string Version = "1.p496";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinBanks = 10;
         // (patch 494) Big: an image for a game of 4 MiB, gbcswan's. The
@@ -767,7 +772,14 @@ namespace Gb2Wsc
             return -1;
         }
         const int ImgBanks = 64, SecsMax = 16;
-        static int BigSize;     // (a test: 96 or 128, the big image's banks; 0: the smaller that holds the blocks)
+        static int BigSize;     // (BuildOptions.BigSize)
+        // (patch 496) By key (the bank + 1): the bytes a block of that bank
+        // took on average in the build before. A region holds bytes, not
+        // blocks, and a bank's blocks can be three times another's (Mario
+        // Tennis: 340 bytes each in the banks the game starts with, 127 in
+        // its match's): dealt out by number, the first region left out
+        // half of its seen blocks while others had room for the walk's.
+        static Dictionary<int, int> BankSize;
         // tools/gb2wsc.py, sections: where the image keeps what is copied
         // at its start, { the PSRAM bank it is loaded at (the file's own
         // bank but for a big image), segment or PSRAM bank, banks }
@@ -824,7 +836,7 @@ namespace Gb2Wsc
         }
         static uint Marker(int hi, int n) { return (uint) (0xFFFF | (hi | n) << 16); }
 
-        sealed class Plan { public List<uint> List; public List<int> Regs = new List<int>(); public int Size, Lost, K, N0, Cap0; }
+        sealed class Plan { public List<uint> List; public List<int> Regs = new List<int>(); public int Size, Lost, K, N0, Cap0; public bool KHeld; }
 
         // tools/gb2wsc.py, regions_plan
         static Plan MakePlan(List<uint> rom0, List<KeyValuePair<int, List<uint>>> banks, int romBanks, double fill, int force, List<uint> given, int prio, int kMin, int core, int n0Max)
@@ -860,9 +872,34 @@ namespace Gb2Wsc
             // there is room - n0Max: fewer, after a build that left some
             // of those taken out, which from the highest address down
             // would be the lowest, the game's start.
-            int per0 = (int) (SegRoom * fill) / Block0, core0 = 0;
-            foreach (uint e in rom0) if (order[e] < core) core0++;
-            int k = Math.Min(5, Math.Max(Math.Max(1, kMin), (core0 + per0 - 1) / per0));
+            // (patch 496) ... but not at the cost of the blocks the game
+            // was seen to run (the run's and the played ones: the first
+            // `prio` given). Every segment the first area takes is one
+            // less in each region for the second area's blocks, and what
+            // the image has not is translated as the game runs, in one
+            // segment that holds some 350 blocks and is emptied when
+            // full. Mario Tennis: 6,701 blocks seen, 958 of them in one
+            // bank; with the whole walk the first area took four or five
+            // segments, a region held 765 or 510 blocks, 2,147 of the
+            // seen ones were left out and a match emptied the segment
+            // over and over (18 frames a second on the console). So: as
+            // few segments, down to what the first area's seen blocks
+            // take, as leave the regions room for the second area's seen
+            // blocks; and the banks dealt out over the regions by their
+            // seen blocks (below), not by the walk's.
+            int top = prio > 0 ? Math.Min(prio, core) : core;
+            int per0 = (int) (SegRoom * fill) / Block0, core0 = 0, top0 = 0, top2 = 0;
+            foreach (uint e in rom0) { if (order[e] < core) core0++; if (order[e] < top) top0++; }
+            foreach (var kv in banks) foreach (uint e in kv.Value) if (order[e] < top) top2++;
+            int k = Math.Min(5, Math.Max(1, (core0 + per0 - 1) / per0)), kTop = Math.Min(5, Math.Max(1, (top0 + per0 - 1) / per0));
+            // (the regions there can be at most: the plugin's own, those
+            // inside the file, three above it - eight for a big image)
+            int rEst = Big ? 8 : 4;
+            if (!Big) for (int c = 1; c <= 3; c++) if (c * 16 + 4 >= romBanks) rEst++;
+            int kWalk = k;
+            while (k > kTop && (long) rEst * (7 - k) * perSeg < top2) k--;
+            p.KHeld = k < kWalk;    // (Run: no segment more for the walk's blocks alone)
+            k = Math.Min(5, Math.Max(k, kMin));
             int n0 = Math.Min(rom0.Count, k * ((int) (SegRoom * fill) / Block0Min));
             if (n0Max > 0) n0 = Math.Min(n0, n0Max);
             int all0 = rom0.Count;
@@ -880,9 +917,9 @@ namespace Gb2Wsc
             {
                 // (patch 494) A game of 4 MiB: the file 6 MiB if the
                 // regions it has room for hold the blocks that count (the
-                // run's, the played ones, the walk's first two tiers: the
-                // first `core` given - the raw ROM's tier is taken while
-                // there is room, as ever), 8 MiB if not.
+                // run's and the played ones: the first `prio` given,
+                // patch 496 - the walk's are taken while there is room),
+                // 8 MiB if not.
                 // In the file: C0h 6 (banks 64h-6Fh), and 1 (14h-1Fh) in
                 // a file of 8 MiB, which begins at bank 0. Above it: 8,
                 // Ah to Dh, and 9 when there is no 1 - the plugin tells
@@ -893,7 +930,7 @@ namespace Gb2Wsc
                 foreach (var kv in banks)
                 {
                     int w = 0;
-                    foreach (uint e in kv.Value) if (order[e] < core) w++;
+                    foreach (uint e in kv.Value) if (order[e] < top) w++;
                     if (cur0 > 0 && cur0 + w > own0) { need++; cur0 = 0; }
                     cur0 += w;
                 }
@@ -901,11 +938,16 @@ namespace Gb2Wsc
                 foreach (int sz in new[] { 96, BigSpace })
                 {
                     if (BigSize != 0 && sz != BigSize) continue;
+                    // (a game of 4 MiB: 6, and 1 in a file of 8 MiB; a
+                    // smaller game made big, -bigsize: 5, 4 and so on too,
+                    // where the game is not)
                     var low = new List<int>();
-                    foreach (int c in new[] { 6, 1 })
-                        if (InFile(c, sz) && (c * 16 + 15 < RomAt || c * 16 + 4 >= RomAt + romBanks)) low.Add(c);
-                    var high = new List<int> { 8, 10, 11, 12, 13 };
-                    if (!low.Contains(1)) high.Add(9);
+                    int bits = 1 << 7;
+                    foreach (int c in new[] { 6, 5, 4, 3, 2, 1 })
+                        if (InFile(c, sz) && (c * 16 + 15 < RomAt || c * 16 + 4 >= RomAt + romBanks)) { low.Add(c); bits |= 1 << (c & 7); }
+                    var high = new List<int>();
+                    foreach (int c in new[] { 8, 10, 11, 12, 13, 9, 14 })
+                        if ((bits >> (c & 7) & 1) == 0) { high.Add(c); bits |= 1 << (c & 7); }
                     List<int> got = null;
                     for (int nh = Math.Min(high.Count, 7 - low.Count); nh >= 0 && got == null; nh--)
                     {
@@ -970,23 +1012,41 @@ namespace Gb2Wsc
                     // count (the first `core` given); in each region the
                     // blocks in the order they were given, so that what is
                     // left out is the last)
-                    var wt = new List<long>();
-                    long total = 0, acc = 0;
-                    foreach (var kv in banks)
+                    // (patch 496: first by the blocks that count, the
+                    // walk's first two tiers with them, as before - that
+                    // spreads the walk's blocks too; if a region then has
+                    // more seen blocks than it holds, by the seen ones
+                    // alone - and by BankSize, the bytes their code took
+                    // in the build before, once that is known)
+                    for (int mode = BankSize != null ? 1 : 0; mode < 2; mode++)
                     {
-                        long w = 0;
-                        foreach (uint e in kv.Value) if (order[e] < core) w++;
-                        if (w == 0) w = 1;
-                        wt.Add(w); total += w;
-                    }
-                    groups = new List<List<uint>>();
-                    for (int i = 0; i < nReg; i++) groups.Add(new List<uint>());
-                    int gi = 0;
-                    for (int i = 0; i < banks.Count; i++)
-                    {
-                        while (gi < nReg - 1 && (2 * acc + wt[i]) * nReg > 2 * total * (gi + 1)) gi++;
-                        groups[gi].AddRange(banks[i].Value);
-                        acc += wt[i];
+                        int lim = mode == 0 ? core : top;
+                        var wt = new List<long>();
+                        var seen = new List<long>();
+                        long total = 0, acc = 0;
+                        foreach (var kv in banks)
+                        {
+                            long w = 0, sn = 0;
+                            foreach (uint e in kv.Value) { if (order[e] < lim) w++; if (order[e] < top) sn++; }
+                            if (w == 0) w = 1;
+                            int bs;
+                            if (mode == 1 && BankSize != null) w *= BankSize.TryGetValue(kv.Key, out bs) ? bs : Block;
+                            wt.Add(w); seen.Add(sn); total += w;
+                        }
+                        groups = new List<List<uint>>();
+                        var gSeen = new long[nReg];
+                        for (int i = 0; i < nReg; i++) groups.Add(new List<uint>());
+                        int gi = 0;
+                        for (int i = 0; i < banks.Count; i++)
+                        {
+                            while (gi < nReg - 1 && (2 * acc + wt[i]) * nReg > 2 * total * (gi + 1)) gi++;
+                            groups[gi].AddRange(banks[i].Value);
+                            gSeen[gi] += seen[i];
+                            acc += wt[i];
+                        }
+                        bool fits = true;
+                        foreach (long g in gSeen) if (g > own) fits = false;
+                        if (fits) break;
                     }
                     groups.RemoveAll(g => g.Count == 0);
                     foreach (var g in groups) g.Sort((x, y) => order[x].CompareTo(order[y]));
@@ -1177,16 +1237,18 @@ namespace Gb2Wsc
 
             int romBanks = (rom.Length + 0xFFFF) >> 16;
             // (a game the image of 4 MiB has no room for: gbcswan's big image, patch 494)
-            Big = Gbc && romBanks + LinBanks + 3 + Extra > ImgBanks && new Elf(elf).Syms.ContainsKey("drc_aot_cls");
+            // (-bigsize: any Color game's image in that layout - more regions than an image of 4 MiB has room for)
             BigSize = o.BigSize;
+            BankSize = null;
+            Big = Gbc && (BigSize != 0 || romBanks + LinBanks + 3 + Extra > ImgBanks) && new Elf(elf).Syms.ContainsKey("drc_aot_cls");
             var rom0 = new List<uint>();
             var banks = new List<KeyValuePair<int, List<uint>>>();
             var byKey = new Dictionary<int, List<uint>>();
-            int rom0Core = 0;
+            int rom0Core = 0;       // (the first area's seen blocks: MakePlan's top0)
             for (int bi = 0; bi < blocks.Count; bi++)
             {
                 uint e = blocks[bi];
-                if ((e & 0xFFFF) < 0x4000) { rom0.Add(e); if (bi < nCore) rom0Core++; continue; }
+                if ((e & 0xFFFF) < 0x4000) { rom0.Add(e); if (bi < (nPrio > 0 ? Math.Min(nPrio, nCore) : nCore)) rom0Core++; continue; }
                 int key = (int) (e >> 16);
                 List<uint> l;
                 if (!byKey.TryGetValue(key, out l)) { l = new List<uint>(); byKey[key] = l; banks.Add(new KeyValuePair<int, List<uint>>(key, l)); }
@@ -1266,6 +1328,10 @@ namespace Gb2Wsc
                 int have = 0;
                 foreach (uint e in blocks) if (doneSet.Contains(e)) have++;
                 res.Done = have;
+                res.Seen = Math.Min(nPrio, blocks.Count); res.SeenOut = 0;
+                // (not the blocks at 3FFDh-3FFFh: the interpreter's)
+                for (int i = 0; i < res.Seen; i++)
+                    if (!doneSet.Contains(blocks[i]) && ((blocks[i] & 0xFFFF) < 0x3FFD || (blocks[i] & 0xFFFF) >= 0x4000)) res.SeenOut++;
                 int lost = blocks.Count - have;
                 int lost0 = 0, core0 = rom0Core;
                 // (not the blocks at 3FFDh-3FFFh: the builder leaves them to the interpreter)
@@ -1276,11 +1342,49 @@ namespace Gb2Wsc
                     // go in: a segment more for it if those are the ones
                     // that count, else fewer of the raw ROM's)
                     again0++;
-                    if (plan.K < 5 && (plan.N0 <= core0 || rom0.Count <= (plan.K + 1) * plan.Cap0)) kMin = plan.K + 1;
+                    if (plan.K < 5 && (plan.N0 <= core0 || (!plan.KHeld && rom0.Count <= (plan.K + 1) * plan.Cap0))) kMin = plan.K + 1;
                     else n0Max = Math.Max(1, plan.N0 - lost0 - 8);
                     note(string.Format("{0}: {1} blocks of the first area left out: again, {2}", name, lost0,
                         kMin > plan.K ? kMin + " segments for it" : n0Max + " of them given"));
                     continue;
+                }
+                // (patch 496) Seen blocks of the second area left out: the
+                // banks dealt out over the regions again, once, by the
+                // bytes their blocks took in this build
+                if (plan.Regs.Count != 0 && BankSize == null)
+                {
+                    int seenLost = 0;
+                    for (int i = 0; i < nPrio && i < blocks.Count; i++)
+                        if ((blocks[i] & 0xFFFF) >= 0x4000 && !doneSet.Contains(blocks[i])) seenLost++;
+                    if (seenLost * 50 > nPrio)
+                    {
+                        var bsum = new Dictionary<int, long[]>();
+                        foreach (int c in tabs)
+                        {
+                            int t = (c * 16 + 4) << 16;
+                            var ent = new List<long>();
+                            for (int i = 0; i < 0x10000; i += 8)
+                            {
+                                int pc = ps[t + i] | ps[t + i + 1] << 8, key = ps[t + i + 2] | ps[t + i + 3] << 8;
+                                int off = ps[t + i + 4] | ps[t + i + 5] << 8, seg = ps[t + i + 6] | ps[t + i + 7] << 8;
+                                if (key == 0 || pc < 0x4000 || pc >= 0x8000 || seg < (5 + plan.K) << 12 || seg >= 0xC000) continue;
+                                ent.Add((long) seg << 32 | (long) off << 16 | (uint) key);
+                            }
+                            ent.Sort();
+                            for (int i = 0; i + 1 < ent.Count; i++)
+                            {
+                                if (ent[i] >> 32 != ent[i + 1] >> 32) continue;
+                                int key = (int) (ent[i] & 0xFFFF);
+                                long[] a;
+                                if (!bsum.TryGetValue(key, out a)) { a = new long[2]; bsum[key] = a; }
+                                a[0] += ((ent[i + 1] >> 16) & 0xFFFF) - ((ent[i] >> 16) & 0xFFFF); a[1]++;
+                            }
+                        }
+                        BankSize = new Dictionary<int, int>();
+                        foreach (var kv in bsum) BankSize[kv.Key] = (int) Math.Max(16, kv.Value[0] / kv.Value[1]);
+                        note(string.Format("{0}: {1} blocks seen in the run or played left out: the banks dealt out again, by their code's size", name, seenLost));
+                        continue;
+                    }
                 }
                 if (plan.Regs.Count == 0 || lost <= plan.Lost + blocks.Count / 20 || fill <= 0.55) break;
                 fill -= 0.15;

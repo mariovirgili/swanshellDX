@@ -82,8 +82,12 @@ Delete it for the defaults.
         [-dyn file]... [-lists folder] [-bezel file]
         [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]
 
-`-bigsize`: a Color game of 4 MiB's image made of 96 banks (6 MiB) or
-128 (8 MiB), whatever the blocks need (a test).
+`-bigsize` (the window's **image**): a Color game's image made of 96
+banks (6 MiB) or 128 (8 MiB), in the layout of the games of 4 MiB - up
+to eight regions, where an image of 4 MiB has room for five or six. For
+a game whose blocks seen in the run do not fit (the log says how many
+were left out): what the image has not is translated as the game runs,
+in one segment, emptied when full.
 
 `-hints`: the cartridge's RAM - 1 the stack is there, 2 the game goes
 there through pointers all the time, 3 both, 0 neither; -1 (the default)

@@ -776,6 +776,55 @@ Not done: gbswan (no Game Boy game of 4 MiB asked for); `tools/gb2wsc.py`
 (the older builder in Python) does not make these; not run on the
 console.
 
+## The plan by what was seen (patch 496, the tools only)
+
+Seen on the console (Gio): Mario Tennis as an image runs at 18 frames a
+second in a match and stops for a second or more every few seconds,
+with the whole static walk as with none. In the simulator, with the
+console's states: the same figures, and the segment of the code
+translated as the game runs emptied again and again (it holds some 350
+blocks; a match of an image made with no walk wanted 348 blocks of one
+bank the image had not).
+
+What the tool's run sees of this game is 6,701 blocks, 958 of them in
+bank 8 (the match). What the image had of them:
+
+| the image | seen blocks left out |
+|---|---|
+| 4 MiB, no walk | 1,343 (bank 8: 719) |
+| 4 MiB, the whole walk | 2,147 (bank 5: all its 615) |
+| 4 MiB, this patch | 1,500 |
+| 6 MiB (`-bigsize 96`), this patch | 43 |
+
+- **The walk's blocks took room from the seen ones.** The first area's
+  segments were counted for the walk's first two tiers too (four or
+  five of the seven: three or two left for each region's own banks),
+  and the banks were dealt out over the regions by those blocks - banks
+  the run never entered got regions to themselves. Now both go by the
+  blocks seen (the run's and the played ones, `prio`): the first area
+  gets the segments its seen blocks take, more only while the regions
+  still have room for the second area's seen blocks (`KHeld`), and a
+  bank weighs what it has of seen blocks.
+- **A region holds bytes, not blocks.** A block of the banks this game
+  starts with is 340 bytes on average, one of its match's 127: dealt
+  out by number, the plugin's own region held 471 blocks where another
+  held 1,300, and left out half of its seen ones. After a build that
+  leaves out more than one seen block in fifty, the banks are dealt out
+  once more by the bytes their blocks took in that build (`BankSize`,
+  read from the regions' tables).
+- **An image of 4 MiB has five or six regions** for a game of 2 MiB,
+  with three or four segments each for their own banks: not enough for
+  this game whatever the plan. `-bigsize 96` or `128` (the window's
+  **image**) makes any Color game's image in the layout of the games of
+  4 MiB (patch 494): the game from bank 20h, eight regions - 6, 5, 4
+  in the file where the game is not, 8, 9, Ah, Bh above it.
+- The result's line says how many of the seen blocks were left out.
+
+Not done: a bank with more seen code than a region's own segments hold
+(one region a bank); the segment for the code translated as the game
+runs is still one, emptied when full; nothing of this run on the
+console (the big layout is patch 494's, not yet seen there).
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:
