@@ -5832,10 +5832,16 @@ static void menu_run(void) {
                 break;
             page = MP_MAIN;
             sel = main_sel;
-        } else if ((p & WS_KEY_X1) && n) {
-            sel = sel ? sel - 1 : n - 1;   // (round: up from the first, the last)
-        } else if ((p & WS_KEY_X3) && n) {
-            sel = sel + 1 < n ? sel + 1 : 0;
+        } else if ((p & (WS_KEY_X1 | WS_KEY_X3)) && n) {
+            // (patch 495) The choice moves: the mark alone, taken from
+            // one row and put on the other (menu_draw_page's row and
+            // column). menu_draw writes only what differs, but makes the
+            // whole page eighteen times to find it: a wait at every key.
+            map2[(4 + sel * 2) * 32 + 1] = menu_blank;
+            if (p & WS_KEY_X1) sel = sel ? sel - 1 : n - 1;   // (round: up from the first, the last)
+            else sel = sel + 1 < n ? sel + 1 : 0;
+            map2[(4 + sel * 2) * 32 + 1] = font_entry('>');
+            continue;
         } else if (p & (WS_KEY_A | WS_KEY_X2 | WS_KEY_X4)) {
             if (page == MP_ABOUT && (p & WS_KEY_A)) {
                 // back to the menu from here too: a game too slow for

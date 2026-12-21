@@ -1380,6 +1380,14 @@ static void menu_draw(uint8_t page, uint8_t sel) {
     menu_put(n > 6 ? 17 : 16, 2, page == MP_MAIN ? "A: OPEN  B: CLOSE" : "A: CHANGE  B: BACK");
 }
 
+// (patch 495) The mark beside the item chosen (menu_draw's row and
+// column): when the choice moves, the mark is taken from one row and put
+// on the other. The whole page was cleared and written again at every
+// key, and it showed (Gio).
+static void menu_mark(uint8_t n, uint8_t sel, const char __far *c) {
+    menu_put((n > 6 ? 3 : 4) + sel * 2, 1, c);
+}
+
 static void menu_change(uint8_t item, uint8_t back) {
     switch (item) {
     case MI_FRAMESKIP:
@@ -1451,10 +1459,13 @@ static void menu_run(void) {
             if (page == MP_MAIN) break;
             page = MP_MAIN;
             sel = main_sel;
-        } else if ((p & WS_KEY_X1) && n) {
-            sel = sel ? sel - 1 : n - 1;   // (round: up from the first, the last)
-        } else if ((p & WS_KEY_X3) && n) {
-            sel = sel + 1 < n ? sel + 1 : 0;
+        } else if ((p & (WS_KEY_X1 | WS_KEY_X3)) && n) {
+            // (patch 495: the mark alone, menu_mark)
+            menu_mark(n, sel, " ");
+            if (p & WS_KEY_X1) sel = sel ? sel - 1 : n - 1;   // (round: up from the first, the last)
+            else sel = sel + 1 < n ? sel + 1 : 0;
+            menu_mark(n, sel, ">");
+            continue;
         } else if (p & (WS_KEY_A | WS_KEY_X2 | WS_KEY_X4)) {
             if (page == MP_ABOUT && (p & WS_KEY_A)) leave();   // (as START + Y1: a game too slow for it)
             if (page == MP_ABOUT || !n) continue;
