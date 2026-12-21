@@ -1511,7 +1511,7 @@ static void menu_run(void) {
 /* PROFILER SAVE (as ws/main.c's pf_write): the game's path, its extension
    .pf0-.pf9 (the first not on the card; .pf9 again when all are), "patch
    N", the path, then "name value" a line (gb_video.c gbv_pf). The note at
-   the top left: PFn, or PFE when not written */
+   the left border (gbv_note): PFn, or PFE when not written */
 static void pf_write(void) {
     static const char __far names[] =
         "second fps skip_max samples RUN DSP TRN VID IDL blocks flushes refresh_hz frameskip ";

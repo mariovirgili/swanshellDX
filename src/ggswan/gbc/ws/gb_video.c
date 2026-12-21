@@ -1224,11 +1224,14 @@ static void stat_num(uint8_t row, uint16_t v, uint8_t hex) {
     stat_put(row, b);
 }
 
-// a word at the top of the left border, for a second or so (gb_main.c:
-// a state kept or brought back)
+// a word near the bottom of the left border, where the figures have the
+// patch's name, for a second or so (gb_main.c: a state kept or brought
+// back, the card found). At the top until patch 493: a screen fitted a
+// little low in its case hides the first row.
+#define NOTE_ROW 16
 static uint8_t note_left;
 void gbv_note(const char __far *t) {
-    stat_put(0, t);
+    stat_put(NOTE_ROW, t);
     note_left = 60;
 }
 void gbv_stats_toggle(void) {
@@ -1297,11 +1300,11 @@ static void stats_show(void) {
     stat_put(14, "FLS");
     stat_num(15, drc_flushes, 0);
     if (gbv_fs_mode) {                  // the frameskip instead of the patch
-        stat_put(16, gbv_fs_mode == 1 ? "FSKA" : "FSK");
+        if (!note_left) stat_put(16, gbv_fs_mode == 1 ? "FSKA" : "FSK");
         stat_num(17, fs_max, 0);
         fs_max = 0;
     } else {
-        stat_put(16, "PAT");            // the patch this build is
+        if (!note_left) stat_put(16, "PAT");    // the patch this build is (a note is there for its second)
         stat_num(17, GGSWAN_PATCH, 0);
     }
 }
@@ -1421,7 +1424,11 @@ void gbv_frame(void) {
     palettes();
 shown:
     gb_sound_frame();
-    if (note_left && !--note_left && !stats_on) side_rows(0, 1, 1);
+    if (note_left && !--note_left) {
+        // (the figures write their row again at their next second)
+        if (stats_on) { for (uint8_t c = 0; c < 4; c++) SCR1[NOTE_ROW * 32 + c] = SIDE_BLACK; }
+        else side_rows(NOTE_ROW, NOTE_ROW + 1, 1);
+    }
     // (every second, the figures shown or not: gbv_pf)
     stats_frames++;
     if (gbv_vblanks >= refresh_hz[refresh_mode]) stats_show();
