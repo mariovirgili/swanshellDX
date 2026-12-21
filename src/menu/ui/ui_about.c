@@ -37,6 +37,9 @@
 #include "util/util.h"
 #include "ui_about.h"
 
+// (pages opened now and then: for size - upstream a6e9ff1)
+#pragma GCC optimize "-Os"
+
 static const char __far s_name_version[] = "%s " VERSION;
 
 void ui_about(void) {

@@ -774,7 +774,11 @@ int16_t launch_restore_save_data(char *path, const launch_rom_metadata_t *meta) 
     }
 
 launch_restore_save_data_ini_end:
-    result = result || f_close(&fp);
+    // (not "result || f_close()": that made every error code a 1 - upstream 966a868)
+    {
+        int16_t close_result = f_close(&fp);
+        if (result == FR_OK) result = close_result;
+    }
     if (result == FR_OK) {
         // TODO: Move this back between meta->sram_size and meta->flash_size.
         // There appears to be a bug which causes some part of this EEPROM save operation

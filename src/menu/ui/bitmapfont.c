@@ -233,52 +233,95 @@ uint16_t bitmapfont_draw_string16(const bitmap_t *bitmap, uint16_t xofs, uint16_
     return width - CONFIG_FONT_CHAR_GAP;
 }
 
-void bitmapfont_get_string_box(const char __far* str, uint16_t *width, uint16_t *height, int linegap) {
+// (The lines of a text box, after swanshell 1.3.2's rewrite - upstream
+// 584cab3: a line's end and the next line's start are kept apart, so the
+// new line character that ends a line is neither measured nor drawn with
+// it. Unlike upstream, an empty line stays a line: the help pages put one
+// under their titles.)
+typedef struct {
+    const char __far *str;  ///< Pointer to start of line
+    const char __far *end;  ///< Pointer to end of line (what is drawn stops here)
+    const char __far *next; ///< Where the next line is looked for
+    uint16_t width; ///< Width of line, in pixels
+} bitmapfont_box_line_state_t;
+
+static inline void __bitmapfont_box_line_start(bitmapfont_box_line_state_t *state, const char __far* str) {
+    state->next = str;
+    state->width = 0;
+}
+
+static bool __bitmapfont_box_line_next(bitmapfont_box_line_state_t *state, uint16_t max_width) {
     uint32_t ch;
-    uint16_t line_width = 0;
-    uint16_t max_width = 0;
+    uint16_t width = 0;
     const char __far* break_str = NULL;
     uint16_t break_width = 0;
 
-    ws_bank_with_rom0(font_banks[active_font], {
-        *height = 0;
-        while (true) {
-            ch = wsx_utf8_decode_next(&str);
-repeat_char:
-            ;
+    const char __far *str = state->next;
+    state->str = str;
+
+    while (true) {
+        uint16_t prev_width = width ? width - CONFIG_FONT_CHAR_GAP : 0;
+        const char __far *prev_str = str;
+        ch = wsx_utf8_decode_next(&str);
+        if (ch == 0) {
+            state->end = state->next = prev_str;
+            state->width = prev_width;
+            // Only return false when the line is just \0
+            return width > 0;
+        } else if (ch == '\n') {
+            // (the line ends before it, the next one starts after it)
+            state->end = prev_str;
+            state->next = str;
+            state->width = prev_width;
+            return true;
+        } else {
             bool is_soft_break = ch == ' ';
-            bool is_hard_break = ch == '\n';
-            if (is_soft_break && !line_width) {
+            // trim leading spaces
+            if (is_soft_break && !width) {
+                state->str = str;
                 continue;
             }
-            uint16_t new_line_width = line_width + bitmapfont_get_char_width(ch);
-            if (is_soft_break || is_hard_break) {
-                break_str = str;
-                break_width = line_width;
-            }
-            if (new_line_width > *width || is_hard_break || !ch) {
-                bool char_consumed = false;
-                if (new_line_width <= *width) {
-                    line_width = new_line_width;
+            uint16_t new_width = width + bitmapfont_get_char_width(ch);
+            if (new_width > max_width) {
+                if (is_soft_break) {
+                    // (a space that does not fit ends the line where it is:
+                    // the word before it did fit)
+                    state->end = state->next = prev_str;
+                    state->width = prev_width;
                 } else if (break_str != NULL) {
-                    str = break_str;
-                    line_width = break_width;
-                    break_str = NULL;
-                    char_consumed = true;
+                    state->end = state->next = break_str;
+                    state->width = break_width;
+                } else if (width) {
+                    state->end = state->next = prev_str;
+                    state->width = prev_width;
+                } else {
+                    // (a character wider than the box: a line of its own, or no line would ever end)
+                    state->end = state->next = str;
+                    state->width = new_width;
                 }
-                if (max_width < line_width) {
-                    max_width = line_width;
-                }
-                line_width = 0;
-                *height += bitmapfont_get_font_height() + linegap;
-                if (!ch) {
-                    break;
-                } else if (!char_consumed) {
-                    goto repeat_char;
-                }
-            } else {
-                line_width = new_line_width + CONFIG_FONT_CHAR_GAP;
+                return true;
+            } else if (is_soft_break) {
+                break_str = prev_str;
+                break_width = prev_width;
             }
+            width = new_width + CONFIG_FONT_CHAR_GAP;
+        }
+    }
+}
+
+void bitmapfont_get_string_box(const char __far* str, uint16_t *width, uint16_t *height, int linegap) {
+    bitmapfont_box_line_state_t state;
+    uint16_t max_width = 0;
+
+    ws_bank_with_rom0(font_banks[active_font], {
+        __bitmapfont_box_line_start(&state, str);
+        *height = 0;
+
+        while (__bitmapfont_box_line_next(&state, *width)) {
+            if (max_width < state.width) {
+                max_width = state.width;
+            }
+            *height += bitmapfont_get_font_height() + linegap;
         }
     });
 
@@ -287,58 +330,21 @@ repeat_char:
 }
 
 uint16_t bitmapfont_draw_string_box(const bitmap_t *bitmap, uint16_t xofs, uint16_t yofs, const char __far* str, uint16_t width, int linegap, uint16_t flags) {
-    uint32_t ch;
-    uint16_t line_width = 0;
-    const char __far* start_str = str;
-    const char __far* prev_str = str;
-    uint16_t prev_line_width = 0;
-    const char __far* break_str = NULL;
-    uint16_t break_line_width = 0;
+    bitmapfont_box_line_state_t state;
     uint16_t start_yofs = yofs;
 
     ws_bank_with_rom0(font_banks[active_font], {
-        while (true) {
-            ch = wsx_utf8_decode_next(&str);
-            bool is_soft_break = ch == ' ';
-            bool is_hard_break = ch == '\n' || !ch;
-            if (is_soft_break && !line_width) {
-                continue;
+        __bitmapfont_box_line_start(&state, str);
+        while (__bitmapfont_box_line_next(&state, width)) {
+            uint16_t local_xofs = xofs;
+            if (flags & BITMAPFONT_BOX_CENTERED) {
+                local_xofs += (width - state.width) >> 1;
             }
-            uint16_t new_line_width = line_width + bitmapfont_get_char_width(ch);
-            if (is_soft_break || is_hard_break) {
-                break_str = str;
-                break_line_width = line_width;
+            while (!(flags & BITMAPFONT_BOX_MEASURE) && state.str < state.end) {
+                uint32_t ch = wsx_utf8_decode_next(&state.str);
+                local_xofs += bitmapfont_draw_char(bitmap, local_xofs, yofs, ch) + CONFIG_FONT_CHAR_GAP;
             }
-            if (new_line_width > width || is_hard_break) {
-                if (break_str == NULL) {
-                    break_str = prev_str;
-                    break_line_width = prev_line_width;
-                }
-                uint16_t local_xofs = xofs;
-                if (flags & BITMAPFONT_BOX_CENTERED) {
-                    local_xofs += (width - break_line_width) >> 1;
-                }
-                while (!(flags & BITMAPFONT_BOX_MEASURE) && start_str < break_str) {
-                    ch = wsx_utf8_decode_next(&start_str);
-                    local_xofs += bitmapfont_draw_char(bitmap, local_xofs, yofs, ch) + CONFIG_FONT_CHAR_GAP;
-                }
-                str = break_str;
-                start_str = break_str;
-                prev_str = break_str;
-                prev_line_width = 0;
-                break_str = NULL;
-                break_line_width = 0;
-                line_width = 0;
-                yofs += bitmapfont_get_font_height() + linegap;
-
-                if (!ch) {
-                    break;
-                }
-            } else {
-                line_width = new_line_width + CONFIG_FONT_CHAR_GAP;
-                prev_str = str;
-                prev_line_width = line_width;
-            }
+            yofs += bitmapfont_get_font_height() + linegap;
         }
     });
 

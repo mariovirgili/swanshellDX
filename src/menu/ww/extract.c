@@ -29,6 +29,9 @@
 #include "../ui/ui.h"
 #include "../ui/ui_popup_dialog.h"
 #include "../util/file.h"
+
+// (a WonderWitch image taken apart: rarely run, for size - upstream a6e9ff1)
+#pragma GCC optimize "-Os"
 #include "../util/hash/sha1.h"
 #include "../errors.h"
 #include "../lang.h"

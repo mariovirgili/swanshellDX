@@ -118,7 +118,11 @@ int16_t settings_load(void) {
     }
 
 settings_load_error_opened:
-    result = result || f_close(&fp);
+    // (not "result || f_close()": that made every error code a 1 - upstream 966a868)
+    {
+        int16_t close_result = f_close(&fp);
+        if (result == FR_OK) result = close_result;
+    }
 
 settings_load_error:
     return result;
