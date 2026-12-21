@@ -33,7 +33,8 @@ routines s_wrt and s_rd are called for. GBRUN_BLKREG=pc (hex): the Game Boy
 registers at each entry of the block translated for that address. GBRUN_REGCMP=1
 (an image, at the end: the segments every region has, each region's against
 the plugin's own - the runs of bytes that differ, the long ones listed: a
-block one region has not). GBRUN_OAMSAME=1: how many times
+block one region has not; and every region's table: its places into the
+last segment). GBRUN_OAMSAME=1: how many times
 the sprites are rebuilt with the OAM unchanged.
 Prints, at the end and every 75 frames: Game Boy frames shown, and
 instructions (or cycles) run a Game Boy frame; with GBRUN_CYCLES, where
@@ -1225,7 +1226,7 @@ if os.environ.get('GBRUN_REGCMP') and IMAGE:
     # (gbcswan has the two at fixed places, gb_drc.h)
     lz_ = syms['drc_lz'] & 0xFFFF if 'drc_lz' in syms else 0xFC90
     rl_ = syms['drc_reg_list'] & 0xFFFF if 'drc_reg_list' in syms else 0xFDA0
-    regs = [x for x in m_[rl_:rl_ + 8] if x]
+    regs = list(m_[rl_:rl_ + m_[syms['drc_reg_n'] & 0xFFFF]])
     rx = m_[syms['drc_rx_seg'] & 0xFFFF]
     home = (m_[syms['drc_lin_hi'] & 0xFFFF] | m_[(syms['drc_lin_hi'] & 0xFFFF) + 1] << 8) >> 4
     mask = SEG_MASK[0] & 0x7F
@@ -1243,6 +1244,22 @@ if os.environ.get('GBRUN_REGCMP') and IMAGE:
                     runs.append((i_, j_ - i_)); i_ = j_
                 else: i_ += 1
             if runs: print('region %X segment %X000h: %d runs differ, of 16 bytes or more: %s' % (c0, sg, len(runs), ' '.join('%04X+%d' % r for r in runs if r[1] >= 16) or 'none'))
+    # and the tables, every region's (whole or not: aot_ram_entry writes
+    # them all): the places that point into the last segment, C000h - how
+    # many are past where the next block goes (blocks thrown away:
+    # aot_rt_flush) and how many the plugin's own region's table has not
+    import struct
+    def rt_ents(c0):
+        t_ = psram[((c0 << 4) | 4) & mask].raw; e_ = set()
+        for i_ in range(8192):
+            pc_, key_, off_, seg_ = struct.unpack_from('<HHHH', t_, i_ * 8)
+            if key_ and seg_ == 0xC000 and (pc_, key_) != (0xFFFF, 0x7FFF): e_.add((pc_, key_, off_))
+        return e_
+    w_ = lambda n_: m_[syms[n_] & 0xFFFF] | m_[(syms[n_] & 0xFFFF) + 1] << 8
+    top = w_('code_top') if w_('code_seg') == 0xC000 else 0x10000
+    own = rt_ents(home)
+    print('tables, places into C000h (next block at %04X, %d times emptied): %s' % (top & 0xFFFF, w_('drc_rt_flushes') if 'drc_rt_flushes' in syms else 0,
+        ', '.join('region %X %d (past the end %d, not in the plugin\'s own %d)' % (c0, len(e_), sum(1 for x in e_ if x[2] >= top), len(e_ - own)) for c0 in regs for e_ in [rt_ents(c0)])))
 if os.environ.get('GBRUN_PEEK'):
     # GBRUN_PEEK=addr,addr,...: bytes of the internal RAM at the end (hex)
     mem = bytes(iram.raw)

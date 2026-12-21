@@ -1612,6 +1612,10 @@ __attribute__((noinline)) static void translate_block(void) {
         for (uint8_t k = 0; k < 16; k++)
             if (tmpl_req[k]) loops = 0;
     }
+    // (The loop's bytes all in the area the block is in: read across 4000h
+    // they are those of the bank in view now, and a block of the first
+    // area is run with every bank. Patch 490; the longest is 8 bytes.)
+    if (blk_pc < 0x8000 && (blk_pc & 0x3FFF) > 0x4000 - 8) loops = 0;
     if (loops) {
         static const uint8_t __far copy_loops[8][10] = {
             { ST_COPY0, 6, 0x2A, 0x12, 0x13, 0x05, 0x20, 0xFA },

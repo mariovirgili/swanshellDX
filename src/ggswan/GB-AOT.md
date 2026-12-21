@@ -673,7 +673,7 @@ second on the console.
   blocks it goes on to with it. R-Type DX at the same place: 7,876 bytes
   of the segment used (the routines' 7,430 and one block).
 - **The segment used again.** When it is full the blocks in it are
-  thrown away (`aot_rt_flush`): their places in every whole region's
+  thrown away (`aot_rt_flush`): their places in every region's
   table marked FFFFh, 7FFFh - not free, so a probe goes on past them,
   and a new block may take one - the small tables emptied, the segment
   written from its start. So that nothing is left jumping into it,

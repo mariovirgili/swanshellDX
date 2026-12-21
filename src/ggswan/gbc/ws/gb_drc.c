@@ -215,9 +215,12 @@ void gbd_ps_get(uint8_t bank, uint16_t off, void __far *dst, uint16_t n) {
 // keeps them - the code in the PSRAM is not the state's)
 void gbd_code_pos(uint16_t *seg, uint16_t *top, uint8_t set) {
     // (set: an image's state brought back - its small tables may know
-    // blocks of the last segment thrown away since, aot_rt_flush)
+    // blocks of the last segment thrown away since, aot_rt_flush, and
+    // the exit it had still to join may have been one of them: the join
+    // would be written into whatever is there now)
     if (set) {
         code_seg = *seg; code_top = *top;
+        drc_link = 0; drc_dlink = 0;
         memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
         memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
     }
@@ -2057,6 +2060,10 @@ __attribute__((noinline)) static void translate_block(void) {
         for (uint8_t k = 0; k < 16; k++)
             if (tmpl_req[k]) loops = 0;
     }
+    // (The loop's bytes all in the area the block is in: read across 4000h
+    // they are those of the bank in view now, and a block of the first
+    // area is run with every bank. Patch 490; the longest is 8 bytes.)
+    if (blk_pc < 0x8000 && (blk_pc & 0x3FFF) > 0x4000 - 8) loops = 0;
     if (loops) {
         static const uint8_t __far copy_loops[9][10] = {
             { ST_COPY0, 6, 0x2A, 0x12, 0x13, 0x05, 0x20, 0xFA },
@@ -3894,9 +3901,13 @@ static void aot_region(uint8_t c0) {
 // full: until patch 478 the interpreter from then on (R-Type DX, whose
 // menus at the normal speed filled it before its play, which runs code
 // from the RAM: 3 frames a second on the console). Now those blocks are
-// thrown away and the segment used again: their places in every whole
-// region's table marked "was here" (FFFFh, 7FFFh: not free, so the probes
-// go on past them; a new block may take one), the small tables emptied.
+// thrown away and the segment used again: their places in every region's
+// table marked "was here" (FFFFh, 7FFFh: not free, so the probes go on
+// past them; a new block may take one), the small tables emptied.
+// (Every region's, whole or not: the tables are all there from the start
+// and aot_ram_entry writes these blocks into each. Patch 478 left out a
+// region with no copy yet: made whole after, its table sent the old
+// addresses into the segment's new blocks.)
 // Nothing outside the segment jumps into it: gbd_run_frame joins no exit
 // of the image's own blocks to a block there.
 #define RT_SEG (DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u)
@@ -3914,9 +3925,7 @@ static void aot_rt_flush(void) {
         gbd_lin_close();
     }
     for (uint8_t r = 0; r < drc_reg_n; r++) {
-        uint8_t c0 = drc_reg_list[r];
-        if (!LZ_OK(c0)) continue;       // (not copied yet: its table is the image's)
-        lin_open_hi((uint16_t) c0 << 4, DRC_TABLE_SEG);
+        lin_open_hi((uint16_t) drc_reg_list[r] << 4, DRC_TABLE_SEG);
         rt_sweep();
         gbd_lin_close();
     }
