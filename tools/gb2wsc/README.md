@@ -55,7 +55,9 @@ Unicorn Engine 2.1.4, Windows x64, unmodified, GPL-2.0 - stays beside
   by the interpreter, far slower), the played `.dyn` beside the game.
   When there is more code than the image holds (up to seven regions,
   `src/ggswan/GB-AOT.md`), the first ROM area's blocks go in first, then
-  the run's and the played ones. The run also says whether the game
+  the run's and the played ones. An image is 4 MiB at most; for a Color
+  game of 4 MiB (Donkey Kong Country, Shantae) it is 6 MiB, or 8 MiB
+  when the blocks that count need more regions than 6 MiB keep. The run also says whether the game
   keeps its stack or its variables in the cartridge's RAM, and the image
   is built for that.
 - **Settings at the start**: the plugin's menu settings the image starts
@@ -76,9 +78,12 @@ Delete it for the defaults.
 
     Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...
         [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F]
-        [-hints -1..31]
+        [-hints -1..31] [-bigsize 96|128]
         [-dyn file]... [-lists folder] [-bezel file]
         [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]
+
+`-bigsize`: a Color game of 4 MiB's image made of 96 banks (6 MiB) or
+128 (8 MiB), whatever the blocks need (a test).
 
 `-hints`: the cartridge's RAM - 1 the stack is there, 2 the game goes
 there through pointers all the time, 3 both, 0 neither; -1 (the default)

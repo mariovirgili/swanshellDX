@@ -2858,6 +2858,7 @@ wrt_bank_al:
     add dx, 0x2C00
     mov [drc_segtab + 2], dx
     shr ax, 2
+    add ax, [0xFDAC]            // (drc_rom_base, gb_drc.h: the ROM's first bank in the PSRAM)
     out 0xD4, ax                // the ROM1 window's bank
     pop dx
     pop ax
@@ -2970,6 +2971,7 @@ bank0_set:
     add dx, 0x2C00
     mov [drc_segtab + 2], dx
     shr ax, 2
+    add ax, [0xFDAC]            // (drc_rom_base)
     out 0xD4, ax                // the ROM1 window's bank
     call reg_switch             // (s_bank0: from a block of the first area, in every region)
     pop dx
@@ -3043,10 +3045,12 @@ far_bank:
     and ax, [drc_bank_mask]
     mov dx, ax
     shr ax, 2
+    add ax, [0xFDAC]            // (drc_rom_base: both, as the port wants them)
     // (the ROM1 window holds four banks: when the one asked for is in the
     // window already there, neither move of it is needed)
     mov di, [gb + GB_ROMX]
     shr di, 2
+    add di, [0xFDAC]
     cmp ax, di
     je 81f
     out 0xD4, ax                // the ROM1 window's bank

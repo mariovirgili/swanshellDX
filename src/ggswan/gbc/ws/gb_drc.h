@@ -96,6 +96,15 @@ struct drc_lz_t {
 // its low three bits, 7. Patch 455 used the value itself: a byte 63 past
 // drc_lz was written for the plugin's own region)
 #define LZ_OK(c0) drc_lz.ok[(c0) & 7]
+// (patch 494) An image for a game of 4 MiB: the ROM banks' mask FFh, the
+// plugin's own region F0h-FFh, the game from PSRAM bank 20h (the file is
+// loaded at the end of the PSRAM's first 8 MiB: a file of 6 MiB begins
+// there), the state's banks 80h-83h, where the game is not. The builder
+// runs so too (gb_main.c, lin_move), and its state has these as the image
+// wants them. Fixed places after aot_size, cleared with it; 0 otherwise.
+// gb_drc_asm.s has drc_rom_base's address as a number.
+#define drc_rom_base (*(uint16_t*) 0xFDAC)  // the ROM's first PSRAM bank: added to what the ROM windows' ports get
+#define drc_ps_x (*(uint8_t*) 0xFDAE)       // gbd_ps_open: the state's banks, 40h-43h, are those xor this (C0h: 80h-83h)
 void gbd_aot_need(void);
 void gbd_keep(uint16_t *v, uint8_t set);
 extern uint8_t drc_spd_fixed, drc_cartp;

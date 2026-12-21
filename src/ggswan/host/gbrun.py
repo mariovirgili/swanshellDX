@@ -60,7 +60,7 @@ prof_gb0 = [0]
 
 f = ELFFile(open(ELF, 'rb'))
 uc = Uc(UC_ARCH_X86, UC_MODE_16)
-psram = [ctypes.create_string_buffer(0x10000) for _ in range(128)]   # (the first PSRAM, 8 MiB)
+psram = [ctypes.create_string_buffer(0x10000) for _ in range(256)]   # (16 MiB; 8 until patch 494: an image for a game of 4 MiB has the ROM banks' mask FFh)
 sram = [ctypes.create_string_buffer(0x10000) for _ in range(8)]
 iram = ctypes.create_string_buffer(0x10000)
 uc.mem_map_ptr(0, 0x10000, 7, ctypes.addressof(iram))
@@ -68,21 +68,26 @@ uc.mem_map_ptr(0x100000, 0x10000, 7, ctypes.addressof(iram))
 # the linear area: the PSRAM banks ((port C0h << 4) | n) & the ROM banks' mask
 # (port E4h: 1Fh as the menu leaves it, so 10h-1Fh; 7Fh from patch 383)
 SEG_MASK = [0x7E1F]
-# GBRUN_IMAGE=file.wsc: a .wsc of tools/gb2wsc.py in the PSRAM from bank 0,
-# as the menu's bootstub loads one (its size a power of two: the ROM
-# banks' mask its banks less one); the plugin's code from the .elf as ever
+# GBRUN_IMAGE=file.wsc: a .wsc of tools/gb2wsc in the PSRAM as the menu's
+# bootstub loads one: at the end of the next power of two (an image of
+# 6 MiB from bank 20h), the ROM banks' mask that power's banks less one;
+# the plugin's code from the .elf as ever
+# GBRUN_MASK=7F: the plugin started with that mask (the builder of an
+# image for a game of 4 MiB: gb_main.c, lin_move)
 IMAGE = open(os.environ['GBRUN_IMAGE'], 'rb').read() if os.environ.get('GBRUN_IMAGE') else None
+if os.environ.get('GBRUN_MASK'): SEG_MASK[0] = 0x7E00 | int(os.environ['GBRUN_MASK'], 16)
 if IMAGE:
-    assert len(IMAGE) >= 0x80000 and not (len(IMAGE) & (len(IMAGE) - 1)), 'an image of 512 KiB or more, a power of two'
-    SEG_MASK[0] = 0x7E00 | ((len(IMAGE) >> 16) - 1)
-if IMAGE:
+    assert len(IMAGE) >= 0x80000 and not (len(IMAGE) & 0xFFFF), 'an image of 512 KiB or more, whole banks'
+    sp_ = 8
+    while sp_ < len(IMAGE) >> 16: sp_ *= 2
+    SEG_MASK[0] = 0x7E00 | (sp_ - 1)
     for b_ in range(len(IMAGE) >> 16):
-        ctypes.memmove(psram[b_], IMAGE[b_ << 16:(b_ + 1) << 16], 0x10000)
+        ctypes.memmove(psram[sp_ - (len(IMAGE) >> 16) + b_], IMAGE[b_ << 16:(b_ + 1) << 16], 0x10000)
 lin_now = {}
 # (port C0h: the linear area's 1 MiB - 3Fh as the menu leaves it; an image's
 # regions move it, GB-AOT.md)
 C0 = [0x3F]
-def LB(n): return (((C0[0] << 4) | n) & SEG_MASK[0] & 0x1FF) & 127   # the PSRAM bank of the linear area's segment n000h
+def LB(n): return (((C0[0] << 4) | n) & SEG_MASK[0] & 0x1FF) & 255   # the PSRAM bank of the linear area's segment n000h
 def lin_map():
     for seg in range(4, 16):
         b = psram[LB(seg)]
@@ -133,7 +138,7 @@ def gbc_extra(m, g):
     if sym('gbc_wmap')[0]:
         banks = sram[0].raw[0x8000:0xF000]
     else:
-        banks = bytearray(psram[0x42].raw[:0x7000])
+        banks = bytearray(psram[0x42 ^ m[0xFDAE]].raw[:0x7000])     # (GB_WRAMX_BANK; drc_ps_x, gb_drc.h)
         i = ((sym('gbc_svbk')[0] or 1) - 1) * 0x1000
         banks[i:i+0x1000] = g[1][0x1000:]
     return v1, sym('gbc_bcp', 64), sym('gbc_ocp', 64), bytes(g[1][:0x1000]) + bytes(banks), g[4]
@@ -169,9 +174,9 @@ def set_win(base, buf):
     if base in win: uc.mem_unmap(base, 0x10000)
     uc.mem_map_ptr(base, 0x10000, 7, ctypes.addressof(buf)); win[base] = buf
 def remap():
-    set_win(0x10000, psram[bank['ram'] & 127] if ports[0xCE] & 1 else sram[bank['ram'] & 7])
-    set_win(0x20000, psram[bank['rom0'] & 127])
-    set_win(0x30000, psram[bank['rom1'] & 127])
+    set_win(0x10000, psram[bank['ram'] & 255] if ports[0xCE] & 1 else sram[bank['ram'] & 7])
+    set_win(0x20000, psram[bank['rom0'] & 255])
+    set_win(0x30000, psram[bank['rom1'] & 255])
 remap()
 
 st = {'line': 0, 'frame': 0, 'keys': 0, 'gbframes': 0, 'work': 0, 'pend': 0, 'fail': None, 'halted': False}
@@ -361,7 +366,7 @@ def h_sd(uc, addr, size, name):
             open(os.environ['GBRUN_DUMPAT'].split(':')[1], 'wb').write(bytes(iram.raw))
             open(os.environ['GBRUN_DUMPAT'].split(':')[1] + '.w', 'wb').write(gbmem(bytes(iram.raw))[1])
             open(os.environ['GBRUN_DUMPAT'].split(':')[1] + '.s0', 'wb').write(sram[0].raw)
-            open(os.environ['GBRUN_DUMPAT'].split(':')[1] + '.p42', 'wb').write(psram[0x42].raw)
+            open(os.environ['GBRUN_DUMPAT'].split(':')[1] + '.p42', 'wb').write(psram[0x42 ^ iram.raw[0xFDAE]].raw)
         if GBTIME:
             # (frames, keys and the profile's start by Game Boy frames: the
             # same game whatever the plugin's speed)
@@ -1229,7 +1234,7 @@ if os.environ.get('GBRUN_REGCMP') and IMAGE:
     regs = list(m_[rl_:rl_ + m_[syms['drc_reg_n'] & 0xFFFF]])
     rx = m_[syms['drc_rx_seg'] & 0xFFFF]
     home = (m_[syms['drc_lin_hi'] & 0xFFFF] | m_[(syms['drc_lin_hi'] & 0xFFFF) + 1] << 8) >> 4
-    mask = SEG_MASK[0] & 0x7F
+    mask = SEG_MASK[0] & 0xFF
     print('regions %s, their copies (drc_lz.ok) %s' % (' '.join('%X' % x for x in regs), m_[lz_:lz_ + 8].hex(' ')))
     for c0 in regs:
         if ((c0 << 4) & mask) == ((home << 4) & mask) or not rx: continue

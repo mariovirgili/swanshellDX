@@ -48,9 +48,10 @@ void gbf_plat_ram(void) {
 }
 
 void gbf_plat_map(void) {
-    outportw(WS_CART_EXTBANK_ROM0_PORT, gb.rom0_bank >> 2);
+    // (drc_rom_base, gb_drc.h: the ROM's first bank in the PSRAM)
+    outportw(WS_CART_EXTBANK_ROM0_PORT, drc_rom_base + (gb.rom0_bank >> 2));
     gbf_rom0_off = (gb.rom0_bank & 3) << 14;
-    outportw(WS_CART_EXTBANK_ROM1_PORT, gb.romx_bank >> 2);
+    outportw(WS_CART_EXTBANK_ROM1_PORT, drc_rom_base + (gb.romx_bank >> 2));
     gbf_romx_off = (gb.romx_bank & 3) << 14;
     // (the recompiled code's way to the two ROM areas: segments the Game
     // Boy's address is the offset in)
@@ -534,12 +535,19 @@ static uint16_t cfg_dot;       // (cfg_ext: where rom_path's extension begins)
  * two). The plugin's code (segments E000h-F000h, the end of the area) is
  * copied there first: the mask is changed while the code runs from those
  * segments, the same code then read from the new banks.
+ * Patch 494: started with 8 MiB in view (mask 7Fh) - an image for a game
+ * of 4 MiB, loaded at the end of those 8 MiB, or the builder making one
+ * (the tools start it so) - the mask is made FFh and the linear area is
+ * the banks F0h-FFh: the regions an image has no room for below 80h are
+ * above it. The game is then from bank 20h and the state's banks are
+ * 80h-83h (aot_find; gb_drc.h, drc_rom_base).
  */
 #define LIN_MASK 0x7Fu
 static uint16_t rom_max_banks = 64;
 static uint16_t lin_move(uint16_t mask_now) {
     uint16_t c0 = (uint16_t) inportb(0xC0 /* the linear area's bank */) << 4;
-    uint16_t from = c0 & mask_now, to = c0 & LIN_MASK;
+    uint16_t lin_mask = mask_now == 0x7F ? 0xFF : LIN_MASK;
+    uint16_t from = c0 & mask_now, to = c0 & lin_mask;
     if (to > from) {
         for (uint16_t seg = 0xE; seg <= 0xF; seg++) {
             outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
@@ -549,8 +557,8 @@ static uint16_t lin_move(uint16_t mask_now) {
         }
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
         outportw(WS_CART_EXTBANK_RAM_PORT, 0);
-        outportw(IO_NILE_SEG_MASK, LIN_MASK | (0xF << NILE_SEG_MASK_RAM_SHIFT));
-        mask_now = LIN_MASK;
+        outportw(IO_NILE_SEG_MASK, lin_mask | (0xF << NILE_SEG_MASK_RAM_SHIFT));
+        mask_now = lin_mask;
         from = to;
     }
     // (the ROM's banks: below the linear area's first, of 16 KiB)
@@ -588,7 +596,7 @@ static void load_rom(void) {
             text_hex(FS("CARTRIDGE"), buf[0x147]);
         }
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-        outportw(WS_CART_EXTBANK_RAM_PORT, done >> 16);
+        outportw(WS_CART_EXTBANK_RAM_PORT, drc_rom_base + (uint16_t) (done >> 16));
         _fmemcpy(MK_FP(0x1000, (uint16_t) done), buf, 0x2000);
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
         outportw(WS_CART_EXTBANK_RAM_PORT, 0);
@@ -597,7 +605,7 @@ static void load_rom(void) {
     f_close(&fp);
 
     // check: the last 8 KiB read must be seen through ROM window 0
-    outportw(WS_CART_EXTBANK_ROM0_PORT, (done - 0x2000) >> 16);
+    outportw(WS_CART_EXTBANK_ROM0_PORT, drc_rom_base + (uint16_t) ((done - 0x2000) >> 16));
     const uint8_t __far *chk = MK_FP(0x2000, (uint16_t) (done - 0x2000));
     for (uint16_t i = 0; i < 0x2000; i++)
         if (chk[i] != buf[i]) fail(FS("PSRAM MAP"), done);
@@ -1697,7 +1705,7 @@ static void bezel_load(void) {
 static const volatile char __far aot_tag[16] = "GB2WSC1-TAG:off";   // (":on" in a .wsc: tools/gb2wsc.py)
 #define AOT_SECS 16
 static uint8_t aot_n;                   // sections: 0 not a .wsc of these
-#define aot_sec ((uint8_t (*)[3]) 0xFCD0)   // (a fixed place of the internal RAM: gb_drc.h)    // the image's bank, the linear area's segment (2-Dh) or a PSRAM bank (40h-6Fh: a region's above the image), banks; in pieces (gb2wsc.py, sections)
+#define aot_sec ((uint8_t (*)[3]) 0xFCD0)   // (a fixed place of the internal RAM: gb_drc.h)    // the PSRAM bank it was loaded at, the linear area's segment (2-Dh) or a PSRAM bank (40h-6Fh: a region's above the image; a big image's, patch 494: any bank outside the game below F0h), banks; in pieces (gb2wsc.py, sections)
 #define aot_size (*(uint32_t*) 0xFDA8)   // the game's ROM (a fixed place)
 static uint16_t aot_banks;     // (the image's size in banks: aot_name)
 static void aot_find(uint16_t banks) {
@@ -1705,6 +1713,10 @@ static void aot_find(uint16_t banks) {
     // (the image's variables at fixed places: no C start-up clears them)
     memset((void*) 0xFC90, 0, 0x70);
     memset((void*) 0xFDA0, 0, 0x20);
+    // (patch 494, lin_move: 8 MiB in view at the start - the game from
+    // bank 20h, the state's banks 80h-83h; the builder's run too)
+    if (drc_lin_mask == 0xFF) { drc_rom_base = 0x20; drc_ps_x = 0xC0; }
+    uint8_t base = (uint8_t) drc_rom_base;
     aot_banks = banks;
     if (aot_tag[12] != 'o' || aot_tag[13] != 'n' || banks < 16 || banks > 128) return;
     outportw(WS_CART_EXTBANK_ROM0_PORT, banks - 3);
@@ -1715,15 +1727,20 @@ static void aot_find(uint16_t banks) {
     if (_fmemcmp(d, "GB2WSC1", 8) || _fmemcmp(d + 8, h, 16) || !n || n > AOT_SECS) return;
     uint32_t size = *(const uint32_t __far *) (d + 24);
     uint16_t rom_banks = (uint16_t) ((size + 0xFFFFul) >> 16);
-    // (each section after the game, before the description, into the
+    // (each section outside the game, before the description, into the
     // linear area below this plugin's code)
     for (uint8_t i = 0; i < n; i++) {
         const uint8_t __far *e = d + 29 + i * 3;
-        if (e[0] < rom_banks || !e[2] || e[0] + e[2] > banks - 3) return;
+        if ((e[0] < base + rom_banks && e[0] + e[2] > base) || !e[2] || e[0] + e[2] > banks - 3) return;
+        if (e[1] < 0x10) {
+            if (e[1] < 2 || e[1] + e[2] > 0xE) return;
+        } else if (base) {
+            // (a region's, or the state's: not in the game, below the plugin's own region)
+            if ((e[1] < base + rom_banks && e[1] + e[2] > base) || e[1] + e[2] > 0xF0) return;
         // (a region's: above the image, below the plugin's own region)
-        if (e[1] >= 0x10 ? e[1] < banks || e[1] + e[2] > 0x70 : e[1] < 2 || e[1] + e[2] > 0xE) return;
+        } else if (e[1] < banks || e[1] + e[2] > 0x70) return;
     }
-    if (!size || rom_banks > banks - 3) return;
+    if (!size || base + rom_banks > banks - 3) return;
     aot_size = size;
     _fmemcpy(aot_sec, d + 29, n * 3);
     aot_n = n;
@@ -1741,7 +1758,7 @@ static uint8_t aot_copy(uint8_t (*late)[2]) {
     for (uint8_t i = 0; i < aot_n; i++)
         for (uint8_t b = 0; b < aot_sec[i][2]; b++) {
             uint8_t src = aot_sec[i][0] + b, dst = aot_sec[i][1] + b;
-            // (gbcswan: the state's banks, 40h and 43h, are no region's: now)
+            // (gbcswan: the state's banks, 40h and 43h - a big image's 80h and 83h - are no region's: now)
             if (dst >= 0x10 && (dst & 0xF) > (DRC_TABLE_SEG >> 12) && n < AOT_LATE) {
                 late[n][0] = src; late[n][1] = dst;
                 n++;
@@ -1843,7 +1860,7 @@ static void aot_card(const char *nm) {
 }
 static void aot_rom(void) {
     uint8_t *buf = (uint8_t*) 0x6000;
-    outportw(WS_CART_EXTBANK_ROM0_PORT, 0);
+    outportw(WS_CART_EXTBANK_ROM0_PORT, drc_rom_base);
     _fmemcpy(buf, MK_FP(0x2000, 0), 0x200);
     uint8_t err = gb_cart_header(buf, aot_size);
     if (err) fail(FS("GB2WSC ROM"), err);

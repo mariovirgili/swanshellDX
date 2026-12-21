@@ -195,10 +195,11 @@ void gbd_reg_sync(void) {
     }
 }
 
+// (the state's banks, gb_map.h GB_ST_BANK: nothing else comes here)
 void gbd_ps_open(uint8_t bank) {
     lin_prev = inportw(WS_CART_EXTBANK_RAM_PORT);
     outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
-    outportw(WS_CART_EXTBANK_RAM_PORT, bank & drc_lin_mask);
+    outportw(WS_CART_EXTBANK_RAM_PORT, (bank ^ drc_ps_x) & drc_lin_mask);
 }
 void gbd_ps_put(uint8_t bank, uint16_t off, const void __far *src, uint16_t n) {
     gbd_ps_open(bank);

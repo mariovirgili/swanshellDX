@@ -698,6 +698,84 @@ it is there: a note shows four characters -, FILE at
 START + A). gbcswan only until it is seen to work on the console - in the
 simulator the card's calls are answered by the host.
 
+## The Color: a game of 4 MiB (patch 494)
+
+Donkey Kong Country and Shantae are 4 MiB: an image of 4 MiB has no bank
+left for them ("the game is too big for an image of 4 MiB"). The image
+for such a game is 6 or 8 MiB, gbcswan's only, and the plugin runs it -
+and the builder builds it - in a second layout, chosen by the ROM banks'
+mask the plugin is started with (`gb_main.c`, `lin_move`):
+
+| | an image of 4 MiB at most | a big image |
+|---|---|---|
+| the mask at the start (the menu's) | 3Fh or less | 7Fh |
+| the mask the plugin sets | 7Fh | FFh |
+| the plugin's own region | C0h 7, banks 70h-7Fh | C0h Fh, banks F0h-FFh |
+| the game | from bank 0 | from bank 20h (`drc_rom_base`) |
+| the state's banks | 40h-43h | 80h-83h (`drc_ps_x`, `gbd_ps_open`) |
+| the regions | 1-3 in the file, 4-6 above it | 6 in the file (and 1 in a file of 8 MiB), 8, Ah-Dh and 9 above |
+
+- **The file is loaded at the end of the PSRAM's first 8 MiB** by the
+  menu's bootstub, as any ROM whose size is not a power of two: a file
+  of 6 MiB (96 banks, the footer's size 07h) is the banks 20h-7Fh. So
+  the game is from bank 20h in both sizes - in a file of 8 MiB the
+  banks 00h-1Fh before it are room for a region (C0h 1) and sections -
+  and the description is at bank 7Dh, the plugin at 7Eh-7Fh, as an
+  image of 4 MiB has them three banks from its end.
+- **The ROM windows** get `drc_rom_base` added: `gbf_plat_map`, the four
+  writes of port D4h in `gb_drc_asm.s` (the bank's change from a block,
+  `s_bank0`, a byte fetched from another bank and the bank put back),
+  the plugin's own load of the ROM (the builder). The translated code
+  has no bank number in it.
+- **The state's banks** cannot stay at 40h-43h, in the game: every use
+  goes through `gbd_ps_open`, which makes them 80h-83h.
+- **The regions** are told apart in the plugin by the low three bits of
+  port C0h's value (`drc_lz.ok`), eight at most: Fh, the plugin's own, is
+  7 there; 6 and 1 are the file's own banks; 8, Ah, Bh, Ch, Dh (and 9 when
+  there is no 1) are above the 8 MiB, their own banks kept in the file's
+  free banks and copied up as a region is first wanted (patch 459). Eh
+  would be 6's place and 7 holds the description and the plugin's first
+  copy.
+- **The builder runs in the same layout** (the tools start the plugin
+  with the mask 7Fh): the state the image starts from has the game's
+  first bank and the state's banks as the image wants them, and nothing
+  is set again after it is brought back. The simulators have 16 MiB of
+  PSRAM (`gbrun.py`, `Gb2WscCore.cs`: 8 before).
+- **The file's size** (`Gb2WscCore.cs`, `MakePlan`): 6 MiB when the
+  regions it has room for - the plugin's own, 6, and as many above as
+  the 29 banks after the game can keep, one to four by the first area's
+  share - hold the blocks that count (the run's, the played ones, the
+  walk's first two tiers); 8 MiB, with all eight regions, when they do
+  not. `-bigsize 96` or `128` on the command line asks for one.
+
+Measured (simulator, against the cold plugin, the same keys):
+- Donkey Kong Country, 8 MiB (as `-bigsize 128` makes it; regions 6 1 8 A B C D F,
+  5,154 of the 46,361 blocks given - a run of 3,000 frames, the played
+  list, the whole walk): 600 Game Boy frames, the Game Boy's memory the
+  same at every frame but 2 (55, 56) and at the end; every region whole
+  at the end, their tables' places into the last segment the same; 176
+  region changes, no instruction the interpreter's, 1,222 WonderSwan
+  frames (the plugin 1,374).
+- Donkey Kong Country, 6 MiB (the tool's choice; regions 6 8 A B C F,
+  4,445 blocks): 1,627 frames, through the titles to the file's screen:
+  the video memory and the sprites the same at every frame, the
+  pictures at 1,000 and 1,600 the same; the work RAM unlike in 300
+  frames and the high RAM in 512 (and the same again in between).
+- Shantae, 6 MiB (regions 6 8 A B C F, 3,887 of 118,223): 500 frames,
+  the sprites the same at every frame, the video memory unlike in 15
+  frames near the start, the picture at 499 the same, 7,082 region
+  changes; the work RAM unlike in 481 frames: at frame 100 two bytes,
+  C381h-C382h, a count that goes on while the game waits (the image's
+  blocks and the cold plugin's are not cut at the same places:
+  milestone 3).
+- Tetris DX, an image of 4 MiB as before, built by the same tool and
+  run by the same plugin (regions 1 2 3 4 7): 800 frames with keys, the
+  Game Boy's memory the same as the plugin's at every frame.
+
+Not done: gbswan (no Game Boy game of 4 MiB asked for); `tools/gb2wsc.py`
+(the older builder in Python) does not make these; not run on the
+console.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

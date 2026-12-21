@@ -391,7 +391,8 @@ Boy image keeps it in memory only, for now.
 This is a work in progress:
 
 - it is for the nileswan only (the image uses the cartridge's PSRAM and
-  card), and an image is 4 MiB at most, the game's ROM included;
+  card), and an image is 4 MiB at most, the game's ROM included (6 or
+  8 MiB for a Color game of 4 MiB);
 - an image holds the plugin it was made with: to get a newer plugin's fixes
   the image is made again, and a state made by the old image is passed over;
 - images of Tetris DX, Super Mario Bros. Deluxe, The Legend of Zelda: Link's

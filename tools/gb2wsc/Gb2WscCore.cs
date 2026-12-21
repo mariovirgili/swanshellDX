@@ -37,6 +37,7 @@ namespace Gb2Wsc
         public string ListsDir;         // (a test: the lists written there as .dyn files)
         public List<string> DynFiles;   // (a test: these lists, not the run and the walk)
         public int Hints = -1;          // 1 the stack in the cartridge's RAM, 2 the cartridge's RAM through pointers; -1: as the run saw
+        public int BigSize;             // (a test: a game of 4 MiB's image made of 96 or 128 banks; 0: the smaller that holds the blocks)
     }
 
     public sealed class BuildResult
@@ -150,7 +151,7 @@ namespace Gb2Wsc
     {
         const int LineInsns = 80;
         IntPtr uc;
-        readonly IntPtr psram, sram, iram;      // 128 and 8 banks of 64 KiB, the internal RAM
+        readonly IntPtr psram, sram, iram;      // 256 and 8 banks of 64 KiB, the internal RAM
         readonly byte[] ports = new byte[256];
         int bankRam, bankRom0, bankRom1, segMask = 0x7E1F, c0 = 0x3F;
         readonly IntPtr[] win = new IntPtr[4];
@@ -171,14 +172,20 @@ namespace Gb2Wsc
         Uc.InCb inCb; Uc.OutCb outCb; Uc.CodeCb codeCb;
         readonly Func<bool> cancelled;
 
-        public Builder(byte[] elfBytes, byte[] rom, byte[] dyn, byte[] cfg, byte[] bezel, Func<bool> cancelled)
+        const int PsBanks = 256;
+        // big: the plugin started with 8 MiB in view (the ROM banks' mask
+        // 7Fh), as an image for a game of 4 MiB is - it then makes the
+        // mask FFh, its own region F0h-FFh, the game from bank 20h
+        // (gb_main.c, lin_move)
+        public Builder(byte[] elfBytes, byte[] rom, byte[] dyn, byte[] cfg, byte[] bezel, Func<bool> cancelled, bool big = false)
         {
             this.rom = rom; this.dyn = dyn; this.cfg = cfg; this.bezel = bezel; this.cancelled = cancelled;
             elf = new Elf(elfBytes);
-            psram = Marshal.AllocHGlobal(128 * 0x10000);
+            if (big) segMask = 0x7E7F;
+            psram = Marshal.AllocHGlobal(PsBanks * 0x10000);
             sram = Marshal.AllocHGlobal(8 * 0x10000);
             iram = Marshal.AllocHGlobal(0x10000);
-            Zero(psram, 128 * 0x10000); Zero(sram, 8 * 0x10000); Zero(iram, 0x10000);
+            Zero(psram, PsBanks * 0x10000); Zero(sram, 8 * 0x10000); Zero(iram, 0x10000);
         }
         static void Zero(IntPtr p, int n)
         {
@@ -201,7 +208,7 @@ namespace Gb2Wsc
         int Mem16(ulong a) { var b = Mem(a, 2); return b[0] | b[1] << 8; }
         void Put(ulong a, byte[] b) { Uc.uc_mem_write(uc, a, b, (UIntPtr) b.Length); }
 
-        IntPtr Ps(int bank) { return psram + (bank & 127) * 0x10000; }
+        IntPtr Ps(int bank) { return psram + (bank & (PsBanks - 1)) * 0x10000; }
         void SetWin(int i, IntPtr buf)
         {
             if (win[i] == buf) return;
@@ -216,7 +223,7 @@ namespace Gb2Wsc
             SetWin(2, Ps(bankRom0));
             SetWin(3, Ps(bankRom1));
         }
-        int LB(int n) { return (((c0 << 4) | n) & segMask & 0x1FF) & 127; }
+        int LB(int n) { return (((c0 << 4) | n) & segMask & 0x1FF) & (PsBanks - 1); }
         void LinMap()
         {
             for (int seg = 4; seg < 16; seg++)
@@ -371,7 +378,7 @@ namespace Gb2Wsc
                     {
                         // (what the image is made of: the state's file and the PSRAM as it is now)
                         State = stateFile.ToArray();
-                        Psram = new byte[128 * 0x10000];
+                        Psram = new byte[PsBanks * 0x10000];
                         Marshal.Copy(psram, Psram, 0, Psram.Length);
                         done = true;
                         Uc.uc_emu_stop(uc);
@@ -697,9 +704,27 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p491";
+        public const string Version = "1.p494";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
-        const int LinFirst = 0x74, LinBanks = 10, Home = 7;
+        const int LinBanks = 10;
+        // (patch 494) Big: an image for a game of 4 MiB, gbcswan's. The
+        // plugin is started with 8 MiB in view and makes them 16 (the ROM
+        // banks' mask FFh): its own region is port C0h's Fh (banks
+        // F0h-FFh), the game is from PSRAM bank 20h and the state's banks
+        // are 80h and 83h. The file is 6 or 8 MiB, loaded by the menu at
+        // the end of the PSRAM's first 8 MiB: the bank numbers here are
+        // the PSRAM's (a file of 6 MiB begins at bank 20h, with the game).
+        static bool Big;
+        const int BigSpace = 128;
+        static int Home { get { return Big ? 15 : 7; } }
+        static int RomAt { get { return Big ? 0x20 : 0; } }
+        static int StBank { get { return Big ? 0x80 : 0x40; } }
+        // (a region with its own banks in the file itself: nothing of it copied at the start)
+        static bool InFile(int c, int size)
+        {
+            if (!Big) return c * 16 + 4 < size;
+            return c * 16 + 4 >= BigSpace - size && c * 16 + 15 < BigSpace - 3;
+        }
         // (gbswan's; gbcswan's - Run: its routines at a segment's start are
         // 1D00h bytes and its blocks longer)
         static int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 100, Block0Min = 84;
@@ -742,20 +767,24 @@ namespace Gb2Wsc
             return -1;
         }
         const int ImgBanks = 64, SecsMax = 16;
+        static int BigSize;     // (a test: 96 or 128, the big image's banks; 0: the smaller that holds the blocks)
         // tools/gb2wsc.py, sections: where the image keeps what is copied
-        // at its start, { file bank, segment or PSRAM bank, banks }
+        // at its start, { the PSRAM bank it is loaded at (the file's own
+        // bank but for a big image), segment or PSRAM bank, banks }
         static List<int[]> Sections(int romBanks, int size, List<int> regs, int k)
         {
-            var used = new bool[size];
-            for (int i = 0; i < romBanks && i < size; i++) used[i] = true;
-            for (int i = size - 3; i < size; i++) used[i] = true;
+            int space = Big ? BigSpace : size;
+            var used = new bool[space];
+            for (int i = 0; i < space - size; i++) used[i] = true;     // (below the file)
+            for (int i = RomAt; i < RomAt + romBanks && i < space; i++) used[i] = true;
+            for (int i = space - 3; i < space; i++) used[i] = true;
             var want = new List<int[]> { new[] { 4, LinBanks } };
-            if (Gbc) { want.Add(new[] { 0x40, 1 }); want.Add(new[] { 0x43, 1 }); }
+            if (Gbc) { want.Add(new[] { StBank, 1 }); want.Add(new[] { StBank + 3, 1 }); }
             foreach (int c in regs)
             {
                 if (c == Home) continue;
                 // (its own banks: the table, the code after the first area's k segments)
-                if (c * 16 + 4 < size)
+                if (InFile(c, size))
                 {
                     used[c * 16 + 4] = true; for (int i = c * 16 + 5 + k; i < c * 16 + 12; i++) used[i] = true;
                     if (Gbc) used[c * 16 + 0xD] = true;
@@ -767,16 +796,16 @@ namespace Gb2Wsc
             // C000h, the plugin's code - are taken last: what is kept there
             // has to be copied out before, and the regions above are copied
             // only when wanted)
-            var fill = new bool[size];
+            var fill = new bool[space];
             foreach (int c in regs)
             {
-                if (c == Home || c * 16 + 4 >= size) continue;
+                if (c == Home || !InFile(c, size)) continue;
                 for (int s = 5; s < 5 + k; s++) fill[c * 16 + s] = true;
                 fill[c * 16 + 0xC] = true; fill[c * 16 + 0xE] = true; fill[c * 16 + 0xF] = true;
             }
             var room = new List<int>();
-            for (int b = 0; b < size; b++) if (!used[b] && !fill[b]) room.Add(b);
-            for (int b = 0; b < size; b++) if (!used[b] && fill[b]) room.Add(b);
+            for (int b = 0; b < space; b++) if (!used[b] && !fill[b]) room.Add(b);
+            for (int b = 0; b < space; b++) if (!used[b] && fill[b]) room.Add(b);
             var secs = new List<int[]>();
             int at = 0;
             foreach (int[] w in want)
@@ -809,7 +838,7 @@ namespace Gb2Wsc
             if (force == 0 && flat.Count <= 7 * perSeg)
             {
                 p.List = flat;
-                p.Size = Pow2(romBanks + LinBanks + 3 + Extra);
+                p.Size = Big ? 96 : Pow2(romBanks + LinBanks + 3 + Extra);
                 if (p.Size < 0) throw new Exception("the game is too big for an image of 4 MiB");
                 return p;
             }
@@ -846,8 +875,54 @@ namespace Gb2Wsc
             // 6, as many as the file has room to keep (their own banks,
             // copied up at the start).
             int size = ImgBanks;
-            if (romBanks + LinBanks + 3 + Extra > size) throw new Exception("the game is too big for an image of 4 MiB");
             var cands = new List<int>();
+            if (Big)
+            {
+                // (patch 494) A game of 4 MiB: the file 6 MiB if the
+                // regions it has room for hold the blocks that count (the
+                // run's, the played ones, the walk's first two tiers: the
+                // first `core` given - the raw ROM's tier is taken while
+                // there is room, as ever), 8 MiB if not.
+                // In the file: C0h 6 (banks 64h-6Fh), and 1 (14h-1Fh) in
+                // a file of 8 MiB, which begins at bank 0. Above it: 8,
+                // Ah to Dh, and 9 when there is no 1 - the plugin tells
+                // the regions apart by the low three bits of C0h's value
+                // (drc_lz.ok), and its own, Fh, has 7. As many of those
+                // as the file has room to keep.
+                int own0 = (7 - k) * perSeg, need = 1, cur0 = 0;
+                foreach (var kv in banks)
+                {
+                    int w = 0;
+                    foreach (uint e in kv.Value) if (order[e] < core) w++;
+                    if (cur0 > 0 && cur0 + w > own0) { need++; cur0 = 0; }
+                    cur0 += w;
+                }
+                if (force != 0) need = force;
+                foreach (int sz in new[] { 96, BigSpace })
+                {
+                    if (BigSize != 0 && sz != BigSize) continue;
+                    var low = new List<int>();
+                    foreach (int c in new[] { 6, 1 })
+                        if (InFile(c, sz) && (c * 16 + 15 < RomAt || c * 16 + 4 >= RomAt + romBanks)) low.Add(c);
+                    var high = new List<int> { 8, 10, 11, 12, 13 };
+                    if (!low.Contains(1)) high.Add(9);
+                    List<int> got = null;
+                    for (int nh = Math.Min(high.Count, 7 - low.Count); nh >= 0 && got == null; nh--)
+                    {
+                        var t = new List<int>(low);
+                        t.AddRange(high.GetRange(0, nh));
+                        t.Add(Home);
+                        if (Sections(romBanks, sz, t, k) != null) got = t.GetRange(0, t.Count - 1);
+                    }
+                    if (got == null) continue;
+                    cands = got; size = sz;
+                    if (cands.Count + 1 >= need) break;
+                }
+                if (size == ImgBanks) throw new Exception("no room for the regions");
+            }
+            else
+            {
+            if (romBanks + LinBanks + 3 + Extra > size) throw new Exception("the game is too big for an image of 4 MiB");
             for (int c = 1; c <= 3; c++) if (c * 16 + 4 >= romBanks) cands.Add(c);
             int nLow = cands.Count;
             for (int nh = 3; nh >= 0; nh--)
@@ -857,6 +932,7 @@ namespace Gb2Wsc
                 t.Add(Home);
                 if (Sections(romBanks, size, t, k) != null) { cands = t.GetRange(0, t.Count - 1); break; }
                 if (nh == 0) throw new Exception("no room for the regions");
+            }
             }
             var regs = new List<int>(cands);
             regs.Add(Home);
@@ -1100,6 +1176,9 @@ namespace Gb2Wsc
             }
 
             int romBanks = (rom.Length + 0xFFFF) >> 16;
+            // (a game the image of 4 MiB has no room for: gbcswan's big image, patch 494)
+            Big = Gbc && romBanks + LinBanks + 3 + Extra > ImgBanks && new Elf(elf).Syms.ContainsKey("drc_aot_cls");
+            BigSize = o.BigSize;
             var rom0 = new List<uint>();
             var banks = new List<KeyValuePair<int, List<uint>>>();
             var byKey = new Dictionary<int, List<uint>>();
@@ -1168,7 +1247,7 @@ namespace Gb2Wsc
                     twice.Add(Marker(0xFC00, 0));
                     twice.AddRange(plan.List);
                 }
-                using (var b = new Builder(elf, rom, DynBytes('A', twice), cfg, bezel, cancelled))
+                using (var b = new Builder(elf, rom, DynBytes('A', twice), cfg, bezel, cancelled, Big))
                 {
                     b.Run();
                     ps = b.Psram; st = b.State;
@@ -1210,9 +1289,11 @@ namespace Gb2Wsc
             if (st == null || st.Length < 16 || st[0] != 'G' || st[1] != 'B' || st[2] != 'S' || st[3] != 'T') throw new Exception("no state was kept");
 
             int nb = plan.Size;
+            // (lo: the PSRAM bank the file's first is loaded at - a big image of 6 MiB: 20h)
+            int lo = Big ? BigSpace - nb : 0;
             var img = new byte[nb << 16];
             for (int i = 0; i < img.Length; i++) img[i] = 0xFF;
-            Array.Copy(rom, img, rom.Length);
+            Array.Copy(rom, 0, img, (RomAt - lo) << 16, rom.Length);
             // (a region's table and its own code: banks n4h-nBh; a region
             // inside the image has them where they are, with no section)
             var secs = new List<byte>();
@@ -1222,14 +1303,14 @@ namespace Gb2Wsc
             foreach (int[] e in sl)
             {
                 int src = e[1] < 0x10 ? Home * 16 + e[1] : e[1];
-                Array.Copy(ps, src << 16, img, e[0] << 16, e[2] << 16);
+                Array.Copy(ps, src << 16, img, (e[0] - lo) << 16, e[2] << 16);
                 secs.AddRange(new byte[] { (byte) e[0], (byte) e[1], (byte) e[2] });
             }
             foreach (int c in plan.Regs)
-                if (c != Home && c * 16 + 4 < nb)
+                if (c != Home && InFile(c, nb))
                 {
-                    Array.Copy(ps, (c * 16 + 4) << 16, img, (c * 16 + 4) << 16, 1 << 16);
-                    Array.Copy(ps, (c * 16 + 5 + plan.K) << 16, img, (c * 16 + 5 + plan.K) << 16, (7 - plan.K) << 16);
+                    Array.Copy(ps, (c * 16 + 4) << 16, img, (c * 16 + 4 - lo) << 16, 1 << 16);
+                    Array.Copy(ps, (c * 16 + 5 + plan.K) << 16, img, (c * 16 + 5 + plan.K - lo) << 16, (7 - plan.K) << 16);
                 }
             var desc = new List<byte>(Encoding.ASCII.GetBytes("GB2WSC1\0"));
             for (int i = 0; i < 16; i++) desc.Add(st[i]);
