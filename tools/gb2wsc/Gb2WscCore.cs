@@ -697,7 +697,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p483";
+        public const string Version = "1.p491";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinFirst = 0x74, LinBanks = 10, Home = 7;
         // (gbswan's; gbcswan's - Run: its routines at a segment's start are
@@ -1019,6 +1019,7 @@ namespace Gb2Wsc
             int hints = o.Hints < 0 ? 0 : o.Hints;
             dynHints = 0;
             var oddSet = new HashSet<uint>();
+            var acc = new Dictionary<uint, int[]>();
             int nCore = int.MaxValue;     // (the blocks before the raw ROM's tier)
             if (o.DynFiles != null)
             {
@@ -1051,6 +1052,12 @@ namespace Gb2Wsc
                     if (g.WramMapped) mapped = true;
                     run.AddRange(rec.Order);
                     foreach (var kv in rec.Speeds) { int sp; speeds.TryGetValue(kv.Key, out sp); speeds[kv.Key] = sp | kv.Value; }
+                    foreach (var kv in rec.Acc)
+                    {
+                        int[] n;
+                        if (!acc.TryGetValue(kv.Key, out n)) { n = new int[4]; acc[kv.Key] = n; }
+                        for (int i = 0; i < 4; i++) n[i] += kv.Value[i];
+                    }
                 }
                 take(run);
                 // (the plugin's own measure for the second: 3,000 accesses in 32 frames)
@@ -1131,7 +1138,31 @@ namespace Gb2Wsc
                     }
                     plan.List = l2;
                 }
-                var twice = new List<uint>(plan.List);
+                var twice = new List<uint>();
+                // (where the run's reads and writes through HL, BC and DE
+                // went, two times in three or more: FFFFh F9nnh, the
+                // instructions that went to n - 1 the first ROM area, 2
+                // the second, 3 D000h-DFFFh - then FFFFh F900h. Before
+                // the blocks, once, for a plugin that reads it: gb_drc.c,
+                // aot_cls)
+                if (acc.Count > 0 && new Elf(elf).Syms.ContainsKey("drc_aot_cls"))
+                {
+                    for (int c = 1; c <= 3; c++)
+                    {
+                        var of = new List<uint>();
+                        foreach (var kv in acc)
+                        {
+                            int[] n = kv.Value;
+                            if (n[c] * 3 >= (n[0] + n[1] + n[2] + n[3]) * 2) of.Add(kv.Key);
+                        }
+                        if (of.Count == 0) continue;
+                        of.Sort();
+                        twice.Add(Marker(0xF900, c));
+                        twice.AddRange(of);
+                    }
+                    if (twice.Count > 0) twice.Add(Marker(0xF900, 0));
+                }
+                twice.AddRange(plan.List);
                 if (new Elf(elf).Syms.ContainsKey("drc_aot_moved"))
                 {
                     twice.Add(Marker(0xFC00, 0));

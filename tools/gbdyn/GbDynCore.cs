@@ -160,7 +160,7 @@ namespace GbDyn
     public static class DynCompiler
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p483";
+        public const string Version = "1.p491";
         public static readonly string[] Extensions = { ".gb", ".gbc" };
 
         public static bool IsGame(string path)
@@ -428,6 +428,31 @@ namespace GbDyn
         // (the Color's speed a block was entered at: 1 normal, 2 double, 3
         // both - gbcswan's images have the blocks of both, Gb2WscCore.cs)
         public readonly Dictionary<uint, int> Speeds = new Dictionary<uint, int>();
+        // (where each instruction of the ROM that reads or writes through
+        // HL, BC or DE went, by times: 1 the first ROM area, 2 the second,
+        // 3 D000h-DFFFh, 0 the rest. The plugin's builder runs nothing
+        // and is told - gb_drc.c, aot_cls; Gb2WscCore.cs)
+        public readonly Dictionary<uint, int[]> Acc = new Dictionary<uint, int[]>();
+        public void Access(int pc, int hi)
+        {
+            int key = (pc < 0x4000 ? g.Rom0Bank : g.RomxBank) + 1;
+            uint e = (uint) (pc | key << 16);
+            int[] n;
+            if (!Acc.TryGetValue(e, out n)) { n = new int[4]; Acc[e] = n; }
+            n[hi < 0x40 ? 1 : hi < 0x80 ? 2 : hi >= 0xD0 && hi < 0xE0 ? 3 : 0]++;
+        }
+        // (the pair such an instruction goes through: 0 none, 1 HL, 2 BC, 3 DE)
+        public static int Pointer(int op, int cb)
+        {
+            if (op == 0x0A) return 2;
+            if (op == 0x1A) return 3;
+            if (op == 0x76) return 0;
+            if (op == 0x22 || op == 0x2A || op == 0x32 || op == 0x3A || op == 0x36) return 1;
+            if (op >= 0x40 && op < 0xC0 && (op & 7) == 6) return 1;
+            if (op >= 0x70 && op < 0x78) return 1;
+            if (op == 0xCB && (cb & 7) == 6 && (cb >> 6) == 1) return 1;
+            return 0;
+        }
         // (a quick test for "a block starts here": a bit for each place of the ROM, by area)
         readonly byte[] bits;
         public bool Boundary = true;    // the next instruction starts a block
@@ -1363,6 +1388,11 @@ namespace GbDyn
             int cb = Peek((pc + 1) & 0xFFFF);
             if (haltBug) haltBug = false;
             else pc++;
+            if (pc0 < 0x8000)
+            {
+                int pt = BlockRecorder.Pointer(op, cb);
+                if (pt != 0) Rec.Access(pc0, pt == 1 ? h : pt == 2 ? b : d);
+            }
             Exec(op);
             Rec.After(op, cb, pc0, BlockRecorder.Len(op), pc, mapChanged);
         }

@@ -318,9 +318,28 @@ s_lookup_ram:
     shl di, 3                   // (the place: bits 13-15 fall off the 16)
     mov es, [drc_tseg]
     cmp es:[di], si
+    jne 10f
+    cmp word ptr es:[di + 2], 0xFFFF
+    je 11f
+10:
+    // (patch 491: its second and third places too - gb_drc.c, PLACE: the
+    // place xor 0B6Dh, 16DAh, here times 8. An image's table has
+    // thousands of blocks before the game runs, and code in RAM finds
+    // its first place taken one time in three: Wario Land 3's far call
+    // in the high RAM and its return into the work RAM went through the
+    // dispatcher every frame, 1,500 cycles of the frame's 51,430)
+    xor di, 0x5B68
+    cmp es:[di], si
+    jne 12f
+    cmp word ptr es:[di + 2], 0xFFFF
+    je 11f
+12:
+    xor di, 0xEDB8
+    cmp es:[di], si
     jne 9b
     cmp word ptr es:[di + 2], 0xFFFF
     jne 9b
+11:
     push ax
     push bx
     push cx

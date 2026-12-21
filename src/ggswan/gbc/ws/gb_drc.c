@@ -1275,10 +1275,52 @@ static void pr_access(void) {
     else if (pr_r != 0xFF) { E(0x88); E(pr_r << 3 | 7); }       // mov es:[bx], r
     else { E(0xC6); E(7); E(pr_imm); }                          // mov byte es:[bx], imm
 }
+// (patch 491) The builder of an image runs nothing: its registers say
+// nothing of where a block's pointers go, and its blocks had none of this
+// (Wario Land 3's hottest block, 0E14h: 8.5% of the image's translated
+// code, 7.4% of the plugin's). The tool's own run of the game says it,
+// better than the registers at a block's first run do: for each
+// instruction that reads or writes through HL, BC or DE, where it went
+// most of the times it ran - 1 the first ROM area, 2 the second, 3
+// D000h-DFFFh. It comes with the list, before the blocks: FFFFh, F9nnh,
+// then instructions' addresses and keys, which get n (F900h: the blocks
+// again). Kept a byte an instruction, by the .dyn's hash, in the PSRAM
+// bank of the plugin's list of blocks waiting (DYN_QSEG, not used while
+// the builder runs); two instructions with one hash share a guess, and a
+// wrong guess is a test more, never a wrong access.
+uint8_t drc_aot_cls;
+static uint16_t dyn_hash(uint16_t pc, uint16_t key);
+static uint8_t aot_cls(void) {
+    uint16_t pc = i_pc[cur_i];
+    gbd_lin_open(DYN_QSEG);
+    // (volatile: the read stays between the window's two port writes)
+    uint8_t c = *(volatile const uint8_t __far*) MK_FP(0x1000, dyn_hash(pc, (pc < 0x4000 ? drc_key0 : drc_keyx) & ~KEY_ODD));
+    gbd_lin_close();
+    return c;
+}
 // returns where the jump over the usual tests is counted from (0: nothing taken for likely)
 static uint16_t predicted(uint8_t r, uint8_t imm, uint8_t wr) {
-    if (hl_moved || in_ram || cold_off || in_cold) return 0;
+    if (in_ram || cold_off || in_cold) return 0;
     uint8_t h = gb.h;
+    if (drc_aot == 2) {
+        // (the builder: by the instruction, whatever the block did to HL before it)
+        uint8_t c = aot_cls();
+        h = c == 3 ? 0xD0 : 0xFF;
+        if ((c == 1 || c == 2) && wr != 1) {
+            // (a read from the ROM, as predicted_pair's: one signed test
+            // of the high byte, the area's segment)
+            pr_r = r; pr_imm = imm; pr_wr = wr;
+            E(0x80); E(0xFF); E(0x40);                          // cmp bh, 40h
+            E(c == 1 ? 0x73 : 0x7C); E(0);                      // jae / jl: not that area
+            uint16_t j = code_top;
+            es_ram = 0; E(0x8E); E(0x06); EW(ADDR(drc_segtab) + (c == 1 ? 0 : 2));  // mov es, [its segment]
+            pr_access();
+            E(0xEB); E(0);
+            uint16_t done = code_top;
+            code[j - 1] = code_top - j;
+            return done;
+        }
+    } else if (hl_moved) return 0;
     pr_r = r; pr_imm = imm; pr_wr = wr;
     if (gbc_wmap && h >= 0xD0 && h < 0xE0) {
         // (the work RAM's bank mapped, where HL is now: D000h-DFFFh)
@@ -1340,11 +1382,20 @@ static uint8_t pair_moves(uint8_t op, uint8_t b1) {
     return 0;
 }
 static uint16_t predicted_pair(uint8_t r) {
-    if (!pr_pair || in_ram || cold_off || in_cold || pre_run || drc_aot == 2) return 0;
-    // (looked for here, at the few reads there are, not at every instruction)
-    for (uint8_t k = 0; k < cur_i; k++)
-        if (pair_moves(rb(i_pc[k]), rb(i_pc[k] + 1)) & pr_pair) return 0;
-    uint8_t h = pr_pair == 1 ? gb.b : gb.d;
+    if (!pr_pair || in_ram || cold_off || in_cold) return 0;
+    uint8_t h;
+    if (drc_aot == 2) {
+        // (the builder: where the tool's run saw this read go, aot_cls)
+        h = aot_cls();
+        if (h != 1 && h != 2) return 0;
+        h = h == 1 ? 0 : 0x40;
+    } else {
+        if (pre_run) return 0;
+        // (looked for here, at the few reads there are, not at every instruction)
+        for (uint8_t k = 0; k < cur_i; k++)
+            if (pair_moves(rb(i_pc[k]), rb(i_pc[k] + 1)) & pr_pair) return 0;
+        h = pr_pair == 1 ? gb.b : gb.d;
+    }
     if (h >= 0x80) return 0;
     E(0x80); E(pr_pair == 1 ? 0xFD : 0xFE); E(0x40);            // cmp ch / dh, 40h
     E(h < 0x40 ? 0x73 : 0x7C); E(0);                            // jae / jl: not that area
@@ -3531,6 +3582,20 @@ static uint8_t aot_hint;
 static uint8_t aot_rx_lim = 0xC;    // (the builder: the first area's blocks before this segment)
 static void aot_region(uint8_t c0);
 uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
+    if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xF900) {
+        // (where the instructions that follow in the list were seen to
+        // read or write: aot_cls)
+        drc_aot_cls = key & 0xFF;
+        return 1;
+    }
+    if (drc_aot == 2 && drc_aot_cls && pc != 0xFFFF) {
+        if (pc < 0x8000) {
+            gbd_lin_open(DYN_QSEG);
+            *(volatile uint8_t __far*) MK_FP(0x1000, dyn_hash(pc, key)) = drc_aot_cls;
+            gbd_lin_close();
+        }
+        return 1;
+    }
     if (drc_aot == 2 && pc == 0xFFFF && (key & 0xFF00) == 0xFE00) {
         // (tools/gb2wsc.py: the blocks after this go into the region of
         // port C0h's value key & FFh)
@@ -3781,7 +3846,8 @@ void gbd_aot_replicate(const uint8_t (*late)[2], uint8_t n) {
 // plugin's own region, where make_list writes them; the line interrupt
 // reads them in the region in view. Each other region has a copy in its
 // own bank nDh, brought up when the region is put in view after a list
-// was made (drc_lz.ok 1: whole, its lists old; 2: the lists too), and at
+// was made (drc_lz.ok 1: whole, its lists old; 2: the lists too; 3, 5:
+// gbd_lists_made), and at
 // once in the region in view when a list is made (gbd_lists_made). Read
 // through the first ROM window, as bank_piece.
 static uint16_t list_len[2];
@@ -3795,19 +3861,29 @@ static void lists_piece(uint8_t c0, uint16_t off) {
     gbd_lin_close();
     outportw(WS_CART_EXTBANK_ROM0_PORT, rom0);
 }
-void gbd_lists_made(uint16_t off) {
+// (patch 491) The plugin's own region by another of port C0h's values:
+// the list has it as 7, drc_lin_hi as the menu left the port, 3Fh - the
+// same banks under the ROM banks' mask. It was taken for another region
+// and given its own lists again at every frame, through the two windows.
+static uint8_t reg_is_home(uint8_t c0) {
+    return !((((uint16_t) c0 << 4) ^ drc_lin_hi) & drc_lin_mask & 0xFFF0);
+}
+// (patch 491) A frame makes one of the two lists, and both were copied at
+// every region's first turn of the frame. drc_lz.ok now says which of the
+// two a region's copy lacks: 3 the first, 5 the second, 1 both, 2 neither
+// - and only that one is copied. The list's length comes from make_list,
+// which has it, not from reading the list through again.
+void gbd_lists_made(uint16_t off, uint16_t n) {
     if (!drc_rx_seg || drc_aot != 1) return;
-    uint16_t n = 16;
-    gbd_lin_open(GB_LIST_SEG);
-    for (const uint8_t __far *p = MK_FP(0x1000, off + 16); p[0] != 0xFF && n < 0x13F0; p += 16) n += 16;
-    gbd_lin_close();
-    list_len[off != 0] = n + 16;
-    uint8_t home = drc_lin_hi >> 4;
-    for (uint8_t i = 0; i < drc_reg_n; i++)
-        if (drc_reg_list[i] != home && LZ_OK(drc_reg_list[i]) == 2) LZ_OK(drc_reg_list[i]) = 1;
-    if (drc_reg_c0 != home && LZ_OK(drc_reg_c0)) {
+    list_len[off != 0] = n;
+    uint8_t one = off ? 5 : 3;
+    for (uint8_t i = 0; i < drc_reg_n; i++) {
+        uint8_t k = LZ_OK(drc_reg_list[i]);
+        if (!reg_is_home(drc_reg_list[i]) && k && k != 1) LZ_OK(drc_reg_list[i]) = k == 2 || k == one ? one : 1;
+    }
+    if (!reg_is_home(drc_reg_c0) && LZ_OK(drc_reg_c0)) {
         lists_piece(drc_reg_c0, off);
-        LZ_OK(drc_reg_c0) = 2;
+        LZ_OK(drc_reg_c0) = LZ_OK(drc_reg_c0) == one ? 2 : (uint8_t) (8 - one);   // (both lacked: the other still)
     }
 }
 void gbd_aot_need(void) {
@@ -3815,10 +3891,10 @@ void gbd_aot_need(void) {
     if (!c0) return;
     if (LZ_OK(c0)) {
         // (whole: its lists)
-        if (LZ_OK(c0) == 1) {
-            if (c0 != (uint8_t) (drc_lin_hi >> 4)) {
-                lists_piece(c0, GB_LIST_A);
-                lists_piece(c0, GB_LIST_B);
+        if (LZ_OK(c0) != 2) {
+            if (!reg_is_home(c0)) {
+                if (LZ_OK(c0) != 5) lists_piece(c0, GB_LIST_A);
+                if (LZ_OK(c0) != 3) lists_piece(c0, GB_LIST_B);
             }
             LZ_OK(c0) = 2;
         }
@@ -4306,8 +4382,15 @@ void gbd_run_frame(void) {
             }
             // (an image: no exit outside the last segment joined to a
             // block in it - aot_rt_flush throws those away)
+            // (patch 491: an exit to an address found as the program runs
+            // that went there the first time was left as it was, and came
+            // to the dispatcher every time it was taken. It is now sent
+            // on by the tables, as the plugin's is when it first goes to
+            // code in the RAM - only the jump into the segment is not
+            // written: rt_in)
+            uint8_t rt_in = 0;
             if (drc_aot == 1 && b->seg == RT_SEG) {
-                if (drc_dlink && drc_dlink_seg != RT_SEG) drc_dlink = 0;
+                if (drc_dlink && drc_dlink_seg != RT_SEG) rt_in = 1;
                 if (drc_link && drc_link_seg != RT_SEG) drc_link = 0;
             }
             if (drc_dlink) {
@@ -4320,7 +4403,7 @@ void gbd_run_frame(void) {
                 uint16_t joff = drc_dlink_l == 2 ? (uint16_t) (r - 11)
                               : (drc_dlink_l == 1 && pc < 0x4000) ? (uint16_t) (r - 16)
                               : (uint16_t) (r - 8);
-                if (pc < 0x8000) {
+                if (pc < 0x8000 && !rt_in) {
                     if (b->seg == sg) {
                         int16_t rel8 = (int16_t) (b->off - (joff + 2));
                         if (rel8 >= -128 && rel8 <= 127) {
@@ -4342,7 +4425,7 @@ void gbd_run_frame(void) {
                 j[0] = 0xE9; j[1] = rel & 0xFF; j[2] = rel >> 8;
                 // (gbd_lin_put: into every region when the block is in
                 // a segment they all have)
-                if (pc < 0x8000) {
+                if (pc < 0x8000 && !rt_in) {
                     gbd_lin_put(sg, joff, jmp, jlen);
                     if (drc_dlink_l == 2) {
                         gbd_lin_put(sg, r - 15, &key, 2);
