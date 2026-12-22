@@ -87,10 +87,39 @@ lin_now = {}
 # (port C0h: the linear area's 1 MiB - 3Fh as the menu leaves it; an image's
 # regions move it, GB-AOT.md)
 C0 = [0x3F]
-def LB(n): return (((C0[0] << 4) | n) & SEG_MASK[0] & 0x1FF) & 255   # the PSRAM bank of the linear area's segment n000h
+# GBRUN_COLD=1: an image started as the console starts it (the menu's
+# bootstub, src/bootstub: launch_ram_asm.s) and not as the tools do, with
+# the cartridge's banks as its logic has them (fpga/rtl/nileswan.sv of
+# 49bitcat/nileswan). The three windows' bank registers are FFFFh and port
+# C0h, written FFh, reads 3Fh (six bits); the mask's word is 0E00h | the
+# ROM banks' (the windows under the mask until the plugin takes it off
+# them). A bank index has 9 bits - the linear area's is port C0h's low
+# five and the segment - and 256-511 are no PSRAM (read as 90h here; the
+# cartridge has its boot ROM and the SPI's buffer at three of them). Every
+# PSRAM bank the image is not loaded at holds what was left there (noise
+# here, GBRUN_COLD=seed), the internal RAM is clear and the plugin's code
+# is the image's own copy, not the .elf's.
+COLD = os.environ.get('GBRUN_COLD')
+openbus = ctypes.create_string_buffer(b'\x90' * 0x10000, 0x10000)
+if COLD:
+    import random
+    rnd_ = random.Random(int(COLD))
+    for b_ in range(256):
+        if not IMAGE or not (sp_ - (len(IMAGE) >> 16) <= b_ < sp_):
+            ctypes.memmove(psram[b_], rnd_.randbytes(0x10000), 0x10000)
+    SEG_MASK[0] = 0x0E00 | (SEG_MASK[0] & 0x1FF)
+    print('GBRUN_COLD: port C0h 3Fh, the windows FFFFh, the mask %04Xh, noise in the banks not loaded' % SEG_MASK[0])
+def bank9(v, use_mask):
+    """(a window's bank index: 9 bits, under the ROM banks' mask if its bit of the mask's word says so)"""
+    v &= 0x1FF
+    if use_mask: v &= SEG_MASK[0] & 0x1FF
+    return v
+def ps9(i): return psram[i] if i < 256 else openbus
+def LB9(n): return ((C0[0] << 4) | n) & SEG_MASK[0] & 0x1FF
+def LB(n): return LB9(n) & 255   # the PSRAM bank of the linear area's segment n000h
 def lin_map():
     for seg in range(4, 16):
-        b = psram[LB(seg)]
+        b = ps9(LB9(seg)) if COLD else psram[LB(seg)]
         if lin_now.get(seg) is b: continue
         if seg in lin_now: uc.mem_unmap(seg << 16, 0x10000)
         # read and run only: on the cartridge a write to the linear area does nothing
@@ -99,7 +128,7 @@ def lin_map():
         lin_now[seg] = b
 lin_map()
 for s in f.iter_sections():
-    if s['sh_flags'] & 2 and s['sh_size'] and s['sh_type'] == 'SHT_PROGBITS':
+    if s['sh_flags'] & 2 and s['sh_size'] and s['sh_type'] == 'SHT_PROGBITS' and not (COLD and IMAGE):
         uc.mem_write(s['sh_addr'] & 0xFFFFF, s.data())
 syms = {}
 for y in f.get_section_by_name('.symtab').iter_symbols():
@@ -169,11 +198,26 @@ ports = bytearray(256)
 ports[0xA0] = 0x86
 win = {}
 bank = {'ram': 0, 'rom0': 0, 'rom1': 0}
+if COLD:
+    bank = {'ram': 0xFFFF, 'rom0': 0xFFFF, 'rom1': 0xFFFF}
+    for p_ in (0xC1, 0xC2, 0xC3, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5): ports[p_] = 0xFF
+ipc = ctypes.create_string_buffer(0x10000)
 def set_win(base, buf):
     if win.get(base) is buf: return
     if base in win: uc.mem_unmap(base, 0x10000)
     uc.mem_map_ptr(base, 0x10000, 7, ctypes.addressof(buf)); win[base] = buf
 def remap():
+    if COLD:
+        m_ = SEG_MASK[0]
+        if ports[0xCE] & 1: set_win(0x10000, ps9(bank9(bank['ram'], m_ & 0x800)))
+        else:
+            r_ = bank['ram'] & 0xF
+            if m_ & 0x800: r_ &= m_ >> 12
+            # (0-7 the SRAM; 14 the IPC's, 15 the SPI's: here one bank for all the others)
+            set_win(0x10000, sram[r_] if r_ < 8 else ipc)
+        set_win(0x20000, ps9(bank9(bank['rom0'], m_ & 0x200)))
+        set_win(0x30000, ps9(bank9(bank['rom1'], m_ & 0x400)))
+        return
     set_win(0x10000, psram[bank['ram'] & 255] if ports[0xCE] & 1 else sram[bank['ram'] & 7])
     set_win(0x20000, psram[bank['rom0'] & 255])
     set_win(0x30000, psram[bank['rom1'] & 255])
@@ -203,6 +247,7 @@ def h_out(uc, port, size, value, _):
         ports[p] = v
         if p == 0xC0:
             if v != C0[0]: st['c0_moves'] = st.get('c0_moves', 0) + 1
+            if COLD: v &= 0x3F; ports[p] = v
             C0[0] = v; lin_map()
         if p in (0xC1, 0xC2, 0xC3, 0xD0, 0xD2, 0xD4):
             bank[BANKPORT[p]] = (bank[BANKPORT[p]] & 0xFF00) | v
@@ -213,6 +258,7 @@ def h_out(uc, port, size, value, _):
     if 0xC0 <= (port & 0xFF) <= 0xD5: remap()
     if (port & 0xFF) in (0xE4, 0xE5):
         SEG_MASK[0] = ports[0xE4] | ports[0xE5] << 8; lin_map()
+        if COLD: remap()
 uc.hook_add(UC_HOOK_INSN, h_in, None, 1, 0, UC_X86_INS_IN)
 if os.environ.get('GBRUN_STREQ') == '0' and 'gb_emulate' in syms:
     uc.hook_add(UC_HOOK_CODE, lambda uc_, a_, s_, d_: uc_.mem_write(syms['st_req'], b'\x01'), None, syms['gb_emulate'], syms['gb_emulate'])

@@ -48,7 +48,13 @@ pad_image_in_memory:
 
     push ss
     pop ds
+    // (progress_tick is C: it divides, and comes back with DX 0 - the
+    // source bank. The move then ended after the image's last bank, the
+    // other banks left where they were loaded: a ROM of 3 or 6 MiB
+    // started from the PSRAM never ran)
+    push dx
     IA16_CALL progress_tick
+    pop dx
     push 0x2000
     pop ds
 
