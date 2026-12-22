@@ -889,6 +889,34 @@ Not done: gbswan; an image of one region (no `AOT_RPOS` there: the last
 segment as before); the first area's blocks an image has not, still the
 last segment's; not run on the console.
 
+## The Color: a state is one image's (patch 498)
+
+A state is the plugin's memory, and the head of its file on the card
+said which build of the plugin kept it. An image's memory also has
+where that image's regions and blocks are (`AOT_REG`, the regions'
+list, the bits by table place): another image of the same game - made
+with other lists, the walk on or off, 6 MiB in place of 4 - is run by
+the same build, found the first one's file under the same name in
+`/NILESWAN/STATES`, and START + B brought that memory back over its own
+translation. (Asked by the review of patches 481-488; met here when
+the same game was made again and again with other choices.)
+
+The tool (1.p498) now writes a mark of two bytes before the name in the
+description's bank (FDh-FEh; from the regions and their tables: the
+same image made again has the same mark), and the plugin puts it into
+the checksum of the state's head (`gb_main.c`, `state_head`, `st_id`:
+`aot_name` reads it before the image's first state is brought back,
+`aot_card` sets it after). Another image's file is then as another
+build's: not taken, START + B shows NONE until a state is kept. A
+plugin that is not an image has 0 there: its states' heads are as
+before. An image of an earlier tool has FFFFh.
+
+Measured (simulator): two images of Mario Tennis from different lists,
+the marks 1E2Bh and 0C18h. A state kept by the first: the first, started
+again, brings it back at START + B (the memory as it was kept); the
+second with the same file does not (the memory as it is, the game goes
+on).
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

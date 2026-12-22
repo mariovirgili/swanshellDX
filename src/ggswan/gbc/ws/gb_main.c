@@ -671,10 +671,17 @@ static uint8_t pf_save_en, pf_req;      // PROFILER SAVE (VIDEO), START + Y4 wit
 // Written when a state is kept, read when the game starts.
 #define ST_BUF ((uint8_t*) GB_ST_BUF)   // 2 KiB of internal RAM nothing uses while the game runs (over DRC_EBUF)
 static const char __far st_build[] = __DATE__ __TIME__;    // (__far: the near data is full, Makefile.ggswan)
+// (patch 498) An image's own mark, which the tool writes before the
+// game's name (aot_name, aot_card; 0: not an image): a state is the
+// plugin's memory, and an image's has in it where that image's regions
+// and blocks are - the file kept by another image of the same game, made
+// with other lists or another size, was taken for this one's (the same
+// build of the plugin) and brought back over this one's translation.
+static uint16_t st_id;
 static void state_head(uint8_t *h) {
     h[0] = 'G'; h[1] = 'B'; h[2] = 'S'; h[3] = 'T';
     h[4] = (uint8_t) GGSWAN_PATCH; h[5] = (uint8_t) (GGSWAN_PATCH >> 8);
-    uint8_t x = 0, y = 0;
+    uint8_t x = (uint8_t) st_id, y = (uint8_t) (st_id >> 8);
     for (uint8_t i = 0; st_build[i]; i++) { x += st_build[i]; y += x; }
     h[6] = x; h[7] = y;
     for (uint8_t i = 8; i < 16; i++) h[i] = st_build[i + 3];
@@ -1804,14 +1811,19 @@ static uint8_t aot_copy(uint8_t (*late)[2]) {
 // tool before this): as before - the state in memory only, START + A
 // shows FILE. aot_name before the image's state is brought back (its
 // internal RAM is the builder's), aot_card after.
+#define AOT_NM 100
 static void aot_name(char *nm, uint8_t max) {
     outportw(WS_CART_EXTBANK_ROM0_PORT, aot_banks - 3);
-    // (the mark, then the name. One pointer from FFh on: s[-1] of a
-    // pointer to 100h was compiled as a read of the internal RAM's FFh)
-    const volatile uint8_t __far *s = MK_FP(0x2000, 0x00FF);
+    // (the image's mark, patch 498 - kept in nm's last two bytes for
+    // aot_card - then 'N', then the name. One pointer from FDh on: s[-1]
+    // of a pointer to 100h was compiled as a read of the internal RAM's
+    // FFh)
+    const volatile uint8_t __far *s = MK_FP(0x2000, 0x00FD);
     uint8_t k = 0;
-    if (s[0] == 'N')
-        while (k < max - 1 && s[k + 1] >= 0x20 && s[k + 1] < 0x7F) { nm[k] = (char) s[k + 1]; k++; }
+    nm[max - 2] = (char) s[0];
+    nm[max - 1] = (char) s[1];
+    if (s[2] == 'N')
+        while (k < max - 3 && s[k + 3] >= 0x20 && s[k + 3] < 0x7F) { nm[k] = (char) s[k + 3]; k++; }
     nm[k] = 0;
     gbf_plat_map();
 }
@@ -1830,6 +1842,7 @@ static void aot_card(const char *nm) {
     static const char __far dir[] = "/NILESWAN/STATES";
     char d[20];
     uint16_t i = 0;
+    st_id = *(const uint16_t*) (nm + AOT_NM - 2);    // (aot_name: now that the state's memory is in place)
     if (!nm[0]) return;
     while (dir[i]) { d[i] = dir[i]; rom_path[i] = dir[i]; i++; }
     d[i] = 0;
@@ -1899,7 +1912,7 @@ void gb_emulate(void) {
         // (GB2WSC: the translation and the state the .wsc has)
         // (the list on the stack: the state brings back the internal RAM)
         uint8_t late[AOT_LATE][2];
-        char nm[100];
+        char nm[AOT_NM];
         aot_name(nm, sizeof(nm));
         uint8_t late_n = aot_copy(late);
         state_load_x(1);

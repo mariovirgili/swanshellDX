@@ -129,6 +129,10 @@ DRC_OPT		?= -O3 -fno-tree-vrp -fno-tree-pre
 # start: nothing of it runs more than once a frame) for size: the plugin
 # was 340 bytes from its 131,056 at patch 471
 GBC_MAIN_OPT	?= -Os
+# (patch 498: 218 bytes from it at patch 497. gb_cpu.c too - the
+# interpreter, which a game goes through for an instruction now and then,
+# EI's and HALT's next and code in the RAM that keeps changing: 4,634
+# bytes of code made 3,111)
 # -falign-functions=2: a function starting at an odd address costs about a
 # cycle more at each call on the console (BUSTEST: a taken jump to an odd
 # address 64 cycles a turn instead of 55 for 9 jumps; nileswan-medem and
@@ -202,6 +206,6 @@ $(BUILDDIR)/%.s.o : %.s
 $(BUILDDIR)/%.c.o : %.c
 	@echo "  CC      $<"
 	@$(MKDIR) -p $(@D)
-	$(_V)$(CC) $(CFLAGS) $(if $(findstring drc/drc.c,$<),$(DRC_OPT)) $(if $(findstring gbc/ws/gb_main.c,$<),$(GBC_MAIN_OPT)) -MMD -MP -c -o $@ $<
+	$(_V)$(CC) $(CFLAGS) $(if $(findstring drc/drc.c,$<),$(DRC_OPT)) $(if $(findstring gbc/ws/gb_main.c,$<),$(GBC_MAIN_OPT)) $(if $(findstring gbc/core/gb_cpu.c,$<),$(GBC_MAIN_OPT)) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

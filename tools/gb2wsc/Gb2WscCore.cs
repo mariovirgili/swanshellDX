@@ -709,7 +709,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p497";
+        public const string Version = "1.p498";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinBanks = 10;
         // (patch 494) Big: an image for a game of 4 MiB, gbcswan's. The
@@ -1441,6 +1441,28 @@ namespace Gb2Wsc
             // 479: "N" at FFh, the name at 100h of the description's bank -
             // /NILESWAN/STATES/<name>.st0 and .pf0-.pf9. Plain ASCII, what
             // a FAT name cannot have made "_")
+            // (patch 498) The image's own mark, the two bytes before the
+            // name's 'N': the plugin puts it into the head of the states
+            // this image keeps on the card (gb_main.c, state_head), so
+            // that another image of the same game - other lists, another
+            // size: its regions and blocks elsewhere - does not take them
+            // for its own. From the regions and their tables: the same
+            // image made again has the same.
+            {
+                uint id = 2166136261;
+                var idRegs = new List<int>(plan.Regs);
+                if (!idRegs.Contains(Home)) idRegs.Add(Home);
+                foreach (int c in idRegs)
+                {
+                    id = (id ^ (uint) c) * 16777619;
+                    int t = (c * 16 + 4) << 16;
+                    for (int i = 0; i < 0x10000; i++) id = (id ^ ps[t + i]) * 16777619;
+                }
+                id ^= id >> 16;
+                if ((id & 0xFFFF) == 0) id = 1;
+                img[((nb - 3) << 16) + 0xFD] = (byte) id;
+                img[((nb - 3) << 16) + 0xFE] = (byte) (id >> 8);
+            }
             {
                 var nm = new StringBuilder();
                 foreach (char c in name)
