@@ -55,9 +55,14 @@ Unicorn Engine 2.1.4, Windows x64, unmodified, GPL-2.0 - stays beside
   by the interpreter, far slower), the played `.dyn` beside the game.
   When there is more code than the image holds (up to seven regions,
   `src/ggswan/GB-AOT.md`), the first ROM area's blocks go in first, then
-  the run's and the played ones. An image is 4 MiB at most; for a Color
+  the run's and the played ones. An image is 4 MiB; for a Color
   game of 4 MiB (Donkey Kong Country, Shantae) it is 6 MiB, or 8 MiB
-  when the blocks that count need more regions than 6 MiB keep. The run also says whether the game
+  when the blocks that count need more regions than 6 MiB keep. With
+  **image** on auto (the default, 1.p502) a Color game whose image of
+  4 MiB leaves out more than one in fifty of the blocks seen is built
+  again as one of 6 MiB, which has more regions, and that one is kept if
+  it leaves out fewer (the log says so; the build takes twice the time).
+  **jobs**: that many games built at a time. The run also says whether the game
   keeps its stack or its variables in the cartridge's RAM, and the image
   is built for that.
 - **Settings at the start**: the plugin's menu settings the image starts
@@ -78,7 +83,7 @@ Delete it for the defaults.
 
     Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...
         [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F]
-        [-hints -1..31] [-bigsize 96|128]
+        [-hints -1..31] [-bigsize 64|96|128] [-jobs N]
         [-dyn file]... [-lists folder] [-bezel file]
         [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]
 
@@ -86,8 +91,11 @@ Delete it for the defaults.
 banks (6 MiB) or 128 (8 MiB), in the layout of the games of 4 MiB - up
 to eight regions, where an image of 4 MiB has room for five or six. For
 a game whose blocks seen in the run do not fit (the log says how many
-were left out): what the image has not is translated as the game runs,
-in one segment, emptied when full.
+were left out): what the image has not is translated as the game runs.
+Without the option the tool chooses (auto, above); 64 is 4 MiB and no
+second build.
+
+`-jobs`: that many games at a time (the window's **jobs**; 1 without it).
 
 `-hints`: the cartridge's RAM - 1 the stack is there, 2 the game goes
 there through pointers all the time, 3 both, 0 neither; -1 (the default)

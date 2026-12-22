@@ -2,8 +2,8 @@
 // folder of the .wsc files, the games chosen, the plugin's settings the
 // images start with, and a log. From a command line (no window):
 //   Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ...
-//       [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..31]
-//       [-bigsize 96|128]
+//       [-frames N] [-passes N] [-tiers -1..2] [-noold] [-jobs N] [-regions N] [-fill F] [-hints 0..31]
+//       [-bigsize 64|96|128]
 //       [-dyn file]... [-lists folder] [-bezel file]
 //       [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -195,7 +195,7 @@ namespace Gb2Wsc
             // layout of the games of 4 MiB, with eight regions - for a
             // game whose seen blocks an image of 4 MiB has no room for
             L("image", 310, y + 2, BL);
-            Combo(sizeBox, 350, y + 2, 185, new[] { "4 MiB (6 for a game of 4)", "6 MiB: more regions (Color)", "8 MiB: more regions (Color)" }, 0);
+            Combo(sizeBox, 350, y + 2, 185, new[] { "auto: 4 MiB, 6 when it needs", "6 MiB: more regions (Color)", "8 MiB: more regions (Color)", "4 MiB (6 for a game of 4)" }, 0);
             bar.SetBounds(545, y + 3, 275, 22);
             bar.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             Controls.Add(bar);
@@ -392,7 +392,7 @@ namespace Gb2Wsc
                 Elf = elfBox.Text, Plugin = binBox.Text,
                 Frames = (int) framesBox.Value, Passes = (int) passesBox.Value,
                 UseOld = oldBox.Checked, Tiers = scanBox.SelectedIndex - 1,
-                BigSize = sizeBox.SelectedIndex == 1 ? 96 : sizeBox.SelectedIndex == 2 ? 128 : 0,
+                BigSize = sizeBox.SelectedIndex == 1 ? 96 : sizeBox.SelectedIndex == 2 ? 128 : sizeBox.SelectedIndex == 3 ? 64 : 0,
                 Bezel = bezelBox.Text.Trim().Length > 0 ? bezelBox.Text.Trim() : null,
                 Cfg = cfgBox.Checked ? Cfg.Make(fsBox.SelectedIndex, (int) volBox.Value, muteBox.Checked, palBox.SelectedIndex, borderBox.Checked, refBox.SelectedIndex == 3 ? 0 : refBox.SelectedIndex == 4 ? 2 : refBox.SelectedIndex, refBox.SelectedIndex >= 3) : null
             };
@@ -459,6 +459,7 @@ namespace Gb2Wsc
         {
             var o = new BuildOptions();
             string outDir = null;
+            int jobs = 1;       // (-jobs N: that many games at a time, as the window's "jobs")
             var inputs = new List<string>();
             for (int i = 1; i < args.Length; i++)
             {
@@ -471,6 +472,7 @@ namespace Gb2Wsc
                 else if (s == "-bigsize") o.BigSize = int.Parse(args[++i]);
                 else if (s == "-fill") o.Fill = double.Parse(args[++i], CultureInfo.InvariantCulture);
                 else if (s == "-noold") o.UseOld = false;
+                else if (s == "-jobs") jobs = Math.Max(1, int.Parse(args[++i]));
                 else if (s == "-lists") o.ListsDir = args[++i];
                 else if (s == "-bezel") o.Bezel = args[++i];
                 else if (s == "-dyn") { if (o.DynFiles == null) o.DynFiles = new List<string>(); o.DynFiles.Add(args[++i]); }
@@ -486,7 +488,7 @@ namespace Gb2Wsc
             }
             if (outDir == null || inputs.Count == 0)
             {
-                Console.Error.WriteLine("Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ... [-frames N] [-passes N] [-tiers -1..2] [-noold] [-regions N] [-fill F] [-hints 0..31] [-bigsize 96|128] [-dyn file]... [-lists folder] [-bezel file] [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]");
+                Console.Error.WriteLine("Gb2Wsc.exe -cli <gbswan.elf> <PLUG_GB.BIN> <out folder> <game or folder> ... [-frames N] [-passes N] [-tiers -1..2] [-noold] [-jobs N] [-regions N] [-fill F] [-hints 0..31] [-bigsize 64|96|128] [-dyn file]... [-lists folder] [-bezel file] [-cfg frameskip,volume,mute,palette,border,refresh[,ips]]");
                 return 2;
             }
             var roms = new List<string>();
@@ -496,12 +498,14 @@ namespace Gb2Wsc
                 else roms.Add(p);
             }
             int bad = 0;
-            foreach (string rom in roms)
+            object gate = new object();
+            Parallel.For(0, roms.Count, new ParallelOptions { MaxDegreeOfParallelism = jobs }, i =>
             {
-                var r = Gb2WscBuilder.Build(rom, Path.Combine(outDir, Path.GetFileNameWithoutExtension(rom) + ".wsc"), o, null, Console.WriteLine);
-                if (r.Error != null) bad++;
-                Console.WriteLine(r);
-            }
+                string rom = roms[i];
+                var r = Gb2WscBuilder.Build(rom, Path.Combine(outDir, Path.GetFileNameWithoutExtension(rom) + ".wsc"), o, null, t => { lock (gate) Console.WriteLine(t); });
+                if (r.Error != null) Interlocked.Increment(ref bad);
+                lock (gate) Console.WriteLine(r);
+            });
             return bad == 0 ? 0 : 1;
         }
     }

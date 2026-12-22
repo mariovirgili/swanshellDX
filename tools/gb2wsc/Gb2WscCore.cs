@@ -37,7 +37,12 @@ namespace Gb2Wsc
         public string ListsDir;         // (a test: the lists written there as .dyn files)
         public List<string> DynFiles;   // (a test: these lists, not the run and the walk)
         public int Hints = -1;          // 1 the stack in the cartridge's RAM, 2 the cartridge's RAM through pointers; -1: as the run saw
-        public int BigSize;             // 96 or 128: a Color game's image of 6 or 8 MiB, in the layout of the games of 4 MiB (eight regions); 0: 4 MiB, and for a game of 4 MiB the smaller that holds the blocks
+        // 96 or 128: a Color game's image of 6 or 8 MiB, in the layout of the
+        // games of 4 MiB (eight regions). 0: 4 MiB - and (patch 502) made
+        // again as a big one when more than one in fifty of the blocks seen
+        // is left out, kept if it leaves out fewer; a game of 4 MiB is always
+        // a big one, the smaller that holds the blocks. 64: 4 MiB and no more
+        public int BigSize;
     }
 
     public sealed class BuildResult
@@ -709,7 +714,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p500";
+        public const string Version = "1.p502";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinBanks = 10;
         // (patch 494) Big: an image for a game of 4 MiB, gbcswan's. The
@@ -719,7 +724,16 @@ namespace Gb2Wsc
         // are 80h and 83h. The file is 6 or 8 MiB, loaded by the menu at
         // the end of the PSRAM's first 8 MiB: the bank numbers here are
         // the PSRAM's (a file of 6 MiB begins at bank 20h, with the game).
-        static bool Big;
+        // (patch 502) What a game's build sets for itself - this, Gbc and its
+        // sizes, BigSize, BankSize, dynHints - is by thread: the window
+        // builds several games at a time ("jobs"), each from its start to
+        // its end in one thread, and these were shared. A game of 2 MiB
+        // started while one of 4 MiB was being built made that one's
+        // layout the small one's ("the game is too big for an image of
+        // 4 MiB": Gio's Shantae beside Wario Land 3), and a game's plan or
+        // hints could be another's. (An initial value here is the first
+        // thread's alone: Run sets them all.)
+        [ThreadStatic] static bool Big;
         const int BigSpace = 128;
         static int Home { get { return Big ? 15 : 7; } }
         static int RomAt { get { return Big ? 0x20 : 0; } }
@@ -732,11 +746,11 @@ namespace Gb2Wsc
         }
         // (gbswan's; gbcswan's - Run: its routines at a segment's start are
         // 1D00h bytes and its blocks longer)
-        static int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 100, Block0Min = 84;
+        [ThreadStatic] static int SegRoom = 0xF000 - 0x1700, Block = 140, Block0 = 100, Block0Min = 84;
         // (gbcswan: the image's state has PSRAM banks 40h and 43h too, two
         // sections more, and a region's bank nDh is its copy of the
         // frame's lists - tools/gb2wsc.py, EXTRA)
-        static bool Gbc;
+        [ThreadStatic] static bool Gbc;
         static int Extra { get { return Gbc ? 2 : 0; } }
 
         public static string UnicornVersion() { return Uc.Version(); }
@@ -772,14 +786,14 @@ namespace Gb2Wsc
             return -1;
         }
         const int ImgBanks = 64, SecsMax = 16;
-        static int BigSize;     // (BuildOptions.BigSize)
+        [ThreadStatic] static int BigSize;     // (BuildOptions.BigSize)
         // (patch 496) By key (the bank + 1): the bytes a block of that bank
         // took on average in the build before. A region holds bytes, not
         // blocks, and a bank's blocks can be three times another's (Mario
         // Tennis: 340 bytes each in the banks the game starts with, 127 in
         // its match's): dealt out by number, the first region left out
         // half of its seen blocks while others had room for the walk's.
-        static Dictionary<int, int> BankSize;
+        [ThreadStatic] static Dictionary<int, int> BankSize;
         // tools/gb2wsc.py, sections: where the image keeps what is copied
         // at its start, { the PSRAM bank it is loaded at (the file's own
         // bank but for a big image), segment or PSRAM bank, banks }
@@ -937,7 +951,7 @@ namespace Gb2Wsc
                 if (force != 0) need = force;
                 foreach (int sz in new[] { 96, BigSpace })
                 {
-                    if (BigSize != 0 && sz != BigSize) continue;
+                    if (BigSize > ImgBanks && sz != BigSize) continue;
                     // (a game of 4 MiB: 6, and 1 in a file of 8 MiB; a
                     // smaller game made big, -bigsize: 5, 4 and so on too,
                     // where the game is not)
@@ -1104,7 +1118,7 @@ namespace Gb2Wsc
                 yield return (uint) (b[i] | b[i + 1] << 8 | b[i + 2] << 16 | b[i + 3] << 24);
             }
         }
-        static int dynHints;
+        [ThreadStatic] static int dynHints;
         static byte[] DynBytes(char kind, List<uint> l)
         {
             var b = new byte[4 + l.Count * 4];
@@ -1259,7 +1273,8 @@ namespace Gb2Wsc
             // (-bigsize: any Color game's image in that layout - more regions than an image of 4 MiB has room for)
             BigSize = o.BigSize;
             BankSize = null;
-            Big = Gbc && (BigSize != 0 || romBanks + LinBanks + 3 + Extra > ImgBanks) && new Elf(elf).Syms.ContainsKey("drc_aot_cls");
+            bool canBig = Gbc && new Elf(elf).Syms.ContainsKey("drc_aot_cls");
+            Big = canBig && (BigSize > ImgBanks || romBanks + LinBanks + 3 + Extra > ImgBanks);
             var rom0 = new List<uint>();
             var banks = new List<KeyValuePair<int, List<uint>>>();
             var byKey = new Dictionary<int, List<uint>>();
@@ -1279,6 +1294,18 @@ namespace Gb2Wsc
             byte[] ps = null, st = null;
             var doneSet = new HashSet<uint>();
             int kMin = 0, n0Max = 0, again0 = 0;
+            // (patch 502) An image of 4 MiB that leaves out more than one in
+            // fifty of the blocks seen (Mario Tennis: 1,589 of 6,701, and
+            // 18 frames a second in a match) is made again in the big
+            // layout, which has more regions: Gio had to know which game
+            // wants it and choose 6 MiB by hand. The big one is kept if it
+            // leaves out fewer, the first one otherwise.
+            Plan plan4 = null;
+            byte[] ps4 = null, st4 = null;
+            int done4 = 0, out4 = 0;
+            for (;;)
+            {
+            fill = o.Fill; kMin = 0; n0Max = 0; again0 = 0; BankSize = null;
             for (int attempt = 0; attempt < 8; attempt++)
             {
                 plan = MakePlan(rom0, banks, romBanks, fill, o.Regions, blocks, nPrio, kMin, nCore, n0Max);
@@ -1410,6 +1437,23 @@ namespace Gb2Wsc
                 note(string.Format("{0}: {1} blocks left out: the regions again, {2}% full", name, lost, (int) (fill * 100)));
             }
             if (st == null || st.Length < 16 || st[0] != 'G' || st[1] != 'B' || st[2] != 'S' || st[3] != 'T') throw new Exception("no state was kept");
+            if (plan4 != null)
+            {
+                if (res.SeenOut >= out4)
+                {
+                    note(string.Format("{0}: {1} left out of the big one: no fewer, the image of 4 MiB kept", name, res.SeenOut));
+                    Big = false; BigSize = 0; plan = plan4; ps = ps4; st = st4; res.Done = done4; res.SeenOut = out4;
+                }
+                break;
+            }
+            if (Big || !canBig || BigSize != 0 || res.SeenOut * 50 <= res.Seen) break;
+            note(string.Format("{0}: {1} of the {2} blocks seen in the run or played left out of an image of 4 MiB: again, as one of 6 MiB", name, res.SeenOut, res.Seen));
+            plan4 = plan; ps4 = ps; st4 = st; done4 = res.Done; out4 = res.SeenOut;
+            // (6 MiB, not the size the plan would choose for all the regions
+            // there can be: Mario Tennis left to it is 8 MiB with 91 left
+            // out, and 6 MiB leaves out as few)
+            Big = true; BigSize = 96;
+            }
 
             int nb = plan.Size;
             // (lo: the PSRAM bank the file's first is loaded at - a big image of 6 MiB: 20h)
