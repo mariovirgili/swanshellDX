@@ -476,6 +476,10 @@ void gbc_dma_m0(const void __far *src, uint16_t dst, uint16_t n_88);
 void gbc_dma_m1(const void __far *src, uint16_t dst, uint16_t n);
 uint16_t gbc_dma_c0(const void __far *src, uint16_t dst, uint16_t n_88);
 uint16_t gbc_dma_c1(const void __far *src, uint16_t dst, uint16_t n);
+// (patch 499, gb_video.c: the maps' priority bits)
+uint16_t gbc_dma_pri(const void __far *src, uint16_t dst, uint16_t n);
+extern uint8_t gbv_pri_any;
+uint16_t gbv_pri_or;    // (gb_asm.s, gbc_dma_c1: the attribute bytes it went through, or-ed, and and-ed in the high byte)
 uint16_t gbv_mp_at(uint16_t e);
 uint16_t gbv_mp_in(uint16_t e);
 void gbv_mp_dma_end(void);
@@ -550,6 +554,15 @@ static void gbc_dma(uint8_t v) {
             // map from this source area compared at once, and passed
             // over when nothing changes - Toki Tori writes its screen's
             // 576 entries of both banks every frame, 16 at a time here)
+            // (patch 499: the attributes' priority bits are not in the
+            // entries the comparisons look at - a bit an entry in
+            // GB_BGPRI, 16 bytes a word, written as the bytes come. A run
+            // found the same with the bit in no byte, or in all of them
+            // (gbv_pri_or, which the comparison leaves), has its words
+            // filled - when in none, only while the map has a bit: Toki
+            // Tori writes its screen every frame, and its window, the
+            // text, has the bit in every entry)
+            uint16_t pri = GB_BGPRI + (m ? 0x100 : 0) + (((o - 0x1800) & 0x3FF) >> 3);
             if (!gbv_mp_n) {
                 uint16_t t = n - i, k;
                 k = (a < 0x8000 ? 0x4000 : 0x1000) - (a & (a < 0x8000 ? 0x3FFF : 0x0FFF));
@@ -558,10 +571,17 @@ static void gbc_dma(uint8_t v) {
                 if (k < t) t = k;
                 if (!gbc_vbk && t > 240) t = 240;       // (gbc_dma_c0's count is a byte)
                 if (t > 16 && !(gbc_vbk ? gbc_dma_c1(p, e, t) : gbc_dma_c0(p, e, t | f88))) {
+                    if (gbc_vbk) {
+                        uint8_t some = gbv_pri_or & 0x80, all = (gbv_pri_or >> 8) & 0x80;
+                        if (some != all) gbc_dma_pri(p, pri, t >> 4);
+                        else if (some || (gbv_pri_any & (1 << m))) memset((uint8_t*) pri, some ? 0xFF : 0, t >> 3);
+                        if (some) gbv_pri_any |= 1 << m;
+                    }
                     i += t - 16;
                     continue;
                 }
             }
+            if (gbc_vbk && gbc_dma_pri(p, pri, 1)) gbv_pri_any |= 1 << m;
             uint8_t b = (((e - GB_MAP2) >> 4) & 0x7F) | (m ? 0x80 : 0);    // (the first half's block, even)
             uint8_t w = ((const uint8_t*) GB_MP_BITS)[b >> 3] >> (b & 7);
             if (!(w & 3) && !(gbc_vbk ? gbc_dma_c1(p, e, 16) : gbc_dma_c0(p, e, 16 | f88))) continue;

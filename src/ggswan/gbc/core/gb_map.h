@@ -72,7 +72,12 @@
 
 // the recompiler's tables (gb_drc.h, gb_drc.c)
 #define GB_DRC_RC0  0x3000      // 256 places of 8 (the first ROM area's small table)
-#define GB_DRC_HAS  0x3A00      // 1 KiB
+#define GB_DRC_HAS  0x3A00      // 512 bytes (1 KiB until patch 499: gb_drc.c, HAS_N)
+// (patch 499) The Color's background-over-sprites bit (a map's attribute
+// bit 7), which a WS map entry has no bit for: a bit an entry, 128 bytes a
+// map - 9800h's at 3C00h, 9C00h's at 3D00h (an entry's offset >> 4 from
+// GB_MAP2, as gb_drc_asm.s has it). gb_video.c, pri_sprites.
+#define GB_BGPRI    0x3C00
 #define GB_COLD_SCR 0xB000      // 2 KiB: the slow pieces while translating
 #define GB_DRC_RCX  0xB800      // 256 places of 8 (the second ROM area's)
 #define GB_RC_MASK  0x07F8      // (256 places)
@@ -134,6 +139,6 @@
 // in the same WS map entries as the tile numbers: palette (bits 9-11), the
 // bank (13), the flips (14, 15): the entry's high byte is (attr & 67h) << 1
 // | (attr & 08h) << 2 | bit 8 (the tile number's). The priority bit (7) is
-// not kept yet (read back as 0).
+// in GB_BGPRI (patch 499).
 
 #endif

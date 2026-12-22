@@ -464,7 +464,7 @@ scf_put:
 scf_h0:
     xor bx, [drc_hash0]
 scf_hd:
-    and bx, 8191
+    and bx, 4095                // (gb_drc.c, HAS_N: two of the table's places to a bit)
     mov dx, bx
     shr bx, 3
     mov al, [GB_DRC_HAS + bx]   // DRC_HAS
@@ -1295,8 +1295,11 @@ gbc_dma_c1:
     push ss
     pop es
     cld
+    mov bx, 0xFF00              // (patch 499: the bytes gone through, or-ed in BL and and-ed in BH - their priority bit, gbv_pri_or)
 1:
     lodsb
+    or bl, al
+    and bh, al
     mov ah, al
     and ax, 0x0867
     shl ax, 1                   // AL: palette, flips; AH: the bank, bit 4
@@ -1312,6 +1315,7 @@ gbc_dma_c1:
 8:
     mov ax, 1
 9:
+    ss mov [gbv_pri_or], bx
     pop di
     pop es
     pop si
@@ -1350,6 +1354,46 @@ gbc_dma_m1:
     loop 1b
     pop di
     pop es
+    pop si
+    pop ds
+    IA16_RET 0x2
+
+/*
+ * uint16_t gbc_dma_pri(const void __far *src, uint16_t dst, uint16_t n)
+ * (patch 499): the priority bits of n times 16 attribute bytes - bit 7 of
+ * each - as n words at dst in the internal RAM (GB_BGPRI: a bit an entry,
+ * the first byte's the lowest). Returns the words or-ed.
+ */
+    .global gbc_dma_pri
+gbc_dma_pri:
+    mov bx, sp
+    push ds
+    push si
+    push di
+    push bp
+    ss mov bp, [bx + IA16_CALL_STACK_OFFSET(0)]     // the count
+    mov si, ax
+    mov ds, dx
+    mov di, cx
+    xor dx, dx
+    cld
+1:
+    mov cx, 8
+2:
+    lodsw
+    shl al, 1                   // (bit 7: the carry)
+    rcr bx, 1                   // (after 16, the first byte's is bit 0)
+    shl ah, 1
+    rcr bx, 1
+    loop 2b
+    ss mov [di], bx
+    or dx, bx
+    add di, 2
+    dec bp
+    jnz 1b
+    mov ax, dx
+    pop bp
+    pop di
     pop si
     pop ds
     IA16_RET 0x2

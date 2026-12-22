@@ -430,6 +430,16 @@ void gbv_mp_dma_end(void) {
     for (uint8_t i = gbv_mp_n; i--; )
         if (MP_MASK[i] == 3) mp_put(i);
 }
+// (patch 499) The Color's background-over-sprites bit, a map's attribute
+// bit 7: Wario Land 3's rocks, which Wario walks behind - he was drawn over
+// them (Gio, the console). A WS map entry has no bit left for it (ten of
+// tile, the palette, the flips), so it is a bit an entry in GB_BGPRI
+// (gb_map.h), kept by everything that writes a map's attributes:
+// gbv_vram_put, gb_drc_asm.s vram_map_wr, the DMA (gbf_hw.c, gb_asm.s
+// gbc_dma_pri). gbv_pri_any: a bit was set since the last look
+// (pri_sprites) in map 9800h (bit 0), in 9C00h (bit 1).
+#define BGPRI ((uint8_t*) GB_BGPRI)
+uint8_t gbv_pri_any;
 uint8_t gbv_vram_get(uint16_t off) {
     if (off < 0x1800) return *(const uint8_t*) (GB_TILES + (gbc_vbk ? 0x4000 : 0) + off * 2 - (off & 1));
     gbv_mp_flush();
@@ -437,7 +447,9 @@ uint8_t gbv_vram_get(uint16_t off) {
     uint16_t e = map2(off >= 0x400)[off & 0x3FF];
     if (!gbc_vbk) return (uint8_t) e;
     uint8_t h = e >> 8;
-    return ((h >> 1) & 0x67) | ((h >> 2) & 0x08);
+    // (the priority bit: GB_BGPRI, off >> 3 is the map's 128 bytes and bit 7 the map)
+    return ((h >> 1) & 0x67) | ((h >> 2) & 0x08)
+        | (BGPRI[(off >> 3 & 0x7F) | (off & 0x400) >> 2] & (1 << (off & 7)) ? 0x80 : 0);
 }
 void gbv_vram_put(uint16_t off, uint8_t v) {
     if (off < 0x1800) {
@@ -456,6 +468,9 @@ void gbv_vram_put(uint16_t off, uint8_t v) {
     uint16_t *e = &map2(m)[off & 0x3FF];
     if (gbc_vbk) {
         *e = (*e & 0x01FF) | (uint16_t) ((v & 0x67) << 1 | (v & 0x08) << 2) << 8;
+        uint8_t *q = &BGPRI[(off >> 3 & 0x7F) | (off & 0x400) >> 2];
+        if (v & 0x80) { *q |= 1 << (off & 7); gbv_pri_any |= 1 << m; }
+        else *q &= ~(1 << (off & 7));
         return;
     }
     *e = (*e & 0xFE00) | v | (v < 128 && gbv_map88[m] ? 0x100 : 0);
@@ -481,6 +496,8 @@ void gbv_vram_clear(void) {
     if (gb_cgb) gbv_solid_all();
     gbv_mp_n = 0;
     memset(MP_BITS, 0, 32);
+    memset(BGPRI, 0, 0x200);
+    gbv_pri_any = 0;
     // (the background's palette: the DMG's 4, the Color's from the attributes)
     uint16_t pal = gb_cgb ? 0 : 4 << 9;
     for (uint16_t i = 0; i < 0x400; i++) {
@@ -967,6 +984,76 @@ static uint8_t spr_hash(const uint16_t *p) {
 // draws)
 #define SLOT_IN(m, j) ((m)[(j) >> 3] & (1 << ((j) & 7)))
 #define SLOT_SET(m, j) ((m)[(j) >> 3] |= 1 << ((j) & 7))   // (the tile in each copy's place: bank 1's 100h up)    // what the table is all filled with, FEh: not one value
+// (patch 499) A sprite over a tile of the background that has the priority
+// bit: behind screen 2, as one the OAM puts behind the background
+// (gb_asm.s). The WS has that choice by sprite, not by pixel, and the
+// solid layer leaves no pixel of the background clear: a sprite behind is
+// not seen at all. So by the tile under its middle - a figure going behind
+// a rock loses each of its 8 x 8 pieces when half of it is in. The tile:
+// the background's or the window's at that line, as the frame's list has
+// them (raw). Not with LCDC bit 0 clear, which on the Color puts every
+// sprite on top.
+// Only while a map has such a tile (gbv_pri_any, by map; looked into again
+// every 64 frames): a game without them does not come here. And only for
+// the sprites from the first line down where a map with such a tile is
+// shown (y0, from the frame's list when it is short): Toki Tori's window,
+// the text under its story's pictures, has the bit in every entry and the
+// sprites are all above it (some 50 cycles a sprite's piece gone through
+// here, 12 one passed over).
+static void pri_sprites(uint16_t *s, uint8_t n) {
+    static uint8_t turn;
+    if (!(++turn & 63)) {
+        const uint16_t *w = (const uint16_t*) BGPRI;
+        uint16_t a0 = 0, a1 = 0;
+        for (uint8_t i = 0; i < 64; i++) { a0 |= w[i]; a1 |= w[0x80 + i]; }
+        gbv_pri_any = (a0 ? 1 : 0) | (a1 ? 2 : 0);
+        if (!gbv_pri_any) return;
+    }
+    uint8_t y0 = 0;
+    if (raw_n <= 8) {
+        y0 = 255;
+        for (uint8_t k = 0; k < raw_n; k++) {
+            const raw_t *q = &raw[k];
+            uint8_t l = q->lcdc, a = q->line;
+            if (!(l & 1)) continue;
+            if (!(gbv_pri_any & (l & 0x08 ? 2 : 1))) {
+                // (the background's map has none: the window's, from WY down, when it is in the picture)
+                if (!(l & 0x20) || q->wx > 166 || !(gbv_pri_any & (l & 0x40 ? 2 : 1))) continue;
+                if (q->wy > a) a = q->wy;
+            }
+            if (a < y0) y0 = a;
+        }
+        if (y0 >= 144) return;
+    }
+    const raw_t *r = raw;
+    uint8_t k = 0, to = raw_n > 1 ? raw[1].line : 255;
+    for (; n; n--, s += 2) {
+        uint8_t y = (uint8_t) s[1] + 4;
+        // (above the first of those lines; a piece half out at the top is at 200 and more here)
+        if (y0 && (uint8_t) (y + 56) < (uint8_t) (y0 + 56)) continue;
+        if (!(s[0] & 0x2000)) continue;         // (behind already)
+        uint8_t x = (uint8_t) (s[1] >> 8) - 28;
+        // (a piece half out of the picture: the cell of its part in view)
+        if (x >= 160) x = x >= 208 ? 0 : 159;
+        if (y >= 144) y = y >= 200 ? 0 : 143;
+        // (the sprites come by X, not by line: the list's entry sought each time it is another's)
+        if (y < r->line || y >= to) {
+            for (k = 0; k + 1 < raw_n && raw[k + 1].line <= y; k++) ;
+            r = &raw[k];
+            to = k + 1 < raw_n ? raw[k + 1].line : 255;
+        }
+        if (!(r->lcdc & 1)) continue;
+        uint16_t c;
+        if ((r->lcdc & 0x20) && y >= r->wy && x + 7 >= r->wx) {
+            c = (uint16_t) ((uint8_t) (y - r->wy) >> 3) << 5 | (uint8_t) (x + 7 - r->wx) >> 3;
+            if (r->lcdc & 0x40) c |= 0x400;
+        } else {
+            c = (uint16_t) ((uint8_t) (y + r->scy) >> 3) << 5 | (uint8_t) (x + r->scx) >> 3;
+            if (r->lcdc & 0x08) c |= 0x400;
+        }
+        if (BGPRI[(c >> 3 & 0x7F) | (c & 0x400) >> 2] & (1 << (c & 7))) s[0] &= ~0x2000;
+    }
+}
 static void sprites(void) {
     uint8_t t = raw[raw_n - 1].lcdc & 4, mixed = 0;
     for (uint8_t i = 0; i + 1 < raw_n; i++)
@@ -1005,6 +1092,7 @@ static void sprites(void) {
     }
     ia16_enable_irq();
     uint8_t n = gbv_sprites_asm();
+    if (gbv_pri_any) pri_sprites((uint16_t*) gbv_spr_back, n);
     {
         // the sprites' tiles copied: the Color's from video bank 1 (marked
         // by tile bit 8, gb_asm.s) since sprites reach WS tiles 0-511

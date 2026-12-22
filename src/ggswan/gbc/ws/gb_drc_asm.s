@@ -626,6 +626,21 @@ vram_rd:
     shr al, 1
     and al, 0x08
     or al, cl
+    // (patch 499: bit 7 from GB_BGPRI - the entry's offset >> 4 the byte,
+    // >> 1 & 7 the bit)
+    mov cx, si
+    shr cl, 1
+    and cl, 7
+    inc cl
+    shr si, 1
+    shr si, 1
+    shr si, 1
+    shr si, 1
+    mov ch, [si + GB_BGPRI]
+    shr ch, cl                  // (the bit: the carry)
+    jnc 5f
+    or al, 0x80
+5:
     pop cx
     pop si
     ret
@@ -691,6 +706,30 @@ vram_map_wr:
     pop si
     ret
 5:
+    // (patch 499: bit 7, the background over the sprites, into GB_BGPRI -
+    // gb_video.c - the entry's offset >> 4 the byte, >> 1 & 7 the bit)
+    push bx
+    mov bx, si
+    shr bx, 1
+    mov cl, bl
+    and cl, 7
+    shr bx, 1
+    shr bx, 1
+    shr bx, 1
+    mov ch, 1
+    shl ch, cl
+    test al, 0x80
+    jz 6f
+    or [bx + GB_BGPRI], ch
+    mov ch, bh
+    inc ch                      // (the map: bit 0, 9800h's; bit 1, 9C00h's)
+    or [gbv_pri_any], ch
+    jmp 7f
+6:
+    not ch
+    and [bx + GB_BGPRI], ch
+7:
+    pop bx
     mov cl, al
     and cl, 0x67
     shl cl, 1

@@ -252,10 +252,15 @@ static void code_bank(uint16_t seg) {
 // the time at Race Drivin's start, and the asking twice that). In the
 // room after DRC_EBUF's 4 KiB.
 #define DRC_HAS ((uint8_t*) GB_DRC_HAS)
+// (patch 499: 4,096 bits, two of the table's first places to a bit - 512
+// bytes; the other 512 are the maps' priority bits now, gb_map.h GB_BGPRI.
+// A bit set where no block starts costs scan_block a look in the table)
+#define HAS_N 4096
+#define HAS_AT(h) DRC_HAS[((h) & (HAS_N - 1)) >> 3]
 static const uint8_t bit_of[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 
 static void flush(void) {
-    memset(DRC_HAS, 0, TABLE_N / 8);
+    memset(DRC_HAS, 0, HAS_N / 8);
     memset((uint8_t*) DRC_RC0, 0xFF, 0x800);        // (no address is FFFFh: both small tables empty)
     memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
     gbd_lin_open(DRC_TABLE_SEG);
@@ -3292,7 +3297,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
         if (n_ins >= scan_min && !in_ram && !after_ei && pc < 0x8000) {
             // (drc_hash0, drc_hashx: the key's part of hash(), kept by the bank's change)
             uint16_t h = (pc ^ (pc >> 6) ^ (pc < 0x4000 ? drc_hash0 : drc_hashx)) & (TABLE_N - 1);
-            if ((DRC_HAS[h >> 3] & bit_of[h & 7]) && find_done(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
+            if ((HAS_AT(h) & bit_of[h & 7]) && find_done(pc, pc < 0x4000 ? drc_key0 : drc_keyx)) break;
         }
         scan_anyk = any | anyc;
         scan_cok = 0;       // (scan_cdir, scan_ccls: made when gbd_scan_fast asks)
@@ -3623,7 +3628,7 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         // bit, and where it asks a block near 4000h can end an
         // instruction sooner: the bits as the first pass had them, set
         // again block by block)
-        memset(DRC_HAS, 0, TABLE_N / 8);
+        memset(DRC_HAS, 0, HAS_N / 8);
         code_bank(DRC_CODE_SEG);
         return 1;
     }
@@ -4093,7 +4098,7 @@ __attribute__((noinline)) static blk_t __far *translate1(uint16_t pc, uint16_t k
             // (patch 497: not one that went after its own region's blocks, translate)
             if ((in_ram || (drc_aot == 1 && code_seg == RT_SEG)) && drc_rx_seg) aot_ram_entry(&nb, h);
         }
-        if (pc < 0x8000) DRC_HAS[h >> 3] |= bit_of[h & 7];
+        if (pc < 0x8000) HAS_AT(h) |= bit_of[h & 7];
         cold_off = in_ram;
         cold_fail = 0;
         cold_n = 0; cold_used = 0; cold_first = 0;
