@@ -209,11 +209,36 @@ sg_nt_span_asm:
     mov bp, word ptr [di]                   // BP = old map1 entry
     cmp ax, bp
     je .Lsnt_next
+    // (patch 504) a run: the cells after this one with the same name that
+    // showed the same entry get the new one as well, and the two slots'
+    // counts are changed once for all of them. A picture has rows of the
+    // same character - a sky, a ground - and when every cell changes (a
+    // table moved, the view moved) each paid the two counts and the ring.
+    push cx
+    push dx
+    mov cl, byte ptr [si]                   // CL = the name
+    mov ch, 1                               // CH = the run's cells
     mov word ptr [di], ax
+.Lsnt_run:
+    dec dl
+    jz .Lsnt_run_end
+    inc si
+    add di, 2
+    cmp byte ptr [si], cl
+    jne .Lsnt_run_end
+    cmp word ptr [di], bp
+    jne .Lsnt_run_end
+    mov word ptr [di], ax
+    inc ch
+    jmp .Lsnt_run
+.Lsnt_run_end:
+    // (DL: the cells left, SI and DI at the first of them; 0: none left)
+    mov al, ch
+    xor ah, ah                              // AX = the run's cells
     shl bx, 1
-    inc word ptr es:[bx + 0x1000]           // sg_slot_ref[s]++
+    add word ptr es:[bx + 0x1000], ax       // sg_slot_ref[s] += n
     cmp bp, 0x21FF                          // SG_BLANK?
-    je .Lsnt_next
+    je 6f
     test bp, 0x2000
     jz 3f
     sub bp, 0x1FD0
@@ -223,10 +248,10 @@ sg_nt_span_asm:
 4:
     mov bx, bp                              // BX = old_s
     shl bx, 1
-    dec word ptr es:[bx + 0x1000]           // --sg_slot_ref[old_s]
-    jnz .Lsnt_next
+    sub word ptr es:[bx + 0x1000], ax       // sg_slot_ref[old_s] -= n
+    jnz 6f
     test byte ptr es:[bp + 0x2000], 1       // sg_slot_fl[old_s] & 1
-    jnz .Lsnt_next
+    jnz 6f
     or byte ptr es:[bp + 0x2000], 1
     mov ax, word ptr [sg_ring_head]
     add ax, word ptr [sg_ring_n]
@@ -238,6 +263,14 @@ sg_nt_span_asm:
     shl bx, 1
     mov word ptr es:[bx + 0x1800], bp       // sg_ring[at] = old_s
     inc word ptr [sg_ring_n]
+6:
+    mov al, dl
+    pop dx
+    mov dl, al
+    pop cx
+    test dl, dl
+    jnz .Lsnt_loop
+    jmp .Lsnt_done
 .Lsnt_next:
     add di, 2
     inc si

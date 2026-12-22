@@ -158,6 +158,15 @@ static uint8_t sg_starved;             // a character found no slot
 static uint8_t sg_m = 0xFF;            // SG_MODE_*, or 4: text mode
 static uint16_t sg_nt, sg_pg, sg_ct, sg_pmask, sg_cmask, sg_kmask;
 static uint16_t sg_spg, sg_sat;
+// Graphics I: a character's key is its pattern's place in the half of the
+// VRAM the patterns' table is in - its name, and in bits 8-9 which of the
+// four tables of that half (patch 504). A table that moves to another of
+// them (BC's Quest for Tires scrolls its ground so, around four tables)
+// shows other keys: the tiles of the one left stay as they are, in the
+// ring, for when it comes back.
+static uint16_t sg_g1b;                // the half's start: sg_pg & 2000h
+static uint16_t sg_g1k;                // the table's part of the keys
+uint8_t sg_g1use[4];                   // the tables a tile was made from
 static uint8_t sg_big, sg_mag;         // sprites of 16x16, magnified
 // the view as the screen was made with, and its characters
 static uint8_t sg_vx = 0xFF, sg_vy = 0xFF;
@@ -295,7 +304,7 @@ void gg_platform_line(uint16_t line) {
 static inline uint16_t sg_key(uint8_t row, uint8_t name) {
     switch (sg_m) {
     case SG_MODE_G2: return (name | ((uint16_t) (row >> 3) << 8)) & sg_kmask;
-    case SG_MODE_G1: return name;
+    case SG_MODE_G1: return name | sg_g1k;
     case SG_MODE_MC: return name | ((uint16_t) (row & 3) << 8);
     default: return SG_NONE;
     }
@@ -312,8 +321,9 @@ static void sg_convert(uint16_t slot, uint16_t key) {
         return;
     }
     if (sg_m == SG_MODE_G1) {
-        sg_conv_lk = sg_vr[(sg_ct + (key >> 3)) & 0x3FFF];
-        sg_conv_g1_asm((uint16_t) (uintptr_t) t, (uint16_t) (0xC000u + ((sg_pg + (key << 3)) & 0x3FFF)));
+        sg_g1use[key >> 8] = 1;
+        sg_conv_lk = sg_vr[(sg_ct + ((key & 0xFF) >> 3)) & 0x3FFF];
+        sg_conv_g1_asm((uint16_t) (uintptr_t) t, (uint16_t) (0xC000u + ((sg_g1b + (key << 3)) & 0x3FFF)));
         return;
     }
 #endif
@@ -329,8 +339,9 @@ static void sg_convert(uint16_t slot, uint16_t key) {
         }
     } else if (sg_m == SG_MODE_G1) {
         uint8_t p[8];
-        _fmemcpy(p, sg_vr + ((sg_pg + (key << 3)) & 0x3FFF), 8);
-        uint8_t k = sg_vr[(sg_ct + (key >> 3)) & 0x3FFF];
+        sg_g1use[key >> 8] = 1;
+        _fmemcpy(p, sg_vr + ((sg_g1b + (key << 3)) & 0x3FFF), 8);
+        uint8_t k = sg_vr[(sg_ct + ((key & 0xFF) >> 3)) & 0x3FFF];
         uint16_t fl = sg_plane_lo[k >> 4], fh = sg_plane_hi[k >> 4];
         uint16_t bl = sg_plane_lo[k & 15], bh = sg_plane_hi[k & 15];
         for (uint8_t r = 0; r < 8; r++) {
@@ -365,6 +376,7 @@ static void sg_pool_reset(void) {
     for (uint16_t i = 0; i < 32 * 32; i++)
         map1[i] = SG_BLANK;
     sg_starved = 0;
+    sg_g1use[0] = sg_g1use[1] = sg_g1use[2] = sg_g1use[3] = 0;
 }
 
 static inline void sg_unref(uint16_t s) {
@@ -387,7 +399,7 @@ static uint16_t sg_alloc(uint16_t key) {
         if (++sg_ring_head == SG_NSLOT)
             sg_ring_head = 0;
         sg_ring_n--;
-        sg_slot_fl[s] &= ~1;
+        sg_slot_fl[s] &= ~5;   // (4: sg_pool_remake sets it on the ones it takes)
         if (sg_slot_ref[s])
             continue;   // (shown again since it came here)
         if (sg_slot_key[s] != SG_NONE && !(sg_slot_key[s] & SG_MOVED))
@@ -419,21 +431,51 @@ static uint16_t sg_alloc(uint16_t key) {
  * Slots shown nowhere forget their keys. When the free slots run out,
  * the rest are made again in place.
  */
+// the next slot from s on that has a key (SG_NSLOT: none): REPE SCASW.
+// The passes below went over all 558 slots through the far pointers, three
+// times a move of the tables: some 50,000 cycles of the 200,000 a move of
+// BC's Quest took (patch 504). A hundred slots or so have a key.
+static inline uint16_t sg_keyed_from(uint16_t s) {
+    if (s >= SG_NSLOT)
+        return SG_NSLOT;
+#ifndef GGSWAN_HOST
+    uint16_t cx = SG_NSLOT - s;
+    uint16_t di = FP_OFF(sg_slot_key) + (s << 1);
+    __asm__ volatile (
+        "pushw %%es\n\t"
+        "movw %%dx, %%es\n\t"
+        "cld\n\t"
+        "movw $0xFFFF, %%ax\n\t"
+        "repe scasw\n\t"
+        "je 1f\n\t"
+        "incw %%cx\n"
+        "1:\n\t"
+        "popw %%es"
+        : "+c" (cx), "+D" (di) : "d" (FP_SEG(sg_slot_key)) : "ax", "cc", "memory");
+    return SG_NSLOT - cx;
+#else
+    while (s < SG_NSLOT && sg_slot_key[s] == SG_NONE)
+        s++;
+    return s;
+#endif
+}
+
 static uint8_t sg_remade;   // (sg_pool_remake_end after the relayout)
 static void sg_pool_remake(void) {
-    // (the tiles shown nowhere, of the old table: forgotten first, or the
-    // relayout would take them for their keys)
-    for (uint16_t s = 0; s < SG_NSLOT; s++) {
+    // (Graphics I: only the tables of the tiles made here have a key after it)
+    sg_g1use[0] = sg_g1use[1] = sg_g1use[2] = sg_g1use[3] = 0;
+    for (uint16_t s = sg_keyed_from(0); s < SG_NSLOT; s = sg_keyed_from(s + 1)) {
         uint16_t key = sg_slot_key[s];
-        if (key != SG_NONE && !(key & SG_MOVED) && !sg_slot_ref[s]) {
+        if ((key & SG_MOVED) || (sg_slot_fl[s] & 4))
+            continue;   // (4: a new slot of this pass)
+        if (!sg_slot_ref[s]) {
+            // (a tile of the old table shown nowhere: forgotten, or the
+            // relayout would take it for its key. One taken by sg_alloc
+            // before the pass came to it was forgotten there)
             sg_slot_of[key] = SG_NONE;
             sg_slot_key[s] = SG_NONE;
+            continue;
         }
-    }
-    for (uint16_t s = 0; s < SG_NSLOT; s++) {
-        uint16_t key = sg_slot_key[s];
-        if (key == SG_NONE || (key & SG_MOVED) || !sg_slot_ref[s] || (sg_slot_fl[s] & 4))
-            continue;   // (4: a new slot of this pass)
         uint16_t s2 = sg_alloc(key);   // (made there; slot_of[key] = s2)
         if (s2 == SG_NONE) {
             sg_slot_of[key] = s;
@@ -450,11 +492,11 @@ static void sg_pool_remake(void) {
 // the new ones no character took there too, keeping their tiles
 static void sg_pool_remake_end(void) {
     sg_remade = 0;
-    for (uint16_t s = 0; s < SG_NSLOT; s++) {
+    for (uint16_t s = sg_keyed_from(0); s < SG_NSLOT; s = sg_keyed_from(s + 1)) {
         uint16_t key = sg_slot_key[s];
         uint8_t fresh = sg_slot_fl[s] & 4;
         sg_slot_fl[s] &= ~4;
-        if (key == SG_NONE || sg_slot_ref[s])
+        if (sg_slot_ref[s])
             continue;
         if (key & SG_MOVED) {
             sg_slot_key[s] = SG_NONE;
@@ -504,8 +546,8 @@ uint8_t sg_nt_span_asm(uint16_t *map_ptr, const uint8_t *names);
 // Update a contiguous horizontal span of characters in row (requires sg_tab_open).
 static void sg_nt_span(uint8_t row, uint8_t col, const uint8_t *names, uint8_t len) {
 #ifndef GGSWAN_HOST
-    uint8_t or_hi = sg_m == SG_MODE_G2 ? (row >> 3) : sg_m == SG_MODE_MC ? (row & 3) : 0;
-    uint16_t mask = sg_m == SG_MODE_G2 ? sg_kmask : sg_m == SG_MODE_MC ? 0x03FF : 0x00FF;
+    uint8_t or_hi = sg_m == SG_MODE_G2 ? (row >> 3) : sg_m == SG_MODE_MC ? (row & 3) : (uint8_t) (sg_g1k >> 8);
+    uint16_t mask = sg_m == SG_MODE_G2 ? sg_kmask : 0x03FF;
     uint16_t *mp = &map1[(uint16_t) row * 32 + col];
     sg_nt_par[1] = mask;
     while (len) {
@@ -532,12 +574,19 @@ static void sg_relayout(void) {
     host_relayouts++;
 #endif
     sg_starved = 0;
-    // (first the ones that left the view: their slots for the others)
+    // (first the ones that left the view: their slots for the others.
+    // Only the rows and the columns outside it are looked at: all 768
+    // places were, each against the view's four sides)
     for (uint8_t row = 0; row < 24; row++) {
         uint16_t *m = &map1[row * 32];
+        uint8_t in = row >= sg_r0 && row <= sg_r1;
         for (uint8_t col = 0; col < 32; col++, m++) {
-            if (*m == SG_BLANK
-                    || (row >= sg_r0 && row <= sg_r1 && col >= sg_c0 && col <= sg_c1))
+            if (in && col == sg_c0) {
+                col = sg_c1;
+                m += sg_c1 - sg_c0;
+                continue;
+            }
+            if (*m == SG_BLANK)
                 continue;
             sg_unref(sg_entry_slot(*m));
             *m = SG_BLANK;
@@ -594,13 +643,18 @@ static void sg_unit_tiles(uint16_t a) {
         }
         break;
     case SG_MODE_G1:
-        off = a - sg_pg;
-        if (off < 0x800)
+        // (a pattern of any of the half's four tables: its own key)
+        off = a - sg_g1b;
+        if (off < 0x2000)
             sg_key_dirty(off >> 3);
         off = a - sg_ct;
-        if (off < 32)   // (a color byte for 8 patterns)
-            for (uint16_t k = off << 3; k < (off << 3) + 64 && k < 256; k++)
-                sg_key_dirty(k);
+        if (off < 32)   // (a color byte for 8 patterns, of every table)
+            for (uint8_t t = 0; t < 4; t++) {
+                if (!sg_g1use[t])
+                    continue;
+                for (uint16_t k = off << 3; k < (off << 3) + 64 && k < 256; k++)
+                    sg_key_dirty(k | ((uint16_t) t << 8));
+            }
         break;
     case SG_MODE_MC:
         off = a - sg_pg;
@@ -651,11 +705,17 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "cmpw $0x1800, %%dx\n\t"
         "jae 9f\n\t"
         "jmp 3f\n\t"
-    "2:\n\t"                                  /* SG_MODE_G1 */
+    "2:\n\t"                                  /* SG_MODE_G1: the half's tables a tile was made from */
         "movw %%ax, %%dx\n\t"
-        "subw %[sg_pg], %%dx\n\t"
-        "cmpw $0x0800, %%dx\n\t"
-        "jb 3f\n\t"
+        "subw %[sg_g1b], %%dx\n\t"
+        "cmpw $0x2000, %%dx\n\t"
+        "jae 14f\n\t"
+        "movb %%dh, %%bl\n\t"
+        "shrb $3, %%bl\n\t"
+        "xorb %%bh, %%bh\n\t"
+        "cmpb $0, %c[g1use](%%bx)\n\t"
+        "jne 3f\n\t"
+    "14:\n\t"
         "movw %[sg_ct], %%bx\n\t"
         "shrw $9, %%bx\n\t"
         "cmpw %%bx, %%cx\n\t"
@@ -734,10 +794,10 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         /* --- G1 unit (a and a + 8) --- */
     "6:\n\t"                                  /* .g1_unit */
         "movw %%ax, %%dx\n\t"
-        "subw %[sg_pg], %%dx\n\t"
-        "cmpw $0x0800, %%dx\n\t"
+        "subw %[sg_g1b], %%dx\n\t"
+        "cmpw $0x2000, %%dx\n\t"
         "jae 12f\n\t"
-        "shrw $3, %%dx\n\t"                   /* DX = ch */
+        "shrw $3, %%dx\n\t"                   /* DX = the key: the table and ch */
         "movw %%dx, %%ax\n\t"
         "call 20f\n\t"                        /* key_dirty(ch) */
         "movw %%dx, %%ax\n\t"
@@ -750,15 +810,27 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "cmpw $32, %%ax\n\t"
         "jae 7f\n\t"
         "shlw $3, %%ax\n\t"                   /* AX = k_start (0 or 128) */
+        "xorw %%bx, %%bx\n\t"                 /* BX = the table (0..3) */
+    "18:\n\t"
+        "cmpb $0, %c[g1use](%%bx)\n\t"
+        "je 19f\n\t"
         "movw $128, %%cx\n\t"
     "13:\n\t"
         "pushw %%ax\n\t"
+        "pushw %%bx\n\t"
         "pushw %%cx\n\t"
         "call 20f\n\t"
         "popw %%cx\n\t"
+        "popw %%bx\n\t"
         "popw %%ax\n\t"
         "incw %%ax\n\t"
         "loop 13b\n\t"
+        "subw $128, %%ax\n\t"
+    "19:\n\t"
+        "addw $0x0100, %%ax\n\t"              /* the same characters of the next table */
+        "incw %%bx\n\t"
+        "cmpw $4, %%bx\n\t"
+        "jb 18b\n\t"
 
     "7:\n\t"                                  /* .unit_done */
         "popw %%si\n\t"
@@ -899,11 +971,12 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
     "23:\n\t"
         "movw %%ax, %%si\n\t"
         "shlw $3, %%si\n\t"
-        "addw %[sg_pg], %%si\n\t"
+        "addw %[sg_g1b], %%si\n\t"
         "andw $0x3FFF, %%si\n\t"
         "addw $0xC000, %%si\n\t"              /* SI = pg_off */
         "movw %%ax, %%bx\n\t"
         "shrw $3, %%bx\n\t"
+        "andw $0x001F, %%bx\n\t"              /* (the key's bits 8-9: the table) */
         "addw %[sg_ct], %%bx\n\t"
         "andw $0x3FFF, %%bx\n\t"
         "movb %%es:0xC000(%%bx), %%al\n\t"    /* AL = color byte */
@@ -974,6 +1047,8 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
           [conv_xhi] "+m" (sg_conv_xhi)
         : [sg_m] "m" (sg_m),
           [sg_pg] "m" (sg_pg),
+          [sg_g1b] "m" (sg_g1b),
+          [g1use] "i" (sg_g1use),
           [sg_ct] "m" (sg_ct),
           [sg_pmask] "m" (sg_pmask),
           [sg_cmask] "m" (sg_cmask),
@@ -1020,10 +1095,16 @@ static uint8_t sg_tables(void) {
         return 0;
     // (a name table elsewhere with the same tiles: only the characters)
     uint8_t all = !(m == sg_m && pg == sg_pg && ct == sg_ct && pm == sg_pmask && cm == sg_cmask);
+    // (Graphics I, the patterns' table at another of its half's four: the
+    // characters have other keys, the tiles made are still good - sg_g1k)
+    if (all && m == SG_MODE_G1 && sg_m == SG_MODE_G1 && ct == sg_ct && !((pg ^ sg_pg) & 0x2000))
+        all = 0;
     // (only the patterns' or the colors' table moved, the same mode and
     // masks: the same keys, each slot's tile made again in place)
     sg_tab_moved = all && m == sg_m && m != 4 && pm == sg_pmask && cm == sg_cmask;
     sg_m = m; sg_nt = nt; sg_pg = pg; sg_ct = ct; sg_pmask = pm; sg_cmask = cm;
+    sg_g1b = pg & 0x2000;
+    sg_g1k = (pg & 0x1800) >> 3;
     sg_kmask = pm | cm;
     return 1 + all;
 }
@@ -1768,7 +1849,8 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
                 if ((uint16_t) (pa - sg_pg) >= 0x1800 && (uint16_t) (pa - sg_ct) >= 0x1800)
                     continue;
             } else if (sg_m == SG_MODE_G1) {
-                if ((uint16_t) (pa - sg_pg) >= 0x800 && pg != (sg_ct >> 9))
+                if (((uint16_t) (pa - sg_g1b) >= 0x2000 || !sg_g1use[(uint16_t) (pa - sg_g1b) >> 11])
+                        && pg != (sg_ct >> 9))
                     continue;
             } else if ((uint16_t) (pa - sg_pg) >= 0x800) {
                 continue;
