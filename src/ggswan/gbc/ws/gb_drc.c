@@ -2049,6 +2049,45 @@ static uint16_t unless(uint8_t c) {
     return code_top;
 }
 
+// (patch 503) The instruction after EI is done and the block goes on: the
+// interrupts are on from here. Until then the block ended there, for the
+// routine (gb_drc_asm.s, s_exit) to set IME, take an interrupt already
+// asked for and find the next block: some hundred cycles for what is, when
+// none is asked for, two bytes written - and for code in RAM a second
+// block, entered through s_lookup_ram's comparison of its bytes
+// (Castlevania Legends writes the video memory a byte at a time between DI
+// and EI in a loop in the work RAM: three such entries a byte, a fifth of
+// a frame's time). With one asked for it is out by the routine as before,
+// drc_ei still set. The flags the block's own code does not read are not
+// made for the handler either: it gives them back as it found them.
+static void ei_on(uint16_t next) {
+    clob();
+    nflush();
+    sub_cyc();
+    E(0x8B); E(0x36); EW(GB_IO(0x0F));         // mov si, [IF]
+    E(0x23); E(0x36); EW(GB_IE);                // and si, [IE] (the high byte: whatever follows them)
+    E(0xF7); E(0xC6); EW(0x001F);               // test si, 1Fh
+    if (!cold_off && !in_cold) {
+        E(0x75); E(0);                          // jnz: out
+        uint16_t j = code_top;
+        cold_begin();
+        cold_label(j);
+        E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(next);
+        E(0xC7); E(0x06); EW(ADDR(drc_link)); EW(0);
+        jmp_stub(ST_EXIT);
+        cold_end();
+    } else {
+        E(0x74); E(0);                          // jz: on
+        uint16_t j = code_top;
+        E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(next);
+        E(0xC7); E(0x06); EW(ADDR(drc_link)); EW(0);
+        jmp_stub(ST_EXIT);
+        code[j - 1] = (uint8_t) (code_top - j);
+    }
+    E(0xC6); E(0x06); EW(ADDR(gb.ime)); E(1);   // mov byte [gb.ime], 1
+    E(0xC6); E(0x06); EW(ADDR(drc_ei)); E(0);   // mov byte [drc_ei], 0
+}
+
 // a loop that waits, about to go round again: the time nothing can change
 // in is passed at once. On memory: to the next event (only an interrupt
 // can change it). On LY or STAT: to the next line or mode
@@ -2166,7 +2205,7 @@ __attribute__((noinline)) static void translate_block(void) {
         && rb(blk_pc + 3) == 0xB1 && rb(blk_pc + 4) == 0x20 && rb(blk_pc + 5) == 0xFA)
         call_stub(ST_DELAY_BC8);
     if (code_top != block_start) loop_body = code_top;
-    uint8_t prev_ei = 0, far_end = 0;
+    uint8_t prev_ei = 0, far_end = 0, ei_due = 0;
     uint16_t far_patch = 0;
     uint8_t prev_op = 0, prev_b1 = 0;
     hl_moved = 0;
@@ -2180,6 +2219,10 @@ __attribute__((noinline)) static void translate_block(void) {
         // the first test that goes to them would be more than a short
         // jump back after this instruction)
         uint16_t pc = i_pc[i], next = i_pc[i + 1];
+        if (ei_due) {
+            ei_due = 0;
+            ei_on(pc);
+        }
         // (an instruction's code is under 80 bytes; with more allowed
         // before the next - 90 where it is a short one - more blocks had
         // to be translated again the old way, and ZAS was slower)
@@ -2251,6 +2294,11 @@ __attribute__((noinline)) static void translate_block(void) {
         }
         after_ei = prev_ei;         // (the instruction before was EI)
         prev_ei = 0;                // (set by EI, below)
+        // (after this one the interrupts are on, and the block goes on.
+        // Not after DI, which puts them off again. Another EI is an
+        // instruction as any: Mooneye's ei_sequence, a row of them with an
+        // interrupt asked for)
+        ei_due = after_ei && op != 0xF3;
         uint8_t inf = i_inf[i];
         if (inf & 0x80) {
         if (op == 0x76 && !after_ei) {
@@ -3091,15 +3139,19 @@ __attribute__((noinline)) static void translate_block(void) {
             ended = 1;
             break;
         }
-        // (EI: the instruction after it, then the dispatcher, which
-        // enables the interrupts)
-        if (!ended && after_ei) {
+        // (EI: the instruction after it, then the interrupts are on. At
+        // the block's end by the dispatcher, as ever; inside the block by
+        // ei_on, before the instruction that follows - ei_due)
+        if (!ended && after_ei && i + 1 >= n_ins) {
             exit_to(next, 0);
             ended = 1;
         }
     }
-    after_ei = 0;
+    // (the block's last instruction was EI's next and came round the lines
+    // above - an LD r, r' goes on from the top: out by the dispatcher too)
+    after_ei = ei_due;
     if (!ended) exit_to(i_pc[n_ins], 0);
+    after_ei = 0;
     cold_flush(0);
 }
 
@@ -3286,8 +3338,10 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
         i_inf[n_ins] = m;
         fa[n_ins++] = f;
         pc += m & 3;
-        if ((f & F_END) || after_ei) break;
-        if ((m & 0x20) && op == 0xFB) after_ei = 1;
+        if (f & F_END) break;
+        // (patch 503: the instruction after EI does not end the block any
+        // more - translate_block, ei_on)
+        after_ei = (m & 0x20) && op == 0xFB;
         if (in_ram && pc - blk_pc > 48) break;
         // a block already starts at the next instruction: this one ends
         // there and goes on into it (a jump the dispatcher joins), not
