@@ -709,7 +709,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p498";
+        public const string Version = "1.p500";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinBanks = 10;
         // (patch 494) Big: an image for a game of 4 MiB, gbcswan's. The
@@ -1154,7 +1154,11 @@ namespace Gb2Wsc
             }
             string bd = BuildDate(plugin);
             if (bd == null || bd != BuildDate(elf)) throw new Exception("the .elf and the .BIN are not of the same build");
-            if (plugin.Length > 0x20000) throw new Exception("the plugin is over 128 KiB");
+            // (patch 500: gbcswan's code may start in the upper half of the
+            // lists' segment, D000:8010h - 163,824 bytes; gbswan's is two
+            // banks, as before. The description, in that bank's first
+            // bytes, is written before the plugin)
+            if (plugin.Length > (Gbc ? 0x28000 - 16 : 0x20000)) throw new Exception(Gbc ? "the plugin is over 163,824 bytes" : "the plugin is over 128 KiB");
             byte[] tagOff = Encoding.ASCII.GetBytes("GB2WSC1-TAG:off"), tagOn = Encoding.ASCII.GetBytes("GB2WSC1-TAG:on\0");
             int cnt, tag = Find(plugin, tagOff, out cnt);
             if (cnt != 1) throw new Exception("no aot_tag in the plugin (a plugin before patch 444?)");

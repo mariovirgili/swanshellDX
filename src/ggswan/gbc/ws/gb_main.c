@@ -532,9 +532,10 @@ static uint16_t cfg_dot;       // (cfg_ext: where rom_path's extension begins)
  * the mask the menu leaves (1Fh), where a ROM over 1 MiB would go. Patch
  * 383: the mask made 7Fh, the linear area is the banks 70h-7Fh, and the
  * ROM can have banks 0-6Fh (4 MiB: the Game Boy's ROMs are a power of
- * two). The plugin's code (segments E000h-F000h, the end of the area) is
- * copied there first: the mask is changed while the code runs from those
- * segments, the same code then read from the new banks.
+ * two). The plugin's code (segments E000h-F000h, the end of the area, and
+ * since patch 500 the upper half of D000h) is copied there first: the
+ * mask is changed while the code runs from those segments, the same code
+ * then read from the new banks.
  * Patch 494: started with 8 MiB in view (mask 7Fh) - an image for a game
  * of 4 MiB, loaded at the end of those 8 MiB, or the builder making one
  * (the tools start it so) - the mask is made FFh and the linear area is
@@ -549,10 +550,12 @@ static uint16_t lin_move(uint16_t mask_now) {
     uint16_t lin_mask = mask_now == 0x7F ? 0xFF : LIN_MASK;
     uint16_t from = c0 & mask_now, to = c0 & lin_mask;
     if (to > from) {
-        for (uint16_t seg = 0xE; seg <= 0xF; seg++) {
+        // (patch 500: and the upper half of segment D000h, where the
+        // plugin's code may start - GB_CODE_LOW, gb_map.h)
+        for (uint16_t seg = 0xD; seg <= 0xF; seg++) {
             outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
             outportw(WS_CART_EXTBANK_RAM_PORT, to | seg);
-            _fmemcpy(MK_FP(0x1000, 0), MK_FP(seg << 12, 0), 0x8000);
+            if (seg != 0xD) _fmemcpy(MK_FP(0x1000, 0), MK_FP(seg << 12, 0), 0x8000);
             _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(seg << 12, 0x8000), 0x8000);
         }
         outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_DISABLE);
@@ -1719,7 +1722,8 @@ static void bezel_load(void) {
  * and writes a .wsc: the game's ROM from its start (PSRAM bank 0, where
  * load_rom puts it), the banks of that state and of the translation (the
  * linear area's segments 4000h-D000h) after it, a description in the bank
- * before this plugin's own two, and this plugin at the end with aot_tag
+ * before this plugin's own two (that bank's upper half is the plugin's
+ * too, patch 500), and this plugin at the end with aot_tag
  * set. Started as any .wsc, the plugin finds the description there: no
  * path, no card - the banks put back where they were and the state
  * brought back with what was translated; nothing in the ROM is
@@ -1793,7 +1797,10 @@ static uint8_t aot_copy(uint8_t (*late)[2]) {
             if (dst >= 0x10) gbd_bank_open(dst);
             else gbd_lin_open((uint16_t) dst << 12);
             _fmemcpy(MK_FP(0x1000, 0), MK_FP(0x2000, 0), 0x8000);
-            _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(0x2000, 0x8000), 0x8000);
+            // (patch 500: not the upper half of segment D000h - the
+            // builder's copy of this plugin's code, which may be running
+            // from there, with the builder's aot_tag)
+            if (dst != (GB_LIST_SEG >> 12)) _fmemcpy(MK_FP(0x1000, 0x8000), MK_FP(0x2000, 0x8000), 0x8000);
             gbd_lin_close();
         }
     ia16_enable_irq();

@@ -130,7 +130,9 @@ with more code than seven segments has up to four: three between the
 image and the plugin's own (C0h 4-6, banks 44h-6Bh, for an image of
 4 MiB at most) and the plugin's own (C0h 7, banks 70h-7Fh), which gets its
 blocks last. Every region has, at the same places, the plugin's code
-(E000h-F000h), its own table (4000h), the first ROM area's blocks
+(E000h-F000h; gbcswan's since patch 500 from D000:8000h, the upper half
+of the lists' segment, when it is over 128 KiB: "The plugin's size",
+below), its own table (4000h), the first ROM area's blocks
 (5000h up to `drc_rx_seg`, the same in all), its own second-area blocks
 (`drc_rx_seg` to B000h) and the code from the Game Boy's RAM (C000h, the
 same in all). `AOT_REG` (internal RAM 9C00h, 256 bytes) says, for each
@@ -938,3 +940,34 @@ on).
 5. The Color (gbcswan) as its own: the work RAM's banks mapped from the
    start (SRAM), the video lists that are in segment D000h today moved to
    writable memory, code for the normal and the double speed.
+
+## The plugin's size (gbcswan, patch 500)
+
+The plugin's code ends the linear area. Until patch 500 it had the last
+two segments, E000h and F000h: 131,056 bytes, and gbcswan was 400 bytes
+from them. Segment D000h has the frame's two lists (0000h-265Fh, gbc/
+core/gb_map.h) and, as an image starts, its description (the same
+bank's first bytes); the rest was unused. gbcswan's code may now start
+at D000:8010h: 163,824 bytes (Makefile.ggswan, `GB_ROM_MAX`; gbswan's
+stays 131,056). The linker fills from the top down, so nothing is in
+that half until the plugin is over 131,056 bytes.
+
+What copies the plugin's code copies that half too:
+
+- `lin_move` (gb_main.c), to the banks the linear area is moved to at
+  the start;
+- the builder's `aot_region` (gb_drc.c), into each region it makes;
+- an image's regions as they are made whole (`lz_seg`: D000h comes
+  after C000h, from 8000h), before a region is ever put in view;
+- `aot_copy` does not write it: the image keeps the builder's segment
+  D000h for the lists, and its upper half there is the builder's copy
+  of the plugin, with `aot_tag` off.
+
+tools/gb2wsc 1.p500 takes a plugin of that size (an older one says "the
+plugin is over 128 KiB"); nothing else changes in an image - the bank
+before the plugin's two was already there for the description, and a
+region's bank nDh was already kept free for its lists.
+
+Tried with a build made larger on purpose (`make GBC=1
+GBC_MAIN_OPT=-O2`, 138,278 bytes: 96 functions in segment D000h, among
+them gbd_lin_open, bank_piece and gbd_reg_sync).

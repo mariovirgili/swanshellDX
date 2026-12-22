@@ -77,6 +77,7 @@ GBDIR		:= src/ggswan/gbc
 # (gbcswan's C data must end by 0E00h: the Game Boy's OAM, I/O registers
 # and high RAM are at 0E00h-0FFFh, gbc/core/gb_map.h)
 GB_DATA_END	:= 0x0E00
+GB_ROM_MAX	:= 163824
 else
 NAME		:= ggswan
 ROM		:= dist/NILESWAN/PLUG_GG.BIN
@@ -85,6 +86,7 @@ endif
 ifeq ($(GB),1)
 GBDIR		:= src/ggswan/gb
 GB_DATA_END	:= 0x0FC0
+GB_ROM_MAX	:= 131056
 endif
 # make ... NILEDBG=1: the niledebug USB debugger's poll in the frame loop
 ifeq ($(NILEDBG),1)
@@ -127,8 +129,12 @@ ASFLAGS		:= -x assembler-with-cpp $(DEFINES) $(WF_ARCH_CFLAGS) \
 DRC_OPT		?= -O3 -fno-tree-vrp -fno-tree-pre
 # gbcswan's gb_main.c (the menu, the states, the lists and the image's
 # start: nothing of it runs more than once a frame) for size: the plugin
-# was 340 bytes from its 131,056 at patch 471
-GBC_MAIN_OPT	?= -Os
+# was 340 bytes from its 131,056 at patch 471 (163,824 since patch 500,
+# GB_ROM_MAX; built for size all the same).
+# -fno-tree-switch-conversion (patch 500): the menu's switches made into
+# tables of values go into the near data, which ends at 0E00h and had 2
+# bytes left - 96 bytes of tables for 180 of code, where the room is now
+GBC_MAIN_OPT	?= -Os -fno-tree-switch-conversion
 # (patch 498: 218 bytes from it at patch 497. gb_cpu.c too - the
 # interpreter, which a game goes through for an instruction now and then,
 # EI's and HALT's next and code in the RAM that keeps changing: 4,634
@@ -178,8 +184,11 @@ ifneq ($(GBDIR),)
 # and its mark are in the PSRAM bank 72h since patch 410 (gb_main.c
 # ST_SEG2): at E000:0000h-8003h they were written over the plugin's code
 # once it was over 98,288 bytes
-	$(_V)size=$$(stat -c %s $(ROM)); if [ $$size -gt 131056 ]; then \
-		echo "$(ROM): $$size bytes, over 131056 (it would reach E000:8010h)"; rm -f $(ROM); exit 1; fi
+# gbcswan since patch 500: 163824, from D000:8010h - the upper half of the
+# lists' segment too (gbc/core/gb_map.h GB_CODE_LOW; tools/gb2wsc has the
+# same limit)
+	$(_V)size=$$(stat -c %s $(ROM)); if [ $$size -gt $(GB_ROM_MAX) ]; then \
+		echo "$(ROM): $$size bytes, over $(GB_ROM_MAX)"; rm -f $(ROM); exit 1; fi
 endif
 ifeq ($(GBC),1)
 # gbcswan: libnile's disk buffer must be the plugin's own (gb_map.h

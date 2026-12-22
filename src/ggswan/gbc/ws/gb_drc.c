@@ -94,7 +94,7 @@ uint16_t drc_lin_hi, drc_lin_mask = 0xFFFF;     // (gb_main.c: port C0h << 4, th
 
 /* Regions (GB-AOT.md, milestone 2): an image whose code is more than the
  * linear area holds has it in several of its 1 MiB areas (port C0h), each
- * with the plugin's code (E000h-F000h), a table (4000h) and the code
+ * with the plugin's code (E000h-F000h, and D000h's upper half), a table (4000h) and the code
  * segments: the first ones (5000h up to drc_rx_seg) the blocks of the
  * first ROM area, the same in all; then the blocks of the second ROM
  * area's banks that region has (AOT_REG: its port C0h value for each
@@ -3806,11 +3806,13 @@ static void bank_piece(uint8_t src, uint8_t dst, uint16_t off, uint16_t n) {
     outportw(WS_CART_EXTBANK_ROM0_PORT, rom0);
 }
 // the segments every region has, in the order they are copied
+// (patch 500: D000h too, its upper half - the plugin's code may start
+// there, gb_map.h GB_CODE_LOW; the lower half is the region's lists)
 static uint8_t lz_seg(uint8_t i) {
     uint8_t n = drc_rx_seg - 5;
-    return i < n ? 5 + i : i == n ? 0xC : 0xE + (i - n - 1);
+    return i < n ? 5 + i : i == n ? 0xC : 0xD + (i - n - 1);
 }
-#define LZ_SEGS (drc_rx_seg - 5 + 3)
+#define LZ_SEGS (drc_rx_seg - 5 + 4)
 /* What region c0 still wants, one bank at a time (patch 459): first the
    image's banks left in the file - its own code if it is above the image,
    and any bank kept in the file where this region's copies are about to
@@ -3836,7 +3838,7 @@ static uint8_t lz_job(uint8_t c0, uint8_t *src, uint8_t *dst, uint8_t *late) {
 static void lz_job_done(uint8_t late) {
     if (late != 0xFF) drc_lz.late[late][1] = 0;
     else drc_lz.i++;
-    drc_lz.off = 0;
+    drc_lz.off = lz_seg(drc_lz.i) == (GB_LIST_SEG >> 12) ? GB_CODE_LOW : 0;
 }
 // the next region with nothing yet: the one the pieces go to
 static void lz_next(void) {
@@ -3965,6 +3967,7 @@ static void aot_region(uint8_t c0) {
     LZ_OK(c0) = 1;      // (the builder's regions are whole as they are made)
     if (c0 != home) {
         if (!aot_pass2) seg_copy(4, c0);    // (the second pass: the region's table is the first's)
+        seg_copy(GB_LIST_SEG >> 12, c0);   // (patch 500: the plugin's code in its upper half)
         seg_copy(0xE, c0);
         seg_copy(0xF, c0);
     }

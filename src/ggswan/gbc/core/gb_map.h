@@ -129,6 +129,13 @@
 #define GB_LIST_SEG 0xD000
 #define GB_LIST_A   0x0000
 #define GB_LIST_B   0x1400
+// (patch 500) The plugin's own code ends the linear area and may start in
+// that segment's upper half, from this offset (Makefile.ggswan: 163,824
+// bytes at most; 131,056 until then, segments E000h and F000h alone). The
+// lists and an image's description are below 2800h. Whoever copies the
+// plugin's code copies that half too: gb_main.c lin_move, gb_drc.c lz_seg
+// and aot_region; aot_copy leaves it alone.
+#define GB_CODE_LOW 0x8000
 #define GB_ST_BANK  0x40
 #define GB_ST_BANK2 0x41
 #define GB_WRAMX_BANK 0x42      // the Color's work RAM banks 1-7 not in view (gbf_hw.c, svbk_set)
