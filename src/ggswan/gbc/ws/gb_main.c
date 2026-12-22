@@ -818,6 +818,10 @@ static void state_load_x(uint8_t aot) {
     gbd_keep(kv, 0);
     uint8_t same = !aot && !drc_aot && st_live_get();
     struct drc_lz_t lz = drc_lz;      // (the regions copied so far: the console's, not the state's)
+    // (patch 497: and where each region's blocks end, gb_drc.h - but at
+    // an image's start, when the state brings the builder's)
+    uint8_t rpos[24];
+    memcpy(rpos, AOT_RPOS, 24);
     gbd_reg_home();     // (an image's regions: the plugin's own region in view)
     uint8_t c0_now = drc_reg_c0;    // (the region in view: the console's, not the state's)
     ia16_disable_irq();
@@ -857,7 +861,10 @@ static void state_load_x(uint8_t aot) {
         drc_lin_hi = lin_hi;
         drc_lin_mask = lin_mask;
     }
-    if (keep_pos) gbd_code_pos(&pos_seg, &pos_top, 1);
+    if (keep_pos) {
+        gbd_code_pos(&pos_seg, &pos_top, 1);
+        memcpy(AOT_RPOS, rpos, 24);
+    }
     drc_lz = lz;
     drc_reg_c0 = c0_now;
     if (same && drc_flushes != kv[3]) same = 0;

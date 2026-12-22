@@ -103,6 +103,13 @@ struct drc_lz_t {
 // runs so too (gb_main.c, lin_move), and its state has these as the image
 // wants them. Fixed places after aot_size, cleared with it; 0 otherwise.
 // gb_drc_asm.s has drc_rom_base's address as a number.
+// (patch 497) By region (port C0h's value & 7, as drc_lz.ok): where its
+// own blocks end - the offset, then the segment >> 12 (0: none). The
+// builder leaves them (aot_region, gbd_aot_built) and the image's first
+// state brings them; the image goes on from there (gb_drc.c, translate)
+// and keeps them over a state brought back later (gb_main.c). In the
+// place of gb_main.c's aot_sec, which is done with by then.
+#define AOT_RPOS ((uint8_t (*)[3]) 0xFCD0)
 #define drc_rom_base (*(uint16_t*) 0xFDAC)  // the ROM's first PSRAM bank: added to what the ROM windows' ports get
 #define drc_ps_x (*(uint8_t*) 0xFDAE)       // gbd_ps_open: the state's banks, 40h-43h, are those xor this (C0h: 80h-83h)
 void gbd_aot_need(void);

@@ -709,7 +709,7 @@ namespace Gb2Wsc
     public static class Gb2WscBuilder
     {
         // 1.p and the patch of SwanShellDX's gbswan series it is of
-        public const string Version = "1.p496";
+        public const string Version = "1.p497";
         static readonly int[] RomSizes = { 2, 4, 8, 16, 32, 48, 64, 96, 128, 256, 512, 1024 };
         const int LinBanks = 10;
         // (patch 494) Big: an image for a game of 4 MiB, gbcswan's. The
@@ -1068,7 +1068,22 @@ namespace Gb2Wsc
             {
                 int j = i < nPair ? i : 0;
                 p.List.Add(Marker(0xFE00, j == 0 ? Home : regs[j - 1]));
-                p.List.AddRange(groups[j]);
+                // (patch 497) The walk's blocks only up to what the region
+                // is reckoned to hold, not until it is full: the image
+                // goes on after a region's blocks with the code of its
+                // banks it has not, as the game runs it (gbcswan,
+                // gb_drc.c, translate), and wants the room more than the
+                // walk's last tier does. The seen ones all, as before.
+                var g = groups[j];
+                int seenN = 0;
+                foreach (uint e in g) if (order[e] < top) seenN++;
+                int keep = Math.Max(seenN, own);
+                if (Gbc && g.Count > keep)
+                {
+                    g.Sort((x, y) => order[x].CompareTo(order[y]));
+                    g = g.GetRange(0, keep);
+                }
+                p.List.AddRange(g);
             }
             p.Regs = regs;
             p.Size = size;

@@ -825,6 +825,70 @@ Not done: a bank with more seen code than a region's own segments hold
 runs is still one, emptied when full; nothing of this run on the
 console (the big layout is patch 494's, not yet seen there).
 
+## The Color: the code an image has not, after its region's blocks (patch 497)
+
+What an image has not of the ROM's code it translates as the game runs.
+Until now all of it went into the last segment (C000h), the one every
+region has: some 350 blocks, written into every region and every
+region's table, and when full thrown away whole and translated again as
+it came (patch 478). A game that runs more than that of code the image
+has not never settles: Mario Tennis's match, a second or two of still
+picture every few seconds on the console.
+
+Now a block of the second ROM area goes where the builder would have
+put it: after its bank's region's own blocks, in that region alone
+(`gb_drc.c`, `translate`).
+
+- **`AOT_RPOS`** (`gb_drc.h`, a fixed place of the internal RAM, by
+  port C0h's value & 7): where each region's own blocks end. The
+  builder leaves it as it goes from a region to the next and at its end
+  (`aot_region`, `gbd_aot_built`), the state the image starts from
+  brings it, the image moves it on. A state brought back later does not
+  touch it (`state_load_x`): the code in the PSRAM is not the state's.
+- **The block** is written once, into the region in view, and entered
+  in that region's table only; it is never thrown away, and exits are
+  joined to it as to the builder's. When the region's last own segment
+  is full the last segment takes its blocks again, as before.
+- **A bank no region has** - the tool met none of its code - is given
+  one when its first block is translated: the region in view while that
+  has room (no change of region then, and banks that run together end
+  up in one), else the one with the most room. Until now such a bank
+  ran in whatever region was in view, all its blocks in the last
+  segment.
+- **The last segment** is still where the code from the Game Boy's RAM
+  and the first area's blocks go: those every region wants.
+- **The tool** (1.p497) no longer fills a region with the walk's blocks
+  until the builder finds it full: the seen blocks all, the walk's up
+  to what the region is reckoned to hold (`MakePlan`), so that room is
+  left. The walk's last tier, a start every few bytes of whatever is in
+  the ROM, was most of what filled them.
+
+Measured (simulator):
+- An image of Mario Tennis made from the first 1,500 of its seen blocks
+  only (four regions), 1,400 Game Boy frames with keys - 2,500 blocks
+  translated as the game runs. Before: 206 of them in the last segment
+  at the end, emptied once. Now: 47 there (the first area's and the
+  RAM's), never emptied, the rest after the regions' own blocks (the
+  plugin's own region through three segments). The Game Boy's memory
+  the same as before at every frame. The console's cycles, frames 600
+  to 800: 144,485 a Game Boy frame before, 139,906 now (the block
+  written once, not into four regions).
+- The same with the regions made to count as full early (a test
+  build): their own segments stop there, the last segment takes the
+  rest and is emptied once; the memory the same at every frame.
+- A state kept at frame 713 and brought back at 913: the memory as at
+  713, the run goes on to 1,400, the tables consistent.
+- Mario Tennis, 6 MiB with eight regions and the whole lists (8,526
+  blocks; 10,194 with 1.p496, which filled the regions): 1,400 frames,
+  28 blocks in the last segment, never emptied; against the cold
+  plugin the sprites the same at every frame, the video memory but in
+  one. Tetris DX (6,058 blocks; 8,116): 800 frames the same as the
+  plugin's. Donkey Kong Country, 6 MiB: 600 frames the same but one.
+
+Not done: gbswan; an image of one region (no `AOT_RPOS` there: the last
+segment as before); the first area's blocks an image has not, still the
+last segment's; not run on the console.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

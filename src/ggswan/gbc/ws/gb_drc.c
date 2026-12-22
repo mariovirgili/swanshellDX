@@ -3758,11 +3758,20 @@ static void aot_ram_entry(const blk_t *nb, uint16_t h) {
 }
 // the builder's end: the code the image translates from the Game Boy's
 // RAM goes into the last segment (every region's), not after the blocks
+// (patch 497) Where a region's own blocks end, as the builder leaves it
+// (gb_drc.h, AOT_RPOS): the image goes on from there with that region's
+// banks' code it has not (translate)
+static void rpos_put(void) {
+    uint8_t *p = AOT_RPOS[drc_reg_c0 & 7];
+    *(uint16_t*) p = code_top;
+    p[2] = code_seg >> 12;
+}
 void gbd_aot_built(void) {
     // (the second pass: every block of the first, and no other)
     if (aot_pass2 && drc_blocks - aot_p1_blocks != aot_p1_blocks) drc_aot_moved++;
     aot_ro = aot_pass2 == 2;
     aot_pass2 = 0;      // (the state the image starts from has these: the passes are over)
+    if (drc_rx_seg) rpos_put();     // (the plugin's own region, the last)
     code_bank(DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u);
 }
 // An image's start (gb_main.c): what every region has the same - the
@@ -3946,7 +3955,7 @@ static void aot_region(uint8_t c0) {
         if (aot_rx_lim < 0xC) drc_rx_seg = aot_rx_lim;
         drc_reg_n = 0;
         memset(AOT_REG, 0, 0x100);
-    }
+    } else rpos_put();      // (the region left: where its blocks end)
     drc_reg_list[drc_reg_n++] = c0;
     LZ_OK(c0) = 1;      // (the builder's regions are whole as they are made)
     if (c0 != home) {
@@ -4015,7 +4024,7 @@ static void aot_rt_flush(void) {
     drc_rt_flushes++;
 }
 static uint8_t tmpl_forms;      // (the count of forms a block of code in RAM starts with)
-__attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t key) {
+__attribute__((noinline)) static blk_t __far *translate1(uint16_t pc, uint16_t key) {
     for (;;) {
         if (code_top > CODE_LIMIT) {
             // (an image: its translation is never thrown away - no room,
@@ -4081,7 +4090,8 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
             // a free place of each - their places are not the same)
             // (and one of the ROM an image translates as it runs: its
             // code is in the last segment, which all have)
-            if ((in_ram || drc_aot == 1) && drc_rx_seg) aot_ram_entry(&nb, h);
+            // (patch 497: not one that went after its own region's blocks, translate)
+            if ((in_ram || (drc_aot == 1 && code_seg == RT_SEG)) && drc_rx_seg) aot_ram_entry(&nb, h);
         }
         if (pc < 0x8000) DRC_HAS[h >> 3] |= bit_of[h & 7];
         cold_off = in_ram;
@@ -4120,6 +4130,58 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         if (!in_ram && !tr_odd) dyn_note(pc, key);
         return b;
     }
+}
+// (patch 497) An image, a block of the second ROM area it has not: after
+// its bank's region's own blocks, where the builder stopped (AOT_RPOS),
+// while that region has room - in that region alone, as the builder's,
+// and for good. Until now every such block went into the last segment,
+// which all the regions have: some 350 blocks, then all of them thrown
+// away (aot_rt_flush) and translated again as they came - Mario Tennis,
+// whose match wanted more than that of one bank, stopped for a second or
+// two every few seconds (Gio, the console). The last segment is still
+// where the code from the RAM and the first area's go, and a region's
+// when its own segments are full.
+// A bank no region has (the tool never met it): one takes it now.
+// (where region r's own blocks end; 0: none kept, or its last segment full)
+static uint8_t *rpos_room(uint8_t r) {
+    uint8_t *q = AOT_RPOS[r & 7];
+    return q[2] && (q[2] != (RT_SEG >> 12) - 1 || *(uint16_t*) q <= CODE_LIMIT) ? q : 0;
+}
+__attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t key) {
+    uint8_t *rp = 0;
+    uint16_t seg0 = code_seg, top0 = code_top;
+    if (drc_aot == 1 && drc_rx_seg && pc >= 0x4000 && key < 0x8000) {
+        uint8_t bk = (uint8_t) gb.romx_bank, c0 = drc_reg_c0;
+        if (!AOT_REG[bk]) {
+            // (the plugin's own, the list's last, while it has room: its
+            // copy of the frame's lists is the lists themselves, and every
+            // other region put in view in a frame has to be given them,
+            // gbd_aot_need; then the one in view; none, and the last
+            // segment as before, when neither has room)
+            uint8_t h = drc_reg_list[drc_reg_n - 1];
+            AOT_REG[bk] = rpos_room(h) ? h : rpos_room(c0) ? c0 : 0;
+        }
+        gbd_reg_sync();
+        // (another region in view now: an exit of the one that was, which
+        // came here, is not written to - it is the other region's bank
+        // that would get it. One of a segment all have is: left alone,
+        // it would come to the dispatcher every time it is taken)
+        if ((drc_reg_c0 ^ c0) & 7) {
+            drc_link = 0;
+            if (seg_own(drc_dlink_seg)) drc_dlink = 0;
+        }
+        if (AOT_REG[bk] && (rp = rpos_room(drc_reg_c0)) != 0) {
+            code_seg = (uint16_t) rp[2] << 12;
+            code_top = *(uint16_t*) rp;
+        }
+    }
+    blk_t __far *b = translate1(pc, key);
+    if (rp) {
+        *(uint16_t*) rp = code_top;
+        rp[2] = code_seg >> 12;
+        code_seg = seg0; code_top = top0;
+    }
+    return b;
 }
 
 /* ---- the dispatcher ---- */
