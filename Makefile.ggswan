@@ -139,6 +139,12 @@ GBC_MAIN_OPT	?= -Os -fno-tree-switch-conversion
 # interpreter, which a game goes through for an instruction now and then,
 # EI's and HALT's next and code in the RAM that keeps changing: 4,634
 # bytes of code made 3,111)
+# gbcswan's translator (gbc/ws/gb_drc.c) with its small functions put
+# into their callers (patch 501; -O2 does that only where the code gets no
+# larger): Tetris DX's first 500 WS frames run 192 Game Boy frames for 179,
+# for 11,800 bytes of the room patch 500 made. All of -O3 gives no more
+# (191, 21,500 bytes); the gain is the inlining
+GBC_DRC_OPT	?= -finline-functions
 # -falign-functions=2: a function starting at an odd address costs about a
 # cycle more at each call on the console (BUSTEST: a taken jump to an odd
 # address 64 cycles a turn instead of 55 for 9 jumps; nileswan-medem and
@@ -215,6 +221,6 @@ $(BUILDDIR)/%.s.o : %.s
 $(BUILDDIR)/%.c.o : %.c
 	@echo "  CC      $<"
 	@$(MKDIR) -p $(@D)
-	$(_V)$(CC) $(CFLAGS) $(if $(findstring drc/drc.c,$<),$(DRC_OPT)) $(if $(findstring gbc/ws/gb_main.c,$<),$(GBC_MAIN_OPT)) $(if $(findstring gbc/core/gb_cpu.c,$<),$(GBC_MAIN_OPT)) -MMD -MP -c -o $@ $<
+	$(_V)$(CC) $(CFLAGS) $(if $(findstring drc/drc.c,$<),$(DRC_OPT)) $(if $(findstring gbc/ws/gb_main.c,$<),$(GBC_MAIN_OPT)) $(if $(findstring gbc/core/gb_cpu.c,$<),$(GBC_MAIN_OPT)) $(if $(findstring gbc/ws/gb_drc.c,$<),$(GBC_DRC_OPT)) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)
