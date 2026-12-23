@@ -2952,7 +2952,7 @@ wrt_vsame:
     cmp si, 0xFF68
     jb .Lwrt_cgb_vbk
     cmp si, 0xFF6C
-    jae .Lwrt_cgb_svbk
+    jae .Lwrt_cgb_svbk_j
     push ax
     push bx
     mov al, [drc_tmp]
@@ -2991,6 +2991,17 @@ wrt_vsame:
     pop bx
     pop ax
     jmp .Lwrt_ret_di
+.Lwrt_cgb_svbk_j:
+    // (patch 512: SVBK from here. With the DMA's registers before it
+    // (patch 508) .Lwrt_cgb_svbk was no longer within a short jump of
+    // the comparison above, and the assembler makes of that a jump over
+    // a long one without a word: every byte of a palette, which goes on
+    // from that comparison, paid a taken jump - 4 cycles, and its
+    // routine at the other parity. Link's Awakening DX writes 65 a
+    // frame. host/gbrelax.py lists the jumps made long: to run after a
+    // change here)
+    jmp .Lwrt_cgb_svbk
+    nop                         // (never run: the parity)
 .Lwrt_cgb_vbk:
     cmp si, 0xFF4F
     jne .Lwrt_cgb_dma
