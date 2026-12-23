@@ -106,7 +106,9 @@ on the microSD card.
     and for IPS screens (gbswan and gbcswan also have **SCREEN: STOCK / IPS**,
     for the screen kits on which 60 and 50 Hz moved the picture down);
   - frame skip, and a stretch of the whole picture into the 144 lines where
-    the system's picture is taller;
+    the system's picture is taller (for the SG-1000, ColecoVision, MSX,
+    SC-3000 and Spectrum plugins it takes half the time it took: 4% of the
+    console's, patches 513 and 514);
   - the profiler: frames a second, where the time goes, and **PROFILER
     SAVE**, which writes the numbers to a `.pf` file to send in a report;
   - ABOUT, with the plugin's patch number and a way back to the menu even
@@ -196,11 +198,21 @@ and MBC5, up to 4 MiB, and their battery saves.
 ### Game Boy Color (gbcswan)
 
 A plugin of its own, made from gbswan: the Color's palettes on the
-WonderSwan Color's own, both banks of the video memory, the eight banks of
-work RAM, the double speed, the HBlank and general DMA. `.gbc` files.
-VIDEO > COLOR FIX shows the colors as the Color's screen
-did. It is new: the heaviest games (Wario Land 3, Donkey Kong Country) are
-well below full speed, and their speed is what is being worked on now.
+WonderSwan Color's own - also when a game changes them in the middle of the
+picture - both banks of the video memory, with the background drawn over
+the sprites where a game asks for it (Wario Land 3's rocks), the eight banks
+of work RAM, the double speed, the HBlank and general DMA. `.gbc` files, up
+to 4 MiB. VIDEO > COLOR FIX shows the colors as the Color's screen did.
+
+It is new, and its heaviest games are below full speed: compiled ahead of
+time with patch 500, the console ran Donkey Kong Country's first level at 19
+frames a second, Mario Tennis in a match at 17 and Shantae's intro at 11.
+Their speed is what patches 501 to 515 worked on - the sprites' table, the
+DMA's registers, code in the work RAM's banks, the maps written through
+pointers, the Color's palettes, where the routines' jumps land. On the model
+of the console those three scenes take 23%, 10% and 14% fewer cycles a frame
+than they did with patch 506; they have not been measured on the console
+again.
 
 Both Game Boy plugins keep a `.dyn` file next to a game (below, "Translation
 kept between sessions"); OPTIONS > DYN LOAD says when its blocks are
@@ -369,6 +381,12 @@ and runs the translation.
   running each game with the recompiler and with a plain interpreter side by
   side, comparing memory and screens. Proposals that measured slower, or no
   faster, were left out.
+- **The V30MZ's small costs.** A jump to an odd address takes it a cycle
+  more than one to an even address, and a conditional jump that does not
+  reach is assembled, without a word, as two. The Color plugin's hand-written
+  routines are laid out from where the jumps of real games were counted to
+  land, and their busiest tests reach in one jump (patch 515: 1 to 2% of a
+  frame).
 - **Test modes** for finding a problem: the recompiler without links, without
   fast paths, or checking every block against the interpreter.
 
@@ -385,21 +403,33 @@ ROM - has the plugin's own build translate all of it, and writes a `.wsc`
 file holding the game, the translation and the plugin. The file starts from
 the menu like a WonderSwan game, with nothing left to translate for the code
 that was found; code met later is still translated as it comes. A Color
-image keeps its state (START + A / START + B) in `/NILESWAN/STATES`; a Game
-Boy image keeps it in memory only, for now.
+image keeps its state (START + A / START + B) in `/NILESWAN/STATES`, in a
+file that is that image's alone (another image of the same game passes it
+over); `CARD` or `NOSD` in the left border at the start says whether the
+card was found. A Game Boy image keeps its state in memory only, for now.
 
 This is a work in progress:
 
 - it is for the nileswan only (the image uses the cartridge's PSRAM and
-  card), and an image is 4 MiB at most, the game's ROM included (6 or
-  8 MiB for a Color game of 4 MiB);
+  card). An image is 4 MiB with the game's ROM in it; a Color game's can be
+  6 or 8 MiB, which have more room for the translation. The tool makes one
+  of 6 MiB by itself when 4 MiB would leave out more than one in fifty of
+  the blocks the game was seen to run (Mario Tennis: 1,589 of 6,701 left
+  out of 4 MiB, 91 of 6), and a game of 4 MiB (Donkey Kong Country,
+  Shantae) is always 6 or 8;
 - an image holds the plugin it was made with: to get a newer plugin's fixes
   the image is made again, and a state made by the old image is passed over;
 - images of Tetris DX, Super Mario Bros. Deluxe, The Legend of Zelda: Link's
-  Awakening DX, Wario Land 3, R-Type DX, Super Mario Land and Super Mario
-  Land 2 have been made; on the console Zelda DX played well, R-Type DX was
-  very slow in play and Super Mario Land 2 slower than in the plugin - the
-  fixes made since are not yet checked on the console;
+  Awakening DX, Wario Land 3, R-Type DX, Donkey Kong Country, Mario Tennis,
+  Shantae, Super Mario Land and Super Mario Land 2 have been made. On the
+  console, up to patch 505: Wario Land 3 no longer stops at a black screen
+  after the language is chosen, the images of 6 MiB start (Donkey Kong
+  Country, Mario Tennis, Shantae: below full speed, see the Color plugin
+  above), the card is found every time and the states' files have their
+  dates. Before that Zelda DX played well, R-Type DX was very slow in play
+  and Super Mario Land 2 slower than in the plugin. What was made from
+  patch 506 on - Donkey Kong Country's title colors, the speed - is not yet
+  checked on the console;
 - an image has the settings it was made with (the tool sets them); it has no
   on-card settings file yet.
 
@@ -599,6 +629,15 @@ one build: `gbswan.elf` with `PLUG_GB.BIN`, or `gbcswan.elf` with
 `make`). A window with the games' folder, a filter over the list, the
 plugin's settings for the images, several games at once; or a command line.
 Built with `build.bat`; `unicorn.dll` (Unicorn Engine, GPL-2.0) is beside it.
+
+New since release v1.5-p486 (the tool is 1.p502; its number is in the
+window's title): a Color game of 4 MiB can be compiled; an image is planned
+by the blocks the game was seen to run, not by all that a walk of the ROM
+finds; a Color game's image can be 6 or 8 MiB, and with **image** on auto
+the tool chooses; games built side by side no longer disturb each other; a
+state's file belongs to the image that made it. An image is still the work
+of the plugin's build given to the tool: after a plugin's update, make the
+images again with that update's `.elf` and `.BIN`.
 
 ## Installation
 

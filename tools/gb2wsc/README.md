@@ -16,8 +16,8 @@ What it does for each game:
    second time with the blocks' exits to each other already joined (a
    plugin of patch 449 or later; an older one translates once) - and
    keep a state before the game's first instruction;
-3. writes the image: the game, the translation's banks (up to four
-   regions), the plugin (`PLUG_GB.BIN`) with its tag set.
+3. writes the image: the game, the translation's banks (its regions:
+   below, **Code found by**), the plugin (`PLUG_GB.BIN`) with its tag set.
 
 **Game Boy Color games** (`.gbc`, patch 474): give gbcswan's build -
 `build/gbcswan.elf` and `dist/NILESWAN/PLUG_GBC.BIN` - in place of
@@ -108,4 +108,30 @@ files (for `tools/gb2wsc.py`, to compare).
 
 ## Version
 
-`1.pNNN`: NNN is the patch of the gbswan series the tool is of.
+`1.pNNN`: NNN is the patch of the gbswan series the tool is of. It is in
+the window's title and at the top of a build's log.
+
+What changed since release v1.5-p486, which had 1.p483:
+
+- **1.p494**: a Color game of 4 MiB (Donkey Kong Country, Shantae) is
+  compiled - "the game is too big for an image of 4 MiB" until then - into
+  an image of 6 or 8 MiB.
+- **1.p496**: the image is planned by the blocks the game was seen to run
+  (the tool's run, a played `.dyn`), not by all that the static walk finds,
+  whose blocks took the room of the ones that count. Any Color game's image
+  can be 6 or 8 MiB (the window's **image**, `-bigsize`); the result says
+  how many of the blocks seen were left out.
+- **1.p498**: a state's file on the card (`/NILESWAN/STATES`) is one
+  image's: another image of the same game no longer takes it for its own.
+- **1.p500**: a plugin whose code is over 131,056 bytes is taken (gbcswan's
+  limit is 163,824 now).
+- **1.p502**: games built at a time no longer share a build's own values
+  (a game of 2 MiB started beside one of 4 MiB made that one fail);
+  **image** on auto, the default, builds a second image of 6 MiB when the
+  one of 4 MiB leaves out more than one in fifty of the blocks seen;
+  `-jobs N` on the command line.
+
+The tool has not changed since. The plugins have (patches 503 to 515:
+`src/ggswan/README.md`): an image made again with a newer `gbcswan.elf` and
+`PLUG_GBC.BIN` has those, and the menu of the same release starts an image
+of 6 MiB (the menu's patch 505; an older menu stops at a white screen).

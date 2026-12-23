@@ -29,9 +29,9 @@ See the [README](https://github.com/mariovirgili/swanshellDX/blob/SwanShellDX/RE
 - The MSX plugin runs C-BIOS (included); an MSX1 BIOS copied as `/NILESWAN/MSX.ROM` is used instead when present.
 - The ColecoVision plugin uses the ColecoVision BIOS (8 KB) copied as `/NILESWAN/COLECO.ROM` (not included); without it, a built-in BIOS written from scratch (its title screen says CUSTOM BIOS). No Super Game Module games yet.
 - Master System: while the plugin's numbers (FPS, profiler) are shown, every sprite is drawn in front of the background; the FPS can be read in the on-screen menu's VIDEO page instead (GAME FPS).
-- Some games run below full speed in their heaviest scenes; the Game Boy Color plugin is new and its heaviest games are well below it.
+- Some games run below full speed in their heaviest scenes; the Game Boy Color plugin is new and its heaviest games (Donkey Kong Country, Mario Tennis, Shantae, Wario Land 3) are well below it.
 - A save state (`.st0`) belongs to the plugin's build that made it: a state of an older release is passed over.
-- Games compiled ahead of time: an image is 4 MiB at most with its ROM, holds the plugin it was made with (make it again after an update) and has no on-card settings yet.
+- Games compiled ahead of time: an image is 4 MiB with its ROM (6 or 8 MiB for a Color game that needs the room), holds the plugin it was made with (make it again after an update, with the `plugin` files of the tools zip) and has no on-card settings yet. An image of 6 MiB needs this release's menu, or one from patch 505 on, to start.
 
 ## Tools
 
