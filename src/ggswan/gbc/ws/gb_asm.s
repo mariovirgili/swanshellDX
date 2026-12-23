@@ -12,6 +12,27 @@
     .arch   i186
     .code16
     .intel_syntax noprefix
+// AT_EVEN, AT_ODD: what follows starts at an even or at an odd address, by
+// a byte never run before it when one is needed - so only where nothing
+// falls into what follows: after a jmp or a ret. A jump, a call or a
+// return to an odd address takes the console a cycle more than one to an
+// even address, and where a stretch of code starts decides which of the
+// places jumped to in it are even. host/gbpar.py counts the landings of
+// the simulator's runs in each stretch and says which start is the
+// better one (patch 515); after a change that moves code inside a
+// stretch, run it again.
+// This file's code comes right after the start-up code (crt0's .start,
+// 87h bytes from an even address) and nothing aligns it: an even offset
+// here is an odd address, and the two are written for that - the other
+// way round from gb_drc_asm.s's. Makefile.ggswan checks that
+// gb_line_entry, AT_EVEN below, is at an even address.
+.macro AT_EVEN
+    .balign 2, 0x90
+    nop
+.endm
+.macro AT_ODD
+    .balign 2, 0x90
+.endm
 // (gb_drc.c: at fixed places of the internal RAM, patch 468)
     .set i_live, 0xFDB0
     .set i_fa, 0xFDD8
@@ -38,6 +59,7 @@ gb_run:
     hlt
     jmp 1b
 
+    AT_ODD
     .global gb_vblank_entry
 gb_vblank_entry:
     pusha
@@ -61,6 +83,7 @@ gb_vblank_entry:
  * shows from the line after. Then the interrupt is set for the entry
  * after.
  */
+    AT_EVEN
     .global gb_line_entry
 gb_line_entry:
     push ax
@@ -91,6 +114,7 @@ gb_line_entry:
 .Lle_pal_done:
     pop di
     jmp 1f
+    AT_EVEN
 .Lle_regs:
     mov al, [bx + 1]
     out 0x12, al
@@ -251,6 +275,7 @@ gb_line_entry_ips:
 #define SPR_ORDER GB_SPR_ORDER  /* 40 bytes: the sprites in last frame's order, as offsets into the OAM; the word below the keys after them (gb_map.h) */
 #define SPR_TALL  GB_SPR_TALL   /* 176 bytes, by a sprite's Y: 8 x 16 where its top line is (LCDC bit 2 there) */
 #define SPR_KEYS  GB_SPR_KEYS   /* 40 words being sorted: X (FFh: not on the screen), offset */
+    AT_EVEN
     .global gbv_sprites_asm
 gbv_sprites_asm:
     push si
@@ -302,7 +327,7 @@ gbv_sprites_asm:
     mov di, bp
     add bp, 2
     jmp 2f
-    .balign 2
+    AT_ODD
 4:
     mov [SPR_KEYS + di], dx
     sub di, 2
@@ -316,6 +341,7 @@ gbv_sprites_asm:
     cmp si, 40
     jb 1b
     jmp 7f
+    AT_EVEN
 5:
     mov bx, cx
     mov [SPR_ORDER + bx], dl
@@ -326,6 +352,7 @@ gbv_sprites_asm:
     xor si, si
     mov bx, cx
     jmp 9f
+    AT_EVEN
 8:
     mov al, [SPR_KEYS + si]
     mov [SPR_ORDER + bx], al
@@ -352,6 +379,7 @@ gbv_sprites_asm:
     mov ah, cs:[spr_attr + si]
     pop si
     jmp .Lspr_attr
+    AT_EVEN
 .Lspr_cgb:
     // the Color's flags: palette (0-2) as WS palette 8 + it, the flips
     // (5, 6) as the WS's (6, 7), behind the background (7) as not in
@@ -381,6 +409,7 @@ gbv_sprites_asm:
     stosw
     inc dx
     jmp 8f
+    AT_EVEN
 7:
     // 8 x 16: the even tile on top, the odd one below; the other way
     // round when flipped upside down
@@ -740,6 +769,7 @@ gbv_tq_copy_asm:
 #define LINE_MC 114
 #define FRAME_MC 17556
 #define VBL_MC (144 * 114 + 1)
+    AT_EVEN
     .global gbf_sched_asm
 gbf_sched_asm:
     xor al, al
@@ -798,6 +828,7 @@ gbf_sched_asm:
     pop si
     mov al, 1
     IA16_RET
+    AT_ODD
 sched_any:
     push si
     push di
@@ -845,6 +876,7 @@ sched_any:
     mov ax, dx
     add ax, 63
     jmp 2f
+    AT_EVEN
 1:
     cmp cl, 143
     jae 2f
@@ -1107,6 +1139,7 @@ sched_timer:
 .Levt4\@:
     mov [gbf_tim_last], dx
 .endm
+    AT_EVEN
     .global gbf_event_asm
 gbf_event_asm:
     xor al, al
@@ -1157,6 +1190,7 @@ gbf_event_asm:
 5:
     mov [gbf_stat_done], bx
     jmp gbf_sched_asm
+    AT_EVEN
 ev_m0:
     // Mode 0's interrupt asked for (a program that sets the scroll at
     // every line), with or without mode 1's and LYC's; mode 2's, or mode
@@ -1217,6 +1251,7 @@ ev_m0:
  * byte for a tile below 128: the 8800h numbering); gbc_dma_m1: bytes as
  * the attributes (the entry's high byte, its bit 0 kept)
  */
+    AT_ODD
     .global gbc_dma_pat
 gbc_dma_pat:
     mov byte ptr ss:[gbv_pat_dirty], 1  // (gb_video.c, sprites: patterns written)
@@ -1282,6 +1317,7 @@ gbc_dma_m0:
 
 // gbc_dma_c0, gbc_dma_c1: as gbc_dma_m0, gbc_dma_m1, nothing written:
 // AX 1 if an entry would change, else 0 (gb_video.c, gbv_mp_at)
+    AT_ODD
     .global gbc_dma_c0
 gbc_dma_c0:
     mov bx, sp
@@ -1321,6 +1357,7 @@ gbc_dma_c0:
     pop ds
     IA16_RET 0x2
 
+    AT_EVEN
     .global gbc_dma_c1
 gbc_dma_c1:
     mov bx, sp
@@ -1526,6 +1563,9 @@ gbv_copy32:
  * In C a sprite with a new pattern took some 600 cycles, and Donkey Kong
  * Country has 28 of them in every frame of a level.
  */
+    AT_EVEN
+.Lsk_new_j:
+    jmp .Lsk_new                // (too far for the loop's first two jumps: patch 515)
     .global gbv_spr_copies
 gbv_spr_copies:
     push si
@@ -1547,10 +1587,10 @@ gbv_spr_copies:
     mov bl, [bx + GB_SPR_SLOT]
     xor bh, bh                  // its place among the copies, if it has one
     cmp bl, GB_SPR_COPIES
-    jae .Lsk_new
+    jae .Lsk_new_j
     shl bx, 1
     cmp [bx + gbv_spr_owner], bp
-    jne .Lsk_new
+    jne .Lsk_new_j
     shr bx, 1
     mov cx, bx
     and cl, 7
@@ -1614,6 +1654,7 @@ gbv_spr_copies:
     mov byte ptr [bx + GB_SPR_HASH], 0xFF
     call .Lsk_copy
     jmp .Lsk_use
+    AT_EVEN
 .Lsk_move:
     // ... in one it may be showing: that place is no tile's now
     mov bx, cx
@@ -1654,6 +1695,7 @@ gbv_spr_copies:
     jmp .Lsk_out
 // the tile BP's planes 0 and 1 to the copies' place CX, planes 2 and 3
 // clear (as gbv_copy32); AX lost
+    AT_EVEN
 .Lsk_copy:
     push si
     push di
@@ -1788,6 +1830,7 @@ gbv_spr_twin:
  * not in taken (a bit each, GB_SPR_COPIES of them) have no owner and no
  * known hash from here - gb_video.c, sprites()
  */
+    AT_ODD
     .global gbv_spr_forget
 gbv_spr_forget:
     push si
@@ -1854,6 +1897,7 @@ gbv_spr_free:
     IA16_RET
 // (the same from gbv_spr_copies: AL, DX and CL as the function's; AX, BX,
 // CX, DX lost)
+    AT_EVEN
 .Lfr_near:
     push si
     push di
@@ -1886,6 +1930,7 @@ gbv_spr_free:
     sub dh, 8
     jnz .Lfr_piece
     jmp .Lfr_none
+    AT_EVEN
 .Lfr_part:
     mov cx, di
     and cl, 7
@@ -1922,11 +1967,13 @@ gbv_spr_free:
 .Lfr_none:
     mov di, GB_SPR_COPIES
     jmp .Lfr_out
+    AT_EVEN
 .Lfr_in:
     shr al, 1
     jnc .Lfr_out
     inc di
     jmp .Lfr_in
+    AT_EVEN
 .Lfr_out:
     mov ax, di
     pop di
@@ -1943,6 +1990,7 @@ gbv_spr_free:
  * line. n's high byte: the first line with such tiles, the sprites above
  * it passed over (0: none are).
  */
+    AT_EVEN
     .global gbv_pri_spr
 gbv_pri_spr:
     push si
@@ -1965,7 +2013,7 @@ gbv_pri_spr:
     mov ch, [di + 8]
 .Lps_loop:
     test byte ptr [si + 1], 0x20
-    jz .Lps_next                // (behind already)
+    jz .Lps_next_j              // (behind already)
     mov ax, [si + 2]            // AL = Y, AH = X
     add al, 4                   // the piece's middle line
     cmp dh, 56
@@ -2014,6 +2062,9 @@ gbv_pri_spr:
     sub al, [di + 4]
     and bl, 0x40
     jmp .Lps_cell
+.Lps_next_j:
+    jmp .Lps_next               // (too far for the loop's first jump: patch 515)
+    AT_EVEN
 .Lps_bg:
     add ah, bh
     add al, [di + 3]            // (SCY)

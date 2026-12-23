@@ -36,6 +36,12 @@ the plugin's own - the runs of bytes that differ, the long ones listed: a
 block one region has not; and every region's table: its places into the
 last segment). GBRUN_OAMSAME=1: how many times
 the sprites are rebuilt with the OAM unchanged.
+GBRUN_LAND=file (with GBRUN_HW): every place a jump, a call or a return
+lands on outside the translated code, with how often, from GBRUN_PROF_FROM
+- for gbpar.py, which says where the assembly's stretches are better
+started at an even or an odd address. GBRUN_LONGJ=1: the conditional jumps
+the assembler made long (gbrelax.py) that are come to, with how often and
+how often their short jump is taken.
 Prints, at the end and every 75 frames: Game Boy frames shown, and
 instructions (or cycles) run a Game Boy frame; with GBRUN_CYCLES, where
 the cycles went."""
@@ -437,6 +443,8 @@ def h_sd(uc, addr, size, name):
                 uc.mem_write(syms['st_req'], b'\x01')
             if CYCLES and g == PROF_FROM:
                 prof.clear(); hot.clear(); (CALLS.clear() if CALLS is not None else None); fhot.clear(); fcnt.clear(); prof_gb0[0] = g
+                if LJ is not None: LJ.clear()
+                if LAND is not None: LAND.clear()
                 if callers is not None: callers.clear()
             if g >= FRAMES: st['stop'] = True; uc.emu_stop()
         return
@@ -597,6 +605,28 @@ if CYCLES:
     if os.environ.get('GBRUN_WRTHIST'):
         import atexit
         atexit.register(lambda: print('WRTHIST', ' '.join('%04X:%d' % kv for kv in wrthist.most_common(24))))
+    LJ = {} if os.environ.get('GBRUN_LONGJ') else None; lj_prev = [None, None]
+    LAND = collections.Counter() if os.environ.get('GBRUN_LAND') else None
+    if LAND is not None:
+        import atexit
+        def _land():
+            fr = max(1, st['gbframes'] - int(os.environ.get('GBRUN_PROF_FROM', '0')))
+            with open(os.environ['GBRUN_LAND'], 'w') as f:
+                f.write('frames %d\n' % fr)
+                for (k, a), v in sorted(LAND.items()): f.write('%s %X %d\n' % (k, a, v))
+        atexit.register(_land)
+    # (every label of the routines, not only s_: gbrelax.py's names)
+    _al = sorted((v - syms['drc_stubs'], k) for k, v in syms.items() if 'drc_stubs' in syms and syms['drc_stubs'] <= v < syms['drc_stubs_end'] and not k.endswith(('!', '&')) and not k.startswith(('.', '$')))
+    alab_at = [x[0] for x in _al]; alab_names = [x[1] for x in _al]
+    if LJ is not None:
+        import atexit
+        def _lj():
+            fr = max(1, st['gbframes'] - int(os.environ.get('GBRUN_PROF_FROM', '0')))
+            tot = sum(v[1] for v in LJ.values())
+            print('long conditional jumps: %d places come to; their short jumps taken %.1f times a frame (4 cycles each: %.0f a frame)' % (len(LJ), tot / fr, 4 * tot / fr))
+            for k, v in sorted(LJ.items(), key=lambda kv: -kv[1][1])[:40]:
+                print('   %-28s come to %8.1f a frame, going on %8.1f' % (k, v[0] / fr, v[1] / fr))
+        atexit.register(_lj)
     HOT = bool(os.environ.get('GBRUN_HOT'))     # GBRUN_HOT=1: the blocks most cycles are spent in
     hot = collections.Counter(); hcnt = collections.Counter()
     FUNC = os.environ.get('GBRUN_FUNC')     # GBRUN_FUNC=name: that function's instructions by cycles
@@ -628,6 +658,13 @@ if CYCLES:
             if code[0] not in (0xF2, 0xF3): ccache[code] = k
         c, ex, fl = k
         if addr != jst[1]:
+            if LAND is not None and (jst[0] or jst[3]):
+                # GBRUN_LAND=file: every place a jump, a call or a return lands on outside the translated code, with how often
+                # (R offset: in the routines copied to each bank of code; F address: the plugin's own code)
+                if 0x50000 <= addr < 0xD0000:
+                    if (addr & 0xFFFF) < stubs_n: LAND['R', addr & 0xFFFF] += 1
+                    else: LAND['T', addr & 1] += 1
+                else: LAND['F', addr] += 1
             if jst[0]: c += jst[0]
             if HW and (jst[0] or jst[3]) and addr & 1: c += 1
         if KIND is not None:
@@ -656,6 +693,21 @@ if CYCLES:
         cyc[0] += c
         w = where(addr)
         prof[w] += c
+        if LJ is not None:
+            # GBRUN_LONGJ=1: the conditional jumps the assembler made long (jcc +3; jmp near): how often each is come to, and how
+            # often its short jump is taken (the way that goes on, 4 cycles more than a short jump not taken would be)
+            if lj_prev[0] is not None:
+                if addr == lj_prev[0] + 5: LJ[lj_prev[1]][1] += 1
+                lj_prev[0] = None
+            if 0x70 <= code[0] <= 0x7F and len(code) == 2 and code[1] == 3 and w != 'translated code' and uc.mem_read(addr + 2, 1)[0] == 0xE9:
+                if w[:7] == 'routine':
+                    o = addr & 0xFFFF; i = bisect.bisect_right(stub_at, o) - 1; key = '%s+%X' % (stub_names[i], o - stub_at[i])
+                    j = bisect.bisect_right(alab_at, o) - 1
+                    if j >= 0: key = '%s+%X' % (alab_names[j], o - alab_at[j])
+                else:
+                    j = bisect.bisect_right(lab_at, addr) - 1; key = '%s+%X' % (lab_names[j], addr - lab_at[j]) if j >= 0 else '%05X' % addr
+                LJ.setdefault(key, [0, 0])[0] += 1
+                lj_prev[0] = addr; lj_prev[1] = key
         if w == 'translated code' and HOT: hot[addr] += c; hcnt[addr] += 1
         if w == FUNC: fhot[addr] += c; fcnt[addr] += 1
         if CALLS is not None and addr in fstart: CALLS[w] += 1

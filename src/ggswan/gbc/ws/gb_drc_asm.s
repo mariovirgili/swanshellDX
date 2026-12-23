@@ -29,6 +29,23 @@
     jb \tgt
 .Lwm\@:
 .endm
+// AT_EVEN, AT_ODD: what follows starts at an even or at an odd address, by
+// a byte never run before it when one is needed - so only where nothing
+// falls into what follows: after a jmp or a ret. A jump, a call or a
+// return to an odd address takes the console a cycle more than one to an
+// even address, and where a stretch of code starts decides which of the
+// places jumped to in it are even. host/gbpar.py counts the landings of
+// the simulator's runs in each stretch and says which start is the
+// better one (patch 515); after a change that moves code inside a
+// stretch, run it again. (The routines' addresses are counted from
+// drc_stubs: they run at the start of each bank of translated code.)
+.macro AT_EVEN
+    .balign 2, 0x90
+.endm
+.macro AT_ODD
+    .balign 2, 0x90
+    nop
+.endm
 #include "gb_drc.h"
 
     .arch   i186
@@ -66,6 +83,7 @@ gbd_leave:
    start (gb_drc.h: ST_*) ---- */
 
     .section .fartext.gbdrc, "ax"
+    AT_EVEN
     .global drc_stubs
 drc_stubs:
     .byte 0xE9
@@ -168,8 +186,6 @@ drc_stubs:
     .word s_fill4 - . - 2
     .byte 0xE9
     .word s_fill4s - . - 2
-    nop                         // (8 bytes added: what follows at the addresses' parity it had)
-    nop
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -203,10 +219,13 @@ s_dyn_first_c:
 // (The cycles left come in DI and stay there: translated code does not
 // put them in gbf_cyc for this - gb_drc.c, cyc_store. ES holds them while
 // DI is the index; only the ways that go further write gbf_cyc.)
+.Ls_exit_time_j:
+    jmp s_exit_time             // (too far for the jump below: patch 515)
+    AT_EVEN
 s_exit_dyn:
     test di, di
 s_exit_dyn_f:
-    jle s_exit_time
+    jle .Ls_exit_time_j
 s_lookup:
     // first the two small tables in the internal RAM (512 places each,
     // by the address' low bits; filled below): the first ROM area's has
@@ -222,6 +241,7 @@ s_lookup:
     mov si, di
     mov di, es
     jmp far ptr [si + DRC_RC0 + 4]
+    AT_EVEN
 4:
     test si, si
     js 6f
@@ -237,9 +257,11 @@ s_lookup:
     mov si, di
     mov di, es
     jmp far ptr [si + DRC_RCX + 4]
+    AT_EVEN
 6:
     mov [gbf_cyc], es
     jmp s_lookup_ram
+    AT_EVEN
 5:
     mov [gbf_cyc], es
     // the blocks' table: its first place for the address
@@ -264,6 +286,7 @@ s_lookup:
     and bx, GB_RC_MASK
     add bx, DRC_RCX
     jmp 2f
+    AT_EVEN
 1:
     xor di, [drc_hash0]
     and di, 8191
@@ -303,12 +326,12 @@ s_lookup:
 // as the code runs are left out). Anything else is the dispatcher's.
 // (Donkey Kong Land, R-Type II and Race Drivin' go through code in RAM
 // tens of times a frame; each was a round through C.)
+    AT_EVEN
 s_lookup_ram:
     // (at the speed the blocks are not for, the first form's key is
     // BFFFh, gb_drc.c: the dispatcher's)
     cmp byte ptr [drc_kodd + 1], 0
     jne 9b
-    nop                         // (the routines' size even)
     cmp si, 0xC000
     jb 9b
     mov di, si
@@ -379,7 +402,7 @@ s_lookup_ram:
     inc cx
     shl cx, 1
     jmp 2f
-    nop                         // (never run: the routines after this one stay at even or odd addresses as they were, an odd one being a cycle more at every jump to it)
+    AT_EVEN
 5:
     dec si
     dec di
@@ -419,6 +442,7 @@ s_lookup_ram:
     pop bx
     pop ax
     jmp 9b
+    AT_EVEN
 .Llr_bank:
     // (patch 509) All of it in a mapped bank of the work RAM, D000h-
     // DFFFh: the bytes are in the bank's segment (gbc_wseg), at the
@@ -481,7 +505,7 @@ s_lookup_ram:
     jmp .Ls_exit_ei_done
 .Ls_exit_ei_slow:
     jmp s_exit_slow
-    nop                         // (never run: the routines after this at the addresses' parity they had)
+    AT_EVEN
 s_exit_time:
     mov [gbf_cyc], di
     mov [gb + GB_PC], si
@@ -497,7 +521,7 @@ s_exit:
     jne .Ls_exit_ei
 .Ls_exit_ei_done:
     cmp byte ptr [drc_interp], 0
-    jne s_exit_slow
+    jne .Ls_exit_slow_j         // (by the jump below: s_exit_slow is too far for this one, patch 515)
 s_exit_top:
     cmp word ptr [gbf_cyc], 0
     jle s_exit_event
@@ -514,6 +538,7 @@ s_exit_top:
 // program with an interrupt at every line (G-ZERO's road, Cave Noire's
 // screen) spent half its time between here and C.
 // (Here, for the jumps to and from it to be short ones.)
+    AT_EVEN
 .Ls_exit_m0:
     mov si, [gbf_ev_pos]
     cmp si, [gbf_m0_pos]
@@ -571,6 +596,7 @@ s_exit_evdone:
     jmp s_exit_event
 2:
     jmp s_exit_slow
+    AT_EVEN
 1:
     mov byte ptr [gb + GB_HALTED], 0
     dec word ptr [gbf_cyc]
@@ -611,12 +637,14 @@ s_exit_irq:
     jle s_exit_slow
     mov di, [gbf_cyc]
     jmp s_lookup
+    AT_EVEN
 s_exit_none:
     mov ax, di
 .Ls_exit_noirq:
     mov si, [gb + GB_PC]
     mov di, [gbf_cyc]
     jmp s_lookup
+    AT_EVEN
 s_exit_c:
     mov ax, di
 s_exit_slow:
@@ -796,6 +824,7 @@ vram_map_wr:
 // entries of a DMA waiting: what vram_map_wr does above from its label 5,
 // for the address in SI (9800h-9FFFh) and the byte in drc_tmp, and back
 // to the block as s_wrt goes back
+    AT_EVEN
 wrt_map_att:
     push ax
     push bx
@@ -821,6 +850,7 @@ wrt_map_att:
     inc ch                      // (the map: bit 0, 9800h's; bit 1, 9C00h's)
     or [gbv_pri_any], ch
     jmp .Lwma_entry
+    AT_EVEN
 .Lwma_clear:
     not ch
     and [bx + GB_BGPRI], ch
@@ -843,6 +873,7 @@ wrt_map_att:
     jmp si
 
 // AL = the byte at SI (AH and the rest kept; the V30MZ's flags not)
+    AT_EVEN
 s_rd:
     cmp si, 0x8000
     jae 1f
@@ -851,18 +882,21 @@ s_rd:
     mov es, [drc_segtab]
     mov al, es:[si]
     ret
+    AT_EVEN
 0:
     mov es, [drc_segtab + 2]
     mov al, es:[si]
     ret
+.Lrd_vram_j:
+    jmp vram_rd                 // the video memory
+    AT_EVEN
 1:
     cmp si, 0xFE00
     jae 3f
     cmp si, 0xC000
     jae 2f
     cmp si, 0xA000
-    jae 7f
-    jmp vram_rd                 // the video memory
+    jb .Lrd_vram_j              // (the jump taken is the video memory's, not the cartridge RAM's: patch 515)
 7:
     // the cartridge's RAM: behind the RAM window when it is plain RAM
     // and enabled (gb_main.c: gbf_plat_map), or C
@@ -878,6 +912,7 @@ s_rd:
     mov byte ptr [drc_cart_req], 1
 6:
     ret
+    AT_EVEN
 2:
     cmp si, 0xE000
     jb 5f
@@ -886,12 +921,14 @@ s_rd:
     WMAPPED si, .Lrd_wm
     mov al, [si - GB_OFS]
     ret
+    AT_EVEN
 .Lrd_wm:
     push es
     mov es, [gbc_wseg]
     mov al, es:[si]
     pop es
     ret
+    AT_EVEN
 3:
     cmp si, 0xFF80
     jae 5b                      // the high RAM, IE
@@ -928,6 +965,7 @@ s_stat_e:
     cmp byte ptr [gb + GB_LCD_ON], 0
     jne s_stat
     jmp s_rd
+    AT_ODD
 s_ly_e:
     mov si, 0xFF44
     cmp byte ptr [gb + GB_LCD_ON], 0
@@ -1114,6 +1152,7 @@ wait_ends:
 // so the loop goes round once. The modes of a line: 0 at its first
 // cycle, 2 from 1, 3 from 21, 0 from 64; the vertical blank is mode 1.
 // Called in STUB_KEEP (cycles left in DI on entry and exit).
+    AT_EVEN
 s_wait_stat:
     pop si
     inc si
@@ -1122,6 +1161,7 @@ s_wait_stat:
     jne 1f
     mov si, 0xFF41
     jmp s_rd
+    AT_EVEN
 1:
     // (patch 466) The commonest wait, for the horizontal blank (round in
     // modes 2 and 3, and 1), in the line the counter is at, one of the
@@ -1218,6 +1258,7 @@ s_wait_stat:
     jl 1f
     xor di, di
     jmp .Lwst_plain_di
+    AT_EVEN
 1:
     sub di, bx
     cmp dh, 114
@@ -1696,6 +1737,7 @@ s_wait_mode:
 // gbf_io_write and gbv_reg (gb_video.c) do, without the way through C. A
 // program that changes the scroll at every line (ZAS's logo, its
 // playfield) spent a quarter of that screen's time there.
+    AT_EVEN
 s_vreg:
     pop di
     add di, 2
@@ -1755,6 +1797,7 @@ s_vreg:
     mov [bx], al
     pop bx
     ret
+    AT_EVEN
 8:
     pop dx
     pop ax
@@ -1973,6 +2016,7 @@ cyc_off:
     ret
 // CX bytes from DS:SI to ES:DI: as they are, or (copy_pat) into the WS
 // tiles' planes 0 and 1, a pair of bytes then 2 bytes skipped
+    AT_EVEN
 copy_movs:
     ss cmp byte ptr [copy_pat], 0
     jne 1f
@@ -2002,6 +2046,7 @@ copy_movs:
     jmp 3f
     // (the Color: each row's planes 0 and 1 done, its plane 3 = NOT
     // (plane 0 OR plane 1), the solid layer, gb_video.c)
+    AT_EVEN
 5:
     movsb
     test di, 1
@@ -2026,13 +2071,14 @@ copy_movs:
     ret
 // AX bytes from SI to DI (the Game Boy's addresses); CF if they are not
 // all where this can be done (nothing copied then). BX, CX, DX, AX kept
+    AT_EVEN
 copy_do:
     push cx
     push ax
     mov cx, ax
     mov ax, di
     add ax, cx                  // (the end)
-    jc 8f
+    jc .Lcopy_no
     mov byte ptr [copy_pat], 0
     mov [copy_dseg], ss
     // (to the patterns, 8000h-97FFh: GB byte N at GB_TILES + 2N - (N & 1)
@@ -2054,6 +2100,14 @@ copy_do:
     mov byte ptr [copy_pat], 1
     mov byte ptr [gbv_pat_dirty], 1     // (gb_video.c, sprites: patterns written)
     jmp 9f
+.Lcopy_no:
+    // (8 below, here too: that one is too far for the jumps of this half,
+    // each of which was a jump taken on the way that goes on - patch 515)
+    pop ax
+    pop cx
+    stc
+    ret
+    AT_EVEN
 6:
     // (to D000h-DFFFh with the work RAM's banks mapped: gbc_wseg, the
     // address as the offset)
@@ -2066,32 +2120,34 @@ copy_do:
     mov ax, [gbc_wseg]
     mov [copy_dseg], ax
     jmp 9f
+    AT_EVEN
 6:
     // (patch 463: the cartridge's RAM when it is plain RAM, as s_fill0)
     cmp di, 0xA000
-    jb 8f
+    jb .Lcopy_no
     cmp di, 0xC000
     jae 6f
     cmp ax, 0xC000
-    ja 8f
+    ja .Lcopy_no
     cmp byte ptr [drc_ram_ok], 1
-    jne 8f
+    jne .Lcopy_no
     mov ax, [drc_ram_seg]
     mov [copy_dseg], ax
     jmp 9f
+    AT_EVEN
 6:
     cmp ax, [gbc_wtop]
     jbe 1f
     cmp di, 0xFF80
-    jb 8f
+    jb .Lcopy_no
     cmp ax, 0xFFFF
-    ja 8f
+    ja .Lcopy_no
 1:
     sub di, GB_OFS
 9:
     mov ax, si
     add ax, cx
-    jc 8f
+    jc .Lcopy_no
     // (from D000h-DFFFh with the work RAM's banks mapped: gbc_wseg, the
     // address as the offset - Crystalis copies its rows from there)
     cmp byte ptr [gbc_wmap], 0
@@ -2102,6 +2158,7 @@ copy_do:
     ja 10f
     mov ax, [gbc_wseg]
     jmp 5f
+    AT_EVEN
 10:
     cmp si, 0x8000
     jb 3f
@@ -2115,6 +2172,7 @@ copy_do:
     jne 8f
     mov ax, [drc_ram_seg]
     jmp 5f
+    AT_EVEN
 11:
     cmp ax, [gbc_wtop]
     jbe 2f
@@ -2128,6 +2186,7 @@ copy_do:
     cld
     call copy_movs
     jmp 7f
+    AT_EVEN
 3:
     // from the ROM: one of its two areas, through its segment
     cmp si, 0x4000
@@ -2136,6 +2195,7 @@ copy_do:
     ja 8f
     mov ax, [drc_segtab]
     jmp 5f
+    AT_EVEN
 4:
     cmp ax, 0x8000
     ja 8f
@@ -2394,6 +2454,7 @@ s_p1:
     pop bx
     ret
 
+    AT_EVEN
 s_rdt:
     push ax
     call s_rd
@@ -2416,6 +2477,7 @@ s_wrv:
     call vram_pat_wr
     pop ax
     ret
+    AT_EVEN
 wrv_other:
     push bp
     mov bp, sp
@@ -2473,11 +2535,12 @@ wrt_pat_late:
 // STUB_KEEP. Every other way puts them in gbf_cyc first - it uses DI, and
 // what it calls reads gbf_cyc - and comes back through 9, which takes
 // them from there.)
+    AT_EVEN
 wrt_rest:
     cmp si, 0xC000
     jae wrt_high
     cmp si, 0xA000
-    jae wrt_cart                // (a program with its variables in the cartridge's RAM)
+    jae .Lwrt_cart_j            // (a program with its variables in the cartridge's RAM)
     cmp si, 0x8000
     jb .Lwrt_low_j
     // (9800h-9FFFh: the maps, kept as screen 2's entries only;
@@ -2511,9 +2574,11 @@ wrt_rest:
     jmp si
 .Lwrt_low_j:
     jmp .Lwrt_low               // (too far now for the jump above)
+    AT_EVEN
 .Lwrt_map_att_j:
     jmp wrt_map_att
-    nop                         // (never run: the routines after this at the addresses' parity they had)
+.Lwrt_cart_j:
+    jmp wrt_cart                // (too far for the jump above: patch 515)
 .Lwrt_map_b:
     // (9C00h's map)
     mov ah, [si + GB_MAP2 + 0x0800 + 1]
@@ -2535,6 +2600,7 @@ wrt_rest:
     pop si
     add si, 2
     jmp si
+    AT_EVEN
 wrt_high:
     cmp si, 0xFE00
     jae 3f
@@ -2542,6 +2608,7 @@ wrt_high:
     jb 2f
     sub si, 0x2000
 2:
+.Lwrt_ram:
     push ax
     mov al, [drc_tmp]
     WMAPPED si, .Lwrt_wm
@@ -2551,12 +2618,14 @@ wrt_high:
     pop si
     add si, 2
     jmp si
+    AT_EVEN
 .Lwrt_wm:
     push es
     mov es, [gbc_wseg]
     mov es:[si], al
     pop es
     jmp .Lwrt_wm_done
+    AT_EVEN
 9:
     pop si
     add si, 2
@@ -2582,6 +2651,7 @@ wrt_high:
 .Lwrt_mbc_save:
     mov [gbf_cyc], di
     jmp 6f
+    AT_EVEN
 3:
     cmp si, 0xFF80
     jb 8f
@@ -2610,9 +2680,12 @@ wrt_high:
     mov [GB_IE], al
     pop ax
     jmp .Lwrt_ret_di
+.Lwrt_oam_j:
+    jmp .Lwrt_ram               // (too far for the jump below: patch 515)
+    AT_EVEN
 8:
     cmp si, 0xFF00
-    jb 2b                       // the OAM
+    jb .Lwrt_oam_j              // the OAM
     // an I/O register written through a pointer: the sound's (FF10h-
     // FF3Fh) are kept as written, with a channel's start remembered
     // (gbf_hw.c: gbf_trig), and SCY, SCX, BGP, OBP0, OBP1, WY, WX
@@ -2645,6 +2718,7 @@ wrt_trig:
 wrt_snd_done:
     pop ax
     jmp .Lwrt_ret_di
+    AT_EVEN
 .Lwrt_io_save:
     mov [gbf_cyc], di
     jmp 6f
@@ -2706,6 +2780,8 @@ wrt_tq_new:
     mov di, ax
     mov al, [drc_tmp]
     jmp wrt_pat
+.Lwrt_lyc_no:
+    jmp .Lwrt_mbc               // (C's: too far for wrt_lyc's four jumps, patch 515)
 // LYC with the LCD on and no interrupt asked for at a mode (its own
 // only, or none), no event due and no serial transfer: gbf_hw.c's
 // gbf_io_write, GB_LYC, here. (A program with an interrupt at every
@@ -2713,13 +2789,13 @@ wrt_tq_new:
 // a frame.)
 wrt_lyc:
     cmp byte ptr [gb + GB_LCD_ON], 0
-    je 6f
+    je .Lwrt_lyc_no
     test byte ptr [GB_IO(0x41)], 0x38
-    jnz 6f
+    jnz .Lwrt_lyc_no
     cmp byte ptr [gbf_ser_on], 0
-    jne 6f
+    jne .Lwrt_lyc_no
     cmp word ptr [gbf_cyc], 0
-    jle 6f
+    jle .Lwrt_lyc_no
     push ax
     push bx
     push cx
@@ -2743,6 +2819,7 @@ wrt_lyc:
     je 3f
     mov bl, 0
     jmp 3f
+    AT_EVEN
 1:
     test ah, ah
     jnz 3f
@@ -2839,6 +2916,7 @@ wrt_lyc:
     stc
     ret
 .endm
+    AT_EVEN
 s_unr_de:
     UNR_RUN dx, dl
 s_unr_bc:
@@ -2910,6 +2988,7 @@ cpd_touch_bg:
 // the block (gb_drc.c: LDH (69h), A and LD (C), A when C was 69h or 6Bh as
 // it was translated): the color's byte, and the index's increment. All
 // kept but the V30MZ's flags
+    AT_EVEN
 s_cpd:
     push ax
     push bx
@@ -2924,6 +3003,7 @@ s_cpd:
     mov [gbc_bcp + bx], al
     or byte ptr [gbc_pal_dirty], 1
     jmp 2f
+    AT_EVEN
 1:
     cmp [gbc_ocp + bx], al
     je 2f
@@ -2942,13 +3022,16 @@ s_cpd:
     pop ax
     ret
 
+.Lwrt_vs00_j:
+    jmp .Lwrt_vs00              // (too far for the jump below: patch 515)
+    AT_EVEN
 wrt_vsame:
     // (the Color's registers written most, here and not through C:
     // the palettes' data with the index's increment, their indexes, the
     // video memory's bank, the work RAM's bank when mapped. Link's
     // Awakening DX: some 130 a frame, 200 cycles each through gbd_write)
     cmp byte ptr [gb_cgb], 0
-    je .Lwrt_vs00
+    je .Lwrt_vs00_j
     cmp si, 0xFF68
     jb .Lwrt_cgb_vbk
     cmp si, 0xFF6C
@@ -2969,6 +3052,7 @@ wrt_vsame:
     mov [gbc_bcp + bx], al
     or byte ptr [gbc_pal_dirty], 1
     jmp 2f
+    AT_EVEN
 1:
     cmp [gbc_ocp + bx], al
     je 2f
@@ -3001,7 +3085,7 @@ wrt_vsame:
     // frame. host/gbrelax.py lists the jumps made long: to run after a
     // change here)
     jmp .Lwrt_cgb_svbk
-    nop                         // (never run: the parity)
+    AT_EVEN
 .Lwrt_cgb_vbk:
     cmp si, 0xFF4F
     jne .Lwrt_cgb_dma
@@ -3015,6 +3099,7 @@ wrt_vsame:
     mov byte ptr [gbc_vofs + 1], al     // (0 or 4000h)
     pop ax
     jmp .Lwrt_ret_di
+    AT_EVEN
 .Lwrt_cgb_dma:
     // (patch 508) HDMA1-HDMA4, the DMA's source and destination: kept as
     // written and no more (gbf_hw.c, gbc_io_write) - here. A DMA is five
@@ -3030,7 +3115,6 @@ wrt_vsame:
     mov [si - GB_OFS], al
     pop ax
     jmp .Lwrt_ret_di
-    nop                         // (never run: the routines after this at the addresses' parity they had)
 .Lwrt_cgb_svbk:
     cmp si, 0xFF70
     jne .Lwrt_vs00
@@ -3048,6 +3132,7 @@ wrt_vsame:
     mov byte ptr [gbc_wseg + 1], al
     pop ax
     jmp .Lwrt_ret_di
+    AT_EVEN
 .Lwrt_vs00:
     cmp si, 0xFF45
     jne .Lwrt_vs0
@@ -3070,6 +3155,7 @@ wrt_vsame:
     je .Lwrt_ret_di
     mov [gbf_cyc], di
 6:
+.Lwrt_mbc:
     // the write that changes the second ROM area's bank, here (2000h up
     // to MBC1's and MBC3's 3FFFh or MBC5's 2FFFh; gb_main.c: gbf_plat_map)
     mov di, si
@@ -3092,15 +3178,18 @@ wrt_vsame:
     cmp al, [drc_ramg]
     pop ax
     je 9b
+.Lwrt_c_j:
     jmp 6f
+    AT_EVEN
 wrt_bank:
+    // (C's by the jump above: 6 is too far for these three - patch 515)
     cmp di, [drc_mbc_lo]
-    jb 6f
+    jb .Lwrt_c_j
     cmp di, [drc_mbc_top]
-    jae 6f
+    jae .Lwrt_c_j
     or di, [drc_mbc_or]         // (MBC2: only with the address' bit 8 set)
     test di, 1
-    jz 6f
+    jz .Lwrt_c_j
     push ax
     push dx
     mov al, [drc_tmp]
@@ -3155,6 +3244,7 @@ wrt_bank_al:
     pop dx
     pop ax
     jmp 9b
+    AT_ODD
 6:
     // the cartridge's registers or an I/O register: C (gb_drc.c:
     // gbd_write), which says whether the dispatcher is needed: 1 yes (an
@@ -3177,7 +3267,6 @@ wrt_bank_al:
     jb 9b                       // (code in the first ROM area: on)
     cmp di, 0x8000
     jae 9b                      // (and code in the RAM)
-    nop                         // (the routines' size even)
 7:
     add sp, 2
     mov [gb + GB_PC], di
@@ -3215,6 +3304,7 @@ s_bankx:
 
 // the same from a block in the first ROM area, which goes on whatever the
 // second holds: no address after the call, back at once
+    AT_EVEN
 s_bank0:
     push ax
     and al, [drc_mbc_and]
@@ -3414,6 +3504,7 @@ far_no:
 // put in view (port C0h) - from a block of the first area (the same in
 // every region) or after the block's own bytes are read. Every register
 // and the flags kept
+    AT_EVEN
 reg_switch:
     pushf
     cmp byte ptr [drc_rx_seg], 0
@@ -3473,6 +3564,7 @@ s_cwrite:
     ret
 
 // push SI on the Game Boy's stack (anywhere: the fast case is inline)
+    AT_EVEN
 s_push:
     lea di, [bp - 2]
     // (a stack in the work RAM or the high RAM: PUSH AF comes here
@@ -3487,6 +3579,7 @@ s_push:
     mov [di - GB_OFS], si
     mov bp, di
     ret
+    AT_EVEN
 2:
     cmp bp, di
     jae 3b
@@ -3550,6 +3643,7 @@ s_pop:
     mov si, [bp - GB_OFS]
     lea bp, [bp + 2]
     ret
+    AT_EVEN
 2:
     cmp bp, 0xFFFD
     jbe 3b
@@ -3651,6 +3745,7 @@ s_inc_hl:
     shr ah, 1                   // CF = C
     inc al
     jmp 1f
+    AT_EVEN
 s_dec_hl:
     push ax
     mov si, bx
@@ -3733,6 +3828,7 @@ s_fill2:
 .endm
 s_fill4:
     FILL4_LOOP 0
+    AT_ODD
 s_fill4s:
     FILL4_LOOP 1
 s_copy5:    // LD A, (HL+) / LD (DE), A / INC DE / DEC C / JR NZ
@@ -3833,7 +3929,7 @@ mp_flush:
     pop si
     ret
 
-    nop                         // (the routines' bytes are an even number - the blocks start after them: one here when they are not; Makefile.ggswan checks it)
+    AT_EVEN                     // (the routines' bytes are an even number: the blocks start after them, at even addresses - Makefile.ggswan checks it)
     .global drc_stubs_end
 drc_stubs_end:
 
