@@ -172,23 +172,40 @@ static uint8_t sg_big, sg_mag;         // sprites of 16x16, magnified
 static uint8_t sg_vx = 0xFF, sg_vy = 0xFF;
 /*
  * The whole picture (START + Y3 (Y down), as smsswan's): its 192 lines in
- * the WonderSwan's 144, one line in four left out. The WS line L shows
- * the picture's line L + L / 3: the line interrupt adds 1 to the Y scroll
- * every three lines (sg_line_entry, drc_asm.s; 47 interrupts a WS screen),
- * and the view is all of the 24 rows. A sprite keeps its height: only
- * where it is is scaled, so the pieces of a tall figure overlap by a
- * quarter. A screen may then show more different characters than there
- * are tiles (29 x 24 = 696 places, 558 tiles): the ones that find none
- * are left empty (sg_starved). Not in text mode, which has a tile for
- * each place of its 29 x 19.
+ * the WonderSwan's 144, one line in four left out - lines 3 and 7 of each
+ * character. The view is all of the 24 rows, each 6 WS lines high: a
+ * tile is made with the character's lines 0, 1, 2, 4, 5 and 6 as its
+ * first six rows (sg_sq_t, sg_sq_pack), and the line interrupt adds 2 to
+ * the Y scroll every six lines (sg_line_entry, drc_asm.s; 23 interrupts
+ * a WS screen. Until patch 513 the tiles were whole and the scroll went
+ * on by 1 every three lines: 47 interrupts, 8% of the console's time,
+ * for the same picture). A sprite keeps its height: only where it is is
+ * scaled, so the pieces of a tall figure overlap by a quarter. A screen
+ * may then show more different characters than there are tiles (29 x 24
+ * = 696 places, 558 tiles): the ones that find none are left empty
+ * (sg_starved). Not in text mode, which has a tile for each place of its
+ * 29 x 19.
+ * Which two lines of a character are left out is sg_sq_pack's alone (and
+ * sg_dirty_tiles_asm's copy of it), with sg_sq_line for the sprites:
+ * lines 1 and 5 keep the letters' middle bar ("PLAYER" reads "PLAYCR"
+ * with 3 and 7) but take the rungs off Donkey Kong's ladders.
  */
 uint8_t sg_squeeze;                    // wanted (read_keys)
 static uint8_t sg_sq;                  // as the view and the sprites are made
+uint8_t sg_sq_t;                       // as the tiles are made (sg_dirty_tiles_asm)
 volatile uint8_t sg_sq_pend, sg_sq_act;   // presented; on the WS's screen (drc_asm.s)
 // the WS line of a line of the picture, squeezed (lines 3, 7, 11... are
 // the ones left out: they give the line before)
 static inline int16_t sg_sq_line(int16_t p) {
     return p - ((p + 1) >> 2);
+}
+// a tile of the whole picture: the character's lines 4-6 to rows 3-5.
+// Row 6, shown only when a step of the scroll is served late, is then
+// the last line shown again
+static inline void sg_sq_pack(uint16_t *t) {
+    t[6] = t[8]; t[7] = t[9];
+    t[8] = t[10]; t[9] = t[11];
+    t[10] = t[12]; t[11] = t[13];
 }
 static uint8_t sg_c0, sg_c1, sg_r0, sg_r1;
 static uint8_t sg_spr_dirty = 1;
@@ -318,15 +335,20 @@ static void sg_convert(uint16_t slot, uint16_t key) {
     if (sg_m == SG_MODE_G2) {
         sg_conv_ct = (uint16_t) (0xC000u + sg_ct + ((key & sg_cmask) << 3));
         sg_conv_g2_asm((uint16_t) (uintptr_t) t, (uint16_t) (0xC000u + sg_pg + ((key & sg_pmask) << 3)));
+        if (sg_sq_t)
+            sg_sq_pack(t);
         return;
     }
     if (sg_m == SG_MODE_G1) {
         sg_g1use[key >> 8] = 1;
         sg_conv_lk = sg_vr[(sg_ct + ((key & 0xFF) >> 3)) & 0x3FFF];
         sg_conv_g1_asm((uint16_t) (uintptr_t) t, (uint16_t) (0xC000u + ((sg_g1b + (key << 3)) & 0x3FFF)));
+        if (sg_sq_t)
+            sg_sq_pack(t);
         return;
     }
 #endif
+    uint16_t *t0 = t;
     if (sg_m == SG_MODE_G2) {
         uint8_t p[8], c[8];
         _fmemcpy(p, sg_vr + sg_pg + ((key & sg_pmask) << 3), 8);
@@ -360,6 +382,8 @@ static void sg_convert(uint16_t slot, uint16_t key) {
             *t++ = (sg_plane_hi[k >> 4] & 0xF0F0) | (sg_plane_hi[k & 15] & 0x0F0F);
         }
     }
+    if (sg_sq_t)
+        sg_sq_pack(t0);
 }
 
 static void sg_pool_reset(void) {
@@ -1009,6 +1033,16 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "jnz 24b\n\t"
 
     "25:\n\t"
+        "cmpb $0, %[sq_t]\n\t"
+        "je 35f\n\t"
+        /* the whole picture (sg_sq_pack): rows 4-6 to 3-5 */
+        "pushw %%ds\n\t"
+        "popw %%es\n\t"
+        "leaw -16(%%di), %%si\n\t"
+        "subw $20, %%di\n\t"
+        "movw $6, %%cx\n\t"
+        "rep movsw\n\t"
+    "35:\n\t"
         "movw $0x1000, %%dx\n\t"
         "movw %%dx, %%es\n\t"                 /* restore ES = 0x1000 */
         "popw %%bx\n\t"                       /* restore BX = s */
@@ -1053,6 +1087,7 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
           [sg_pmask] "m" (sg_pmask),
           [sg_cmask] "m" (sg_cmask),
           [sg_kmask] "m" (sg_kmask),
+          [sq_t] "m" (sg_sq_t),
           [plane4] "i" (sg_plane4),
           [mode_g2] "i" (SG_MODE_G2)
         : "ax", "cc", "memory"
@@ -1634,9 +1669,9 @@ void line_irq(void) {
     if (sg_sq_act && l < GG_VIEW_H - 1) {
         // (a step of the whole picture: sg_line_entry does these; here
         // only if it could not)
-        uint8_t k = (uint8_t) (l + 1) / 3;
-        outportb(0x11, k);
-        k = k * 3 + 2;
+        uint8_t k = (uint8_t) (l + 1) / 6;
+        outportb(0x11, k * 2);
+        k = k * 6 + 5;
         outportb(WS_DISPLAY_LINE_IRQ_PORT, k >= GG_VIEW_H - 1 ? GG_VIEW_H : k);
         ws_int_ack(WS_INT_ACK_LINE_MATCH);
         return;
@@ -1645,7 +1680,7 @@ void line_irq(void) {
     sg_sq_act = sg_sq_pend;
     outportb(WS_SCR1_SCRL_X_PORT, sg_vx);
     outportb(0x11, sg_vy);
-    outportb(WS_DISPLAY_LINE_IRQ_PORT, sg_sq_act ? 2 : GG_VIEW_H);
+    outportb(WS_DISPLAY_LINE_IRQ_PORT, sg_sq_act ? 5 : GG_VIEW_H);
     frame_waiting = 0;
     end_done = 1;
     end_n++;
@@ -1797,14 +1832,20 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     uint8_t on = ((reg[1] | gg.vdp.reg1_frame) & 0x40) != 0;
     uint8_t redo = sg_tables();
     sg_tab_open();
+    // (the whole picture: every row, from line 0; not in text mode)
+    uint8_t sq = sg_squeeze && sg_m != 4;
+    if (sq != sg_sq_t) {
+        // (its tiles have six of a character's lines: every tile again)
+        sg_sq_t = sq;
+        sg_tab_moved = 0;
+        redo = 2;
+    }
     if (redo == 2) {
         if (sg_tab_moved)
             sg_pool_remake();
         else
             sg_pool_reset();
     }
-    // (the whole picture: every row, from line 0; not in text mode)
-    uint8_t sq = sg_squeeze && sg_m != 4;
     uint8_t view_y = sq ? 0 : gg_view_y;
     if (gg_view_x != sg_vx || view_y != sg_vy || sq != sg_sq) {
         uint8_t c0 = gg_view_x >> 3, c1 = (uint8_t) ((gg_view_x + GG_VIEW_W - 1) >> 3);

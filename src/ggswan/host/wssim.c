@@ -227,10 +227,11 @@ extern volatile uint8_t act_y[], act_sq;
 static uint8_t scr1_y(int y) {
     uint8_t v = ports[0x11];
 #ifdef GGSWAN_SG1000
-    // (sgswan's whole picture: 1 more every three lines)
+    // (sgswan's whole picture: 2 more every six lines, a row of tiles
+    // made with the six lines shown as their first rows)
     extern volatile uint8_t sg_sq_act;
     if (sg_sq_act)
-        v += y / 3;
+        v += y / 6 * 2;
 #endif
 #ifdef GGSWAN_SMS
     if (act_sq)

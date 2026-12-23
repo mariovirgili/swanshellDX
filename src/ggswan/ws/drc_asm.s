@@ -120,11 +120,15 @@ drc_helper_tramp:
 #ifdef GGSWAN_SG1000
     // sgswan, sfswan: the line interrupt. With the whole picture on the
     // screen (sg_sq_act, sg_video.inc) a step of the Y scroll inside the
-    // picture is served here: at line l (the match was set on it), k =
-    // (l + 1) / 3 is the scroll from line l + 1 on, and the next match is
-    // line 3 k + 2, or the end of the screen (144) from line 143. That
-    // line there already (this was served late): again. Anything else
-    // (no whole picture, the end of the screen): C, line_irq.
+    // picture is served here. A row of characters is 6 lines of the WS
+    // screen, its tiles made with the six lines shown as their first rows
+    // (patch 513): at line l (the match was set on it), r = (l + 1) / 6
+    // is the row from line l + 1 on and 2 r its scroll, and the next
+    // match is line 6 r + 5, or the end of the screen (144) from line
+    // 143. That line there already (this was served late): again.
+    // Anything else (no whole picture, the end of the screen): C,
+    // line_irq. zxswan's tiles are whole: there k = (l + 1) / 3 is the
+    // scroll, the next match line 3 k + 2 (47 steps a screen for 23).
     .global sg_line_entry
 sg_line_entry:
     cmp byte ptr ss:[sg_sq_act], 0
@@ -135,6 +139,7 @@ sg_line_entry:
     in al, 0x02                         // (the line being drawn)
     cmp al, 143
     jae 9f
+#ifdef GGSWAN_ZX
     // k = (l + 1) / 3 == ((l + 2) * 85) >> 8, exact for l in 0..142
     add al, 2
     mov cl, 85
@@ -145,6 +150,20 @@ sg_line_entry:
     add al, al
     add al, ah
     add al, 2                           // 3 k + 2
+#else
+    // r = (l + 1) / 6 == ((l + 1) * 171) >> 10, exact for l in 0..142
+    inc al
+    mov cl, 171
+    mul cl
+    mov al, ah
+    shr al, 2                           // al = r
+    add al, al
+    out 0x11, al                        // 2 r
+    mov ah, al
+    add al, al
+    add al, ah
+    add al, 5                           // 6 r + 5
+#endif
     cmp al, 143
     jb 2f
     mov al, 144
@@ -686,19 +705,30 @@ sg_spr_pass2_asm:
     mov si, ax
     shl si, 1
     mov cx, word ptr [sg_kind_empty + si]   // CX = empty bitmask
-    cmp byte ptr [bp + 22], 1               // big=1, mag=0, sq=0?
-    jne .Lp2_not_fast16
+    // (the jumps of a sprite that goes the short way are short ones not
+    // taken: .Lp2_general is too far for one, and the assembler makes of
+    // a conditional jump that does not reach a jump over a long one -
+    // taken, 4 cycles, by every sprite that goes on. .Lp2_general_j)
+    test byte ptr [bp + 22], 2              // mag?
+    jnz .Lp2_general_j
+    test byte ptr [bp + 22], 1              // big?
+    jz .Lp2_not_fast16
     cmp bx, 215                             // (uint16_t)x <= 215?
-    ja .Lp2_general
-    cmp dx, 135                             // (uint16_t)y <= 135?
-    ja .Lp2_general
+    ja .Lp2_general_j
     mov si, word ptr [bp + 10]              // end
     sub si, 16
     cmp di, si                              // di <= end - 16?
-    ja .Lp2_general
+    ja .Lp2_general_j
+    mov si, 8                               // SI = the lower tiles: lines down
+    test byte ptr [bp + 22], 4              // sq?
+    jnz .Lp2_fast16_sq
+    cmp dx, 135                             // (uint16_t)y <= 135?
+    ja .Lp2_general_j
+.Lp2_fast16:
     // Interior 16x16 fast path: all 4 tiles inside screen and table
     shl ax, 2                               // AX = tile = k * 4
     mov dh, bl                              // DL = y, DH = x
+    mov bx, si                              // BL = the lower tiles: lines down
     shr cx, 1
     jc .Lp2_f0
     stosw
@@ -707,7 +737,7 @@ sg_spr_pass2_asm:
     xchg ax, dx
 .Lp2_f0:
     inc ax
-    add dl, 8
+    add dl, bl
     shr cx, 1
     jc .Lp2_f1
     stosw
@@ -716,7 +746,7 @@ sg_spr_pass2_asm:
     xchg ax, dx
 .Lp2_f1:
     inc ax
-    sub dl, 8
+    sub dl, bl
     add dh, 8
     shr cx, 1
     jc .Lp2_f2
@@ -726,7 +756,7 @@ sg_spr_pass2_asm:
     xchg ax, dx
 .Lp2_f2:
     inc ax
-    add dl, 8
+    add dl, bl
     shr cx, 1
     jc .Lp2_f3
     stosw
@@ -737,11 +767,34 @@ sg_spr_pass2_asm:
 .Lp2_next:
     inc bl
     jmp .Lp2_loop
+.Lp2_general_j:
+    jmp .Lp2_general
+.Lp2_fast16_sq:
+    // (patch 513) the whole picture: the sprite at the WS line of its
+    // line y, y - ((y + 1) >> 2) (sg_sq_line), and its lower tiles 6
+    // lines down - that of y + 8 is always 6 more. All four tiles on the
+    // screen: 0 <= y, and y + 8 at line 137 or above (y <= 183). These
+    // went through .Lp2_general, tile by tile (Donkey Kong: 1,500 cycles
+    // a frame of the 9,000 the whole picture cost)
+    cmp dx, 183
+    ja .Lp2_general_j
+    mov si, dx
+    inc si
+    shr si, 2
+    sub dx, si
+    mov si, 6
+    jmp .Lp2_fast16
 .Lp2_not_fast16:
-    cmp byte ptr [bp + 22], 0               // big=0, mag=0, sq=0?
-    jne .Lp2_general
     test cl, 1
     jnz .Lp2_f3
+    test byte ptr [bp + 22], 4              // sq?
+    jz .Lp2_fast8
+    // (the whole picture: at the WS line of its line)
+    mov si, dx
+    inc si
+    sar si, 2
+    sub dx, si
+.Lp2_fast8:
     mov si, dx
     add si, 7
     cmp si, 151                             // wy <= -8 || wy >= 144?
