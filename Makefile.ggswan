@@ -202,6 +202,14 @@ ifeq ($(GBC),1)
 	$(_V)buf=$$($(NM) $(ELF) | awk '$$3 == "nilefs_gdma_scratch_buffer" { print $$1 }' | head -1); \
 	if [ -z "$$buf" ] || [ $$((0x$$buf)) -lt $$((0x8000)) ]; then \
 		echo "gbcswan: libnile's disk buffer at $$buf, below 8000h"; rm -f $(ROM); exit 1; fi
+# ... and the recompiler's routines (gb_drc_asm.s, drc_stubs to
+# drc_stubs_end) are an even number of bytes: the blocks are translated
+# from their end on, and are to start at even addresses (a NOP at the
+# routines' end makes it so; checked here since patch 506)
+	$(_V)a=$$($(NM) $(ELF) | awk '$$3 == "drc_stubs" { print $$1 }' | head -1); \
+	b=$$($(NM) $(ELF) | awk '$$3 == "drc_stubs_end" { print $$1 }' | head -1); \
+	if [ -z "$$a" ] || [ -z "$$b" ] || [ $$(( (0x$$b - 0x$$a) & 1 )) -ne 0 ]; then \
+		echo "gbcswan: the recompiler's routines from $$a to $$b, an odd number of bytes"; rm -f $(ROM); exit 1; fi
 endif
 
 $(ELF_STAGE1): $(OBJS)

@@ -93,6 +93,18 @@
 
 // the frame's changes (gb_video.c raw, gb_drc_asm.s s_vreg): 146 of 8 bytes
 #define GB_RAW      0xF800
+// The Color's palettes changed in the middle of the picture (gb_video.c,
+// cpe; patch 506), in the rows of screen 1's map below the screen (the WS
+// shows that map's rows 0-17 and never scrolls it): the frame's changes,
+// 56 of 10 bytes; each palette's colors at the frame's first line, 16 of
+// 4 words; by palette the line of its change still open; and 32 of the
+// Color's colors with the WS's they were made into (cgb_col)
+#define GB_CPE      0x1480
+#define GB_CPE_N    56
+#define GB_CPE_BASE 0x16B0
+#define GB_CPE_PEND 0x1730
+#define GB_CPE_CC   0x1740
+#define GB_CPE_CC_N 32
 #define GB_STACK_TOP 0xF800     // the stack: F000h-F7FFh (gb_asm.s, gb_run)
 
 // over DRC_EBUF when nothing is being translated

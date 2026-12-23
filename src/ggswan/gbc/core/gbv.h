@@ -14,6 +14,7 @@
 void gbv_reset(void);
 // an LCD register (GB_LCDC ... GB_WX) is about to become v
 void gbv_reg(uint8_t reg, uint8_t v);
+void gbv_cpal_touch(uint8_t p, uint8_t line);   // (the Color: a byte of palette p, 0-15, about to change, shown from that line)
 // the video memory (off: 0-1FFFh): gbcswan keeps it in the WS's own form
 // only (gb_map.h)
 uint8_t gbv_vram_get(uint16_t off);

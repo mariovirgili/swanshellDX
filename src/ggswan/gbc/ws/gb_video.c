@@ -351,9 +351,22 @@ void gb_vblank_irq(void) {
     WS_DISPLAY_COLOR_MEM(4)[1] = *(const uint16_t __far*) (l + 10);
     WS_DISPLAY_COLOR_MEM(4)[2] = *(const uint16_t __far*) (l + 12);
     WS_DISPLAY_COLOR_MEM(4)[3] = *(const uint16_t __far*) (l + 14);
-    gbv_split_ptr = list_shown + 16;
+    // (the Color's palettes changed in the picture, as they are at its
+    // first line: cpe)
+    // (line 0, which no other entry has: the list's last one is only
+    // its FFh, over what an older list had there)
+    l += 16;
+    while (!l[0] && l[9] == 0xFE) {
+        uint16_t *w = (uint16_t*) *(const uint16_t __far*) (l + 2);
+        if (l[1] & 1) w[8] = *(const uint16_t __far*) (l + 4);
+        w[1] = *(const uint16_t __far*) (l + 6);
+        w[2] = *(const uint16_t __far*) (l + 10);
+        w[3] = *(const uint16_t __far*) (l + 12);
+        l += 16;
+    }
+    gbv_split_ptr = FP_OFF(l);
     // (a list for two runs has bit 7 set in the lines of its two marks)
-    outportb(WS_DISPLAY_LINE_IRQ_PORT, shown_split != refresh_split ? 0xFF : refresh_split && l[16] != 0xFF ? l[16] & 0x7F : l[16]);
+    outportb(WS_DISPLAY_LINE_IRQ_PORT, shown_split != refresh_split ? 0xFF : refresh_split && l[0] != 0xFF ? l[0] & 0x7F : l[0]);
     ws_int_ack(WS_INT_ACK_VBLANK | WS_INT_ACK_LINE_MATCH);
 }
 
@@ -725,6 +738,159 @@ static void ips_list(void) {
     }
 }
 
+/* ---- the Color's palettes changed in the middle of the picture (patch 506) ----
+   The palettes were made the WS's once a frame, at its end: a palette
+   written while the picture is drawn showed everywhere as it was last
+   (Donkey Kong Country's title sets one or more at 9 lines of every
+   frame, from the STAT interrupt: its logo had the colors of the scene
+   below it). Now a byte about to change at a line of the picture
+   (gbv_cpal_touch: gbf_hw.c, gb_drc_asm.s) opens a change of its palette
+   at that line; the change is closed with the palette's colors as they are
+   when the palette is next changed at another line, or at the frame's end
+   (cpe), and a palette's first change of the frame keeps its colors
+   before it, the first line's (cpe_base). make_list puts them in the
+   list as entries of their own (FEh in byte 9): after the first entry
+   one for each palette with its colors at the first line, which the
+   vertical blank interrupt sets at every WS frame, then the changes at
+   their lines, which the line interrupt sets (gb_asm.s). Such a palette
+   is then the list's: cgb_palettes leaves it alone, also in the frame
+   after its last change. A change is set at its own line, not a line
+   early as the scroll: the WS reads its palettes as it draws.
+   Not with the frame in two runs (refresh_split): as before there. */
+typedef struct { uint8_t line, pal; uint16_t c[4]; } cpe_t;
+#define cpe ((cpe_t*) GB_CPE)
+#define cpe_base ((uint16_t (*)[4]) GB_CPE_BASE)
+#define cpe_pend ((uint8_t*) GB_CPE_PEND)
+uint8_t gbv_cpe_n;              // the frame's changes closed (GB_CPE_N + 1: too many, none are shown - gb_drc_asm.s asks no more)
+#define cpe_n gbv_cpe_n
+static uint8_t cpe_fix;         // frames the palettes are still to be made again whole
+static uint16_t cpe_mask;       // by palette (0-7 the background's, 8-15 the sprites'): changed in this frame's picture
+static uint16_t cpe_was;        // ... in the frame before
+static uint16_t cpe_list;       // the palettes the list made last sets itself
+static uint16_t cgb_col(const uint8_t *p);
+static void cpe_cols(uint8_t p, uint16_t *c) {
+    const uint8_t *s = p < 8 ? gbc_bcp + p * 8 : gbc_ocp + (p - 8) * 8;
+    for (uint8_t i = 0; i < 4; i++) c[i] = cgb_col(s + i * 2);
+}
+static void cpe_close(uint8_t p) {
+    if (cpe_n < GB_CPE_N) {
+        cpe_t *e = &cpe[cpe_n++];
+        e->line = cpe_pend[p];
+        e->pal = p;
+        cpe_cols(p, e->c);
+    } else {
+        cpe_n = GB_CPE_N + 1;
+    }
+    cpe_pend[p] = 0;
+}
+// a byte of palette p is about to change, and shows from that line (0:
+// from the next frame's first)
+void gbv_cpal_touch(uint8_t p, uint8_t line) {
+    if (cpe_pend[p] == line || cpe_n > GB_CPE_N) return;
+    if (cpe_pend[p]) cpe_close(p);
+    if (!line) return;
+    if (!(cpe_mask & (1u << p))) {
+        cpe_cols(p, cpe_base[p]);
+        cpe_mask |= 1u << p;
+    }
+    cpe_pend[p] = line;
+}
+static void cpe_reset(void) {
+    cpe_n = 0;
+    cpe_mask = 0;
+    memset(cpe_pend, 0, 16);
+}
+static void cpe_put(uint8_t __far *o, uint8_t line, uint8_t p, const uint16_t *c, uint8_t first) {
+    o[0] = line;
+    o[1] = (p < 8) | first << 1;    // (bit 0: color 0 too, as its palette's color 8 - the solid layer; bit 1: the vertical blank's)
+    *(uint16_t __far*) (o + 2) = 0xFE00 + ((uint16_t) p << 5);
+    *(uint16_t __far*) (o + 4) = c[0];
+    *(uint16_t __far*) (o + 6) = c[1];
+    o[8] = 0;
+    o[9] = 0xFE;
+    *(uint16_t __far*) (o + 10) = c[2];
+    *(uint16_t __far*) (o + 12) = c[3];
+    *(uint16_t __far*) (o + 14) = 0;
+}
+// the frame's changes into the list just made (its window open, out its
+// end): returns the palettes the list sets
+static uint16_t cpe_merge(void) {
+    uint16_t all = cpe_mask | cpe_was;
+    if (!all) return 0;         // (most frames of most games)
+    for (uint8_t p = 0; p < 16; p++)
+        if (cpe_pend[p]) cpe_close(p);
+    uint8_t ne = cpe_n, nb = 0;
+    uint16_t n0 = (out - list_made) >> 4;
+    for (uint8_t p = 0; p < 16; p++)
+        if (all & (1u << p)) nb++;
+    // (a list has room for 320 entries with the last)
+    if (refresh_split || ne > GB_CPE_N || n0 + nb + ne > 318) {
+        // (palettes the list before set are made again here, twice: that
+        // list is shown until the next vertical blank)
+        cpe_fix = 2;
+        cpe_was = 0;
+        return 0;
+    }
+    // (by line: they were closed nearly in order)
+    for (uint8_t i = 1; i < ne; i++) {
+        if (cpe[i - 1].line <= cpe[i].line) continue;
+        cpe_t t = cpe[i];
+        uint8_t j = i;
+        for (; j && cpe[j - 1].line > t.line; j--) cpe[j] = cpe[j - 1];
+        cpe[j] = t;
+    }
+    // from the end: the list's entries and the changes by line, a change
+    // after the list's entry of the same line; the first entry stays
+    uint8_t __far *l0 = LIST_W(list_made);
+    uint16_t r = n0, w = n0 + nb + ne;
+    uint8_t e = ne;
+    while (e || r > 1) {
+        uint8_t __far *d = l0 + ((w - 1) << 4);
+        if (e && (r <= 1 || cpe[e - 1].line >= l0[(r - 1) << 4])) {
+            e--;
+            cpe_put(d, cpe[e].line, cpe[e].pal, cpe[e].c, 0);
+        } else {
+            r--;
+            if (w - 1 != r) _fmemcpy(d, l0 + (r << 4), 16);
+        }
+        w--;
+    }
+    // each palette's colors at the first line: a palette with no change
+    // in this frame as it is now
+    uint8_t __far *o = l0 + 16;
+    uint16_t c4[4];
+    cpe_cols(4, c4);
+    for (uint8_t p = 0; p < 16; p++) {
+        if (!(all & (1u << p))) continue;
+        uint16_t now[4];
+        const uint16_t *c = cpe_base[p];
+        if (!(cpe_mask & (1u << p))) { cpe_cols(p, now); c = now; }
+        cpe_put(o, 0, p, c, 1);
+        if (p == 4) { c4[1] = c[1]; c4[2] = c[2]; c4[3] = c[3]; }
+        o += 16;
+    }
+    out += (uint16_t) (nb + ne) << 4;
+    // (a whole entry sets the background's palette 4's colors 1-3, the
+    // Game Boy's own palette there: as that palette is at the entry's line)
+    if (all & 0x10) {
+        for (o = l0; FP_OFF(o) != out; o += 16) {
+            if (o[9] == 0xFE) {
+                if (*(uint16_t __far*) (o + 2) == 0xFE80) {
+                    c4[1] = *(uint16_t __far*) (o + 6);
+                    c4[2] = *(uint16_t __far*) (o + 10);
+                    c4[3] = *(uint16_t __far*) (o + 12);
+                }
+            } else if (o[9] != 0xFF) {
+                *(uint16_t __far*) (o + 10) = c4[1];
+                *(uint16_t __far*) (o + 12) = c4[2];
+                *(uint16_t __far*) (o + 14) = c4[3];
+            }
+        }
+    }
+    cpe_was = cpe_mask;
+    return all;
+}
+
 static void make_list(void) {
     strip_ok = 0;
     strip_bad = 0;
@@ -800,6 +966,7 @@ again:
             win_y += to - w;
         }
     }
+    cpe_list = gb_cgb ? cpe_merge() : 0;
     LIST_W(out)[0] = 0xFF;
     if (refresh_split) ips_list();
     made_split = refresh_split;
@@ -817,34 +984,52 @@ static uint8_t last_obp0, last_obp1;
 // the sprites' as 8-15, colors 1-3 (0 is clear on the WS); the background's
 // color 0 as color 8 of its WS palette, the solid layer (gbv_solid_all).
 // Once a frame, at its end; a palette changed in the middle of the
-// picture shows as it was last.
+// picture is the lists' (cpe, above; patch 506).
 // (gbv_lcd_raw 0: through the Color's screen's colors, gb_lcd_colors.h;
 // 1: as written)
 uint8_t gbv_lcd_raw;
 static uint16_t cgb_col(const uint8_t *p) {
-    uint16_t c = p[0] | (uint16_t) p[1] << 8;
+    uint16_t c = (p[0] | (uint16_t) p[1] << 8) & 0x7FFF;
     if (gbv_lcd_raw)
         return ((c >> 1) & 0xF) << 8 | ((c >> 6) & 0xF) << 4 | ((c >> 11) & 0xF);
+    // (the colors made last, patch 506: a program that sets its palettes
+    // again every frame, or at lines of every frame, sets the same few)
+    uint8_t lo = p[0], hi = p[1] & 0x7F;
+    uint16_t *k = (uint16_t*) GB_CPE_CC + ((uint8_t) (lo ^ (lo >> 3) ^ hi ^ (hi << 2)) & (GB_CPE_CC_N - 1)) * 2;
+    if (k[0] == (c | 0x8000)) return k[1];
     uint8_t r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
     uint16_t w = 0;
-    for (uint8_t k = 0; k < 3; k++) {
-        int16_t s = lcd_mix[k][0][r] + lcd_mix[k][1][g] + lcd_mix[k][2][b];
+    for (uint8_t i = 0; i < 3; i++) {
+        int16_t s = lcd_mix[i][0][r] + lcd_mix[i][1][g] + lcd_mix[i][2][b];
         if (s < 0) s = 0;
         else if (s > LCD_MIX_MAX) s = LCD_MIX_MAX;
         w = w << 4 | lcd_out[(uint16_t) s >> 1];
     }
+    k[0] = c | 0x8000;
+    k[1] = w;
     return w;
 }
 // VIDEO > COLOR FIX: the Color's palettes made again at the frame's end
 void gbv_lcd_raw_set(uint8_t off) {
     gbv_lcd_raw = off ? 1 : 0;
+    memset((uint8_t*) GB_CPE_CC, 0, GB_CPE_CC_N * 4);
     gbc_pal_dirty = 3;
+    cpe_fix = 2;
 }
 static uint8_t cgb_bd;          // the background's palette whose color 0 is the backdrop (cgb_backdrop)
 static void cgb_palettes(void) {
+    // (cpe: after a list that set palettes itself and is not followed by
+    // one that does)
+    if (cpe_fix) {
+        cpe_fix--;
+        gbc_pal_dirty = 3;
+    }
+    // (the palettes the list just made sets: not here)
+    uint16_t held = cpe_list;
     if (gbc_pal_dirty & 1) {
         for (uint8_t p = 0; p < 8; p++)
         {
+            if (held & (1u << p)) continue;
             for (uint8_t i = 1; i < 4; i++)
                 WS_DISPLAY_COLOR_MEM(p)[i] = cgb_col(gbc_bcp + p * 8 + i * 2);
             WS_DISPLAY_COLOR_MEM(p)[8] = cgb_col(gbc_bcp + p * 8);     // (the solid layer)
@@ -853,9 +1038,11 @@ static void cgb_palettes(void) {
             cgb_p4[i] = cgb_col(gbc_bcp + (i ? 4 * 8 + i * 2 : cgb_bd * 8));
     }
     if (gbc_pal_dirty & 2)
-        for (uint8_t p = 0; p < 8; p++)
+        for (uint8_t p = 0; p < 8; p++) {
+            if (held & (0x100u << p)) continue;
             for (uint8_t i = 1; i < 4; i++)
                 WS_DISPLAY_COLOR_MEM(8 + p)[i] = cgb_col(gbc_ocp + p * 8 + i * 2);
+        }
     gbc_pal_dirty = 0;
 }
 
@@ -1525,6 +1712,7 @@ shown:
     gbv_wait();
     gb_phase = GB_PHASE_VIDEO;
     raw_first();
+    cpe_reset();
     gb_frame_keys();
     gb_phase = was;
 }
@@ -1575,6 +1763,10 @@ void gbv_reset(void) {
     outportb(WS_SPR_WIN_X1_PORT, GB_X0); outportb(WS_SPR_WIN_Y1_PORT, 0);
     outportb(WS_SPR_WIN_X2_PORT, GB_X0 + 159); outportb(WS_SPR_WIN_Y2_PORT, 143);
     obp_valid = 0;
+    memset((uint8_t*) GB_CPE, 0, 0x1800 - GB_CPE);
+    cpe_reset();
+    cpe_was = cpe_list = 0;
+    cpe_fix = 0;
     palettes();
     raw_first();
     make_list();

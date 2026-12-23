@@ -610,19 +610,25 @@ static void gbc_dma(uint8_t v) {
     gb_io[GB_HDMA1] = src >> 8; gb_io[GB_HDMA1 + 1] = src & 0xF0;
     gb_io[GB_HDMA1 + 2] = (dst >> 8) & 0x1F; gb_io[GB_HDMA1 + 3] = dst & 0xF0;
 }
+// a palette's byte about to change: its line to the picture's side
+// (gb_video.c, cpe; gb_drc_asm.s does the same)
+static void cpal_touch(uint8_t p) {
+    uint8_t line = gbf_draw_line();
+    gbv_cpal_touch(p, line < 144 ? line : 0);
+}
 void gbc_io_write(uint8_t r, uint8_t v) {
     switch (r) {
     case GB_VBK: gbc_vbk = v & 1; gbc_vofs = gbc_vbk ? 0x4000 : 0; break;
     case GB_HDMA5: gbc_dma(v); break;
     case GB_BCPD: {
         uint8_t i = gb_io[GB_BCPS] & 63;
-        if (gbc_bcp[i] != v) { gbc_bcp[i] = v; gbc_pal_dirty |= 1; }
+        if (gbc_bcp[i] != v) { cpal_touch(i >> 3); gbc_bcp[i] = v; gbc_pal_dirty |= 1; }
         if (gb_io[GB_BCPS] & 0x80) gb_io[GB_BCPS] = 0x80 | ((i + 1) & 63);
         return;
     }
     case GB_OCPD: {
         uint8_t i = gb_io[GB_OCPS] & 63;
-        if (gbc_ocp[i] != v) { gbc_ocp[i] = v; gbc_pal_dirty |= 2; }
+        if (gbc_ocp[i] != v) { cpal_touch(8 + (i >> 3)); gbc_ocp[i] = v; gbc_pal_dirty |= 2; }
         if (gb_io[GB_OCPS] & 0x80) gb_io[GB_OCPS] = 0x80 | ((i + 1) & 63);
         return;
     }

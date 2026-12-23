@@ -2702,6 +2702,68 @@ s_unr_de:
 s_unr_bc:
     UNR_RUN cx, cl
 
+// A byte of the Color's palettes about to change (BX its index, 0-63; DI
+// the cycles left, as a block has them): the line it shows from, as
+// s_vreg's (0: the next frame's first), and when its palette has no
+// change open at that line the picture's side is told (gb_video.c,
+// gbv_cpal_touch; gbf_hw.c's cpal_touch is the same through C). Patch
+// 506. All kept but the V30MZ's flags
+cpd_touch_ob:
+    cmp byte ptr [gbv_cpe_n], GB_CPE_N
+    ja .Lcpt_ret                // (too many this frame)
+    push dx
+    mov dh, 8
+    jmp .Lcpt_go
+.Lcpt_ret:
+    ret
+cpd_touch_bg:
+    cmp byte ptr [gbv_cpe_n], GB_CPE_N
+    ja .Lcpt_ret
+    push dx
+    xor dh, dh
+.Lcpt_go:
+    push ax
+    push si
+    cmp byte ptr [gb + GB_LCD_ON], 0
+    je .Lcpt_none
+    mov ax, [gbf_ev_pos]
+    sub ax, di
+    // (the vertical blank, where most programs set them: from line 143's
+    // 21st cycle on - 114 cycles a line)
+    cmp ax, 143 * 114 + 21
+    jae .Lcpt_none
+    POS_TO_LINE cpt
+    cmp al, 144
+    jae .Lcpt_none
+    mov dl, al
+    cmp ah, 21
+    jb .Lcpt_line
+    inc dl
+    cmp dl, 144
+    jb .Lcpt_line
+.Lcpt_none:
+    xor dl, dl
+.Lcpt_line:
+    mov si, bx
+    shr si, 3
+    mov al, dh
+    xor ah, ah
+    add si, ax                  // the palette: 0-7 the background's, 8-15 the sprites'
+    cmp [si + GB_CPE_PEND], dl
+    je .Lcpt_out
+    push bx
+    push cx
+    mov ax, si
+    xor dh, dh
+    IA16_CALL gbv_cpal_touch
+    pop cx
+    pop bx
+.Lcpt_out:
+    pop si
+    pop ax
+    pop dx
+    ret
+
 // The Color's palette data (BCPD at FF69h, OCPD at FF6Bh: SI) = AL, from
 // the block (gb_drc.c: LDH (69h), A and LD (C), A when C was 69h or 6Bh as
 // it was translated): the color's byte, and the index's increment. All
@@ -2716,12 +2778,14 @@ s_cpd:
     jne 1f
     cmp [gbc_bcp + bx], al
     je 2f
+    call cpd_touch_bg
     mov [gbc_bcp + bx], al
     or byte ptr [gbc_pal_dirty], 1
     jmp 2f
 1:
     cmp [gbc_ocp + bx], al
     je 2f
+    call cpd_touch_ob
     mov [gbc_ocp + bx], al
     or byte ptr [gbc_pal_dirty], 2
 2:
@@ -2759,12 +2823,14 @@ wrt_vsame:
     jne 1f
     cmp [gbc_bcp + bx], al
     je 2f
+    call cpd_touch_bg
     mov [gbc_bcp + bx], al
     or byte ptr [gbc_pal_dirty], 1
     jmp 2f
 1:
     cmp [gbc_ocp + bx], al
     je 2f
+    call cpd_touch_ob
     mov [gbc_ocp + bx], al
     or byte ptr [gbc_pal_dirty], 2
 2:
@@ -3598,7 +3664,7 @@ mp_flush:
     pop si
     ret
 
-    nop                         // (an even number of bytes added: what follows at the addresses' parity it had)
+    nop                         // (the routines' bytes are an even number - the blocks start after them: one here when they are not; Makefile.ggswan checks it)
     .global drc_stubs_end
 drc_stubs_end:
 

@@ -69,6 +69,29 @@ gb_line_entry:
     push GB_LIST_SEG            // (the lists: gb_map.h)
     pop ds
     mov bx, ss:[gbv_split_ptr]
+.Lle_entry:
+    // (patch 506: one of the Color's palettes changed at this line -
+    // gb_video.c, cpe: where it is in the WS's, its color 0 for the
+    // solid layer if the background's, its colors 1-3. First, and
+    // nothing else: the WS reads the palettes as it draws the line)
+    cmp byte ptr [bx + 9], 0xFE
+    jne .Lle_regs
+    push di
+    mov di, [bx + 2]
+    mov ax, [bx + 6]
+    mov ss:[di + 2], ax
+    mov ax, [bx + 10]
+    mov ss:[di + 4], ax
+    mov ax, [bx + 12]
+    mov ss:[di + 6], ax
+    test byte ptr [bx + 1], 1
+    jz .Lle_pal_done
+    mov ax, [bx + 4]
+    mov ss:[di + 16], ax
+.Lle_pal_done:
+    pop di
+    jmp 1f
+.Lle_regs:
     mov al, [bx + 1]
     out 0x12, al
     mov al, [bx + 2]
@@ -94,12 +117,30 @@ gb_line_entry:
     mov ax, [bx + 14]
     mov ss:[0xFE86], ax
 1:
+    // The interrupt for the entry after, this one acknowledged - and
+    // then, if that entry's line is already here, it is done now: the
+    // same line's next entry (a palette's), or an interrupt served late.
+    // (Until patch 506 an entry whose line had begun before the port
+    // was set waited for the next frame, and all those after it with
+    // it: a frame of the old colors below a run of palettes set at
+    // consecutive lines, whenever the interrupts had been off for a
+    // line - as while the sprites' table is made.) In this order nothing
+    // is lost and nothing done twice: an interrupt asked for after the
+    // acknowledgement is either this entry's, done here and
+    // acknowledged at the next turn, or served when this returns.
     add bx, 16
-    mov ss:[gbv_split_ptr], bx
     mov al, [bx]
     out 0x03, al
+    mov ah, al
     mov al, 0x10
     out 0xB6, al
+    cmp ah, 0xFF                // (the list's end)
+    je .Lle_out
+    in al, 0x02
+    cmp al, ah
+    jae .Lle_entry
+.Lle_out:
+    mov ss:[gbv_split_ptr], bx
     pop ds
     pop bx
     pop ax
