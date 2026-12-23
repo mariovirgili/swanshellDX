@@ -127,8 +127,7 @@ drc_helper_tramp:
     // match is line 6 r + 5, or the end of the screen (144) from line
     // 143. That line there already (this was served late): again.
     // Anything else (no whole picture, the end of the screen): C,
-    // line_irq. zxswan's tiles are whole: there k = (l + 1) / 3 is the
-    // scroll, the next match line 3 k + 2 (47 steps a screen for 23).
+    // line_irq. zxswan's too, since patch 514.
     .global sg_line_entry
 sg_line_entry:
     cmp byte ptr ss:[sg_sq_act], 0
@@ -139,18 +138,6 @@ sg_line_entry:
     in al, 0x02                         // (the line being drawn)
     cmp al, 143
     jae 9f
-#ifdef GGSWAN_ZX
-    // k = (l + 1) / 3 == ((l + 2) * 85) >> 8, exact for l in 0..142
-    add al, 2
-    mov cl, 85
-    mul cl
-    mov al, ah                          // al = k
-    out 0x11, al
-    mov ah, al
-    add al, al
-    add al, ah
-    add al, 2                           // 3 k + 2
-#else
     // r = (l + 1) / 6 == ((l + 1) * 171) >> 10, exact for l in 0..142
     inc al
     mov cl, 171
@@ -163,7 +150,6 @@ sg_line_entry:
     add al, al
     add al, ah
     add al, 5                           // 6 r + 5
-#endif
     cmp al, 143
     jb 2f
     mov al, 144

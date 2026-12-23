@@ -3,10 +3,11 @@
 (drc_asm.s sg_line_entry, sg_video.inc line_irq), in Unicorn, on the WS
 build: WS screens line by line, the handler called when the line counter
 reaches the match it set, some of the times a few lines late. On every
-line not reached late the Y scroll must be 2 * (line / 6) - line / 3 in
-zxswan, whose tiles are whole; a match must never be lost (the end of the
-screen comes in every screen, frame_waiting is cleared); the registers
-come back as they were.
+line not reached late the Y scroll must be 2 * (line / 6) - line / 3 with
+an elf of before patch 513 (514 for zxswan), whose tiles were whole and
+which has no sg_sq_t; a match must never be lost (the end of the screen
+comes in every screen, frame_waiting is cleared); the registers come back
+as they were.
 usage: sgirqtest.py build/sgswan.elf [screens]   (also the other plugins
 of sg_video.inc and build/zxswan.elf)"""
 import sys, random
@@ -43,7 +44,7 @@ uc.hook_add(UC_HOOK_CODE, h_code)
 REGS = [UC_X86_REG_AX, UC_X86_REG_BX, UC_X86_REG_CX, UC_X86_REG_DX, UC_X86_REG_SI, UC_X86_REG_DI,
         UC_X86_REG_BP, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SP, UC_X86_REG_SS]
 ENTRY = syms['sg_line_entry']
-# (zxswan has no tiles of the whole picture: sg_sq_t is sg_video.inc's)
+# (sg_sq_t: the tiles of the whole picture, patch 513 and zxswan's 514)
 def want(line): return 2 * (line // 6) if 'sg_sq_t' in syms else line // 3
 def irq():
     vals = [random.randrange(0x10000) for _ in range(7)] + [0x6000, 0x7000, 0x3E00, 0]

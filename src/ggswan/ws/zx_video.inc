@@ -10,7 +10,15 @@
  * (zx_platform_screen_write: zx.c's z80_write, every write to 4000h-
  * 5AFFh) or its FLASH changed phase. The WS shows 224 x 144 of it: the
  * view (gg_view_x, gg_view_y, moved as sgswan's), or all of its 192 lines
- * squeezed into the 144 (sg_squeeze: the line interrupt, sg_line_entry).
+ * squeezed into the 144, lines 3 and 7 of each cell left out (sg_squeeze).
+ * A cell's tile is then made with the six lines shown as its first six
+ * rows (sg_sq_t, zx_cell_sq), a row of cells is 6 lines of the WS screen and
+ * the line interrupt adds 2 to the Y scroll every six lines
+ * (sg_line_entry, drc_asm.s: 23 interrupts a WS screen, as sg_video.inc's
+ * since patch 513. Until patch 514 the tiles were whole here and the
+ * scroll went on by 1 every three lines, 47 interrupts, for the same
+ * picture). The tiles are all made again when the whole picture goes on
+ * or off.
  *
  * Internal RAM (this build: sg_video.inc's places are free):
  *   DA00h-DCFFh  the cells to make again (a byte each)
@@ -29,6 +37,7 @@ static uint8_t zx_flash_was;    // zx.flash when the cells were last made
 // (sg_video.inc's, which main.c knows in the SG-1000 builds: here inert)
 uint8_t sg_squeeze;
 static uint8_t sg_sq;
+uint8_t sg_sq_t;                       // the tiles are the whole picture's (zx_cell_sq)
 volatile uint8_t sg_sq_pend, sg_sq_act;
 static uint8_t sg_diag;
 static uint8_t sg_limit;
@@ -117,8 +126,10 @@ static void zx_attr_init(void) {
     }
 }
 
-// the cell's tile from the Spectrum's memory (sf_ram, the RAM window)
-static void zx_cell(uint16_t cell) {
+// the cell's tile from the Spectrum's memory (sf_ram, the RAM window):
+// whole (zx_cell), or the whole picture's (zx_cell_sq), each its own
+// function - the whole one's code is what it was before patch 514
+static inline __attribute__((always_inline)) void zx_cell_as(uint16_t cell, const uint8_t sq) {
     uint8_t row = cell >> 5, col = cell & 31;
     uint8_t at = zx_mem[0x5800 + cell];
     if ((at & 0x80) && zx.flash)
@@ -136,6 +147,47 @@ static void zx_cell(uint16_t cell) {
     zx_p23 = p23;
     zx_x23 = x23;
     zx_seg = FP_SEG(src);
+    if (sq) {
+        // (the whole picture's tile: lines 0-2 as rows 0-2, lines 4-6 as
+        // rows 3-5; rows 6 and 7, shown only when a step of the scroll is
+        // served late, are line 6 again)
+        __asm__ volatile (
+            "push %%es\n\t"
+            "mov %[seg], %%es\n\t"
+            ".irp k, 0, 1, 2\n\t"
+            "mov %%es:(\\k * 256)(%%si), %%al\n\t"
+            "mov %%al, %%ah\n\t"
+            "mov %%ax, %%dx\n\t"
+            "and %%cx, %%ax\n\t"
+            "xor %%bx, %%ax\n\t"
+            "mov %%ax, %%ss:(\\k * 4)(%%di)\n\t"
+            "and %[x23], %%dx\n\t"
+            "xor %[p23], %%dx\n\t"
+            "mov %%dx, %%ss:(\\k * 4 + 2)(%%di)\n\t"
+            ".endr\n\t"
+            ".irp k, 4, 5, 6\n\t"
+            "mov %%es:(\\k * 256)(%%si), %%al\n\t"
+            "mov %%al, %%ah\n\t"
+            "mov %%ax, %%dx\n\t"
+            "and %%cx, %%ax\n\t"
+            "xor %%bx, %%ax\n\t"
+            "mov %%ax, %%ss:(\\k * 4 - 4)(%%di)\n\t"
+            "and %[x23], %%dx\n\t"
+            "xor %[p23], %%dx\n\t"
+            "mov %%dx, %%ss:(\\k * 4 - 2)(%%di)\n\t"
+            ".endr\n\t"
+            "mov %%ax, %%ss:24(%%di)\n\t"
+            "mov %%dx, %%ss:26(%%di)\n\t"
+            "mov %%ax, %%ss:28(%%di)\n\t"
+            "mov %%dx, %%ss:30(%%di)\n\t"
+            "pop %%es"
+            :
+            : "S" (FP_OFF(src)), "D" (dst), "b" (p01), "c" (x01),
+              [seg] "m" (zx_seg), [x23] "m" (zx_x23), [p23] "m" (zx_p23)
+            : "ax", "dx", "memory"
+        );
+        return;
+    }
     __asm__ volatile (
         "push %%es\n\t"
         "mov %[seg], %%es\n\t"
@@ -157,6 +209,15 @@ static void zx_cell(uint16_t cell) {
         : "ax", "dx", "memory"
     );
 #else
+    if (sq) {
+        static const uint8_t line[8] = { 0, 1, 2, 4, 5, 6, 6, 6 };
+        for (uint8_t y = 0; y < 8; y++) {
+            uint16_t bb = src[line[y] * 256] * 0x0101u;
+            *dst++ = p01 ^ (bb & x01);
+            *dst++ = p23 ^ (bb & x23);
+        }
+        return;
+    }
     for (uint8_t y = 0; y < 8; y++, src += 256) {
         uint16_t bb = *src * 0x0101u;
         *dst++ = p01 ^ (bb & x01);
@@ -164,18 +225,39 @@ static void zx_cell(uint16_t cell) {
     }
 #endif
 }
+static __attribute__((noinline)) void zx_cell(uint16_t cell) {
+    zx_cell_as(cell, 0);
+}
+static __attribute__((noinline)) void zx_cell_sq(uint16_t cell) {
+    zx_cell_as(cell, 1);
+}
 
+// (the cells to make again, with one function or the other: no test of
+// sg_sq_t for each cell)
+#define ZX_CELLS_FLASH(make) \
+    for (uint16_t c = 0; c < 768; c++) { \
+        if (ZX_DIRTY[c] || (zx_mem[0x5800 + c] & 0x80)) { \
+            ZX_DIRTY[c] = 0; \
+            make(c); \
+            diag_commit++; \
+        } \
+    }
+#define ZX_CELLS_DIRTY(make) \
+    for (uint16_t c = 0; c < 768; c++) \
+        if (d[c]) { \
+            d[c] = 0; \
+            make(c); \
+            diag_commit++; \
+        }
 static void zx_cells(void) {
     if (zx.flash != zx_flash_was) {
         // Consume dirty and FLASH cells together on a phase change.
         zx_flash_was = zx.flash;
         zx_any = 0;
-        for (uint16_t c = 0; c < 768; c++) {
-            if (ZX_DIRTY[c] || (zx_mem[0x5800 + c] & 0x80)) {
-                ZX_DIRTY[c] = 0;
-                zx_cell(c);
-                diag_commit++;
-            }
+        if (sg_sq_t) {
+            ZX_CELLS_FLASH(zx_cell_sq)
+        } else {
+            ZX_CELLS_FLASH(zx_cell)
         }
         return;
     }
@@ -183,12 +265,11 @@ static void zx_cells(void) {
         return;
     zx_any = 0;
     uint8_t *d = ZX_DIRTY;
-    for (uint16_t c = 0; c < 768; c++)
-        if (d[c]) {
-            d[c] = 0;
-            zx_cell(c);
-            diag_commit++;
-        }
+    if (sg_sq_t) {
+        ZX_CELLS_DIRTY(zx_cell_sq)
+    } else {
+        ZX_CELLS_DIRTY(zx_cell)
+    }
 }
 
 #ifndef GGSWAN_HOST
@@ -199,9 +280,11 @@ void sg_line_entry(void);
 void line_irq(void) {
     uint8_t l = inportb(WS_DISPLAY_LINE_PORT);
     if (sg_sq_act && l < GG_VIEW_H - 1) {
-        uint8_t k = (uint8_t) (l + 1) / 3;
-        outportb(0x11, k);
-        k = k * 3 + 2;
+        // (a step of the whole picture: sg_line_entry does these; here
+        // only if it could not)
+        uint8_t k = (uint8_t) (l + 1) / 6;
+        outportb(0x11, k * 2);
+        k = k * 6 + 5;
         outportb(WS_DISPLAY_LINE_IRQ_PORT, k >= GG_VIEW_H - 1 ? GG_VIEW_H : k);
         ws_int_ack(WS_INT_ACK_LINE_MATCH);
         return;
@@ -209,7 +292,7 @@ void line_irq(void) {
     sg_sq_act = sg_sq_pend;
     outportb(WS_SCR1_SCRL_X_PORT, sg_vx);
     outportb(0x11, sg_vy);
-    outportb(WS_DISPLAY_LINE_IRQ_PORT, sg_sq_act ? 2 : GG_VIEW_H);
+    outportb(WS_DISPLAY_LINE_IRQ_PORT, sg_sq_act ? 5 : GG_VIEW_H);
     frame_waiting = 0;
     end_done = 1;
     end_n++;
@@ -297,8 +380,15 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     prof_phase = PROF_VIDEO;
     gg_platform_psg_flush();
     pcm_frame();
-    zx_cells();
     uint8_t sq = sg_squeeze;
+    if (sq != sg_sq_t) {
+        // (the whole picture's tiles have six of a cell's lines: every
+        // tile again)
+        sg_sq_t = sq;
+        memset(ZX_DIRTY, 1, 768);
+        zx_any = 1;
+    }
+    zx_cells();
     sg_vx = gg_view_x;
     sg_vy = sq ? 0 : gg_view_y;
     sg_sq = sq;
