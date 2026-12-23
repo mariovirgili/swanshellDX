@@ -1746,9 +1746,11 @@ static uint8_t io_write(uint8_t n, uint16_t next) {
         // marcbla, 512 bytes to BCPD a frame. KEY1 is kept: gb_cpu.c, STOP)
         return 0;
     }
-    if (gb_cgb && (n == GB_BCPS || n == GB_OCPS)) {
+    if (gb_cgb && (n == GB_BCPS || n == GB_OCPS || (n >= GB_HDMA1 && n < GB_HDMA5))) {
         // (a palette's index: as written, as s_wrt keeps it, with no call -
-        // Donkey Kong Country sets BCPS up to 74 times a frame)
+        // Donkey Kong Country sets BCPS up to 74 times a frame. And, patch
+        // 508, the DMA's source and destination, HDMA1-HDMA4: gbc_io_write
+        // keeps them as written too)
         E(0xA2); EW(GB_IO(n));                  // mov [..], al
         return 0;
     }

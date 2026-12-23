@@ -2851,7 +2851,7 @@ wrt_vsame:
     jmp .Lwrt_ret_di
 .Lwrt_cgb_vbk:
     cmp si, 0xFF4F
-    jne .Lwrt_vs00
+    jne .Lwrt_cgb_dma
     push ax
     mov al, [drc_tmp]
     mov [si - GB_OFS], al
@@ -2862,6 +2862,22 @@ wrt_vsame:
     mov byte ptr [gbc_vofs + 1], al     // (0 or 4000h)
     pop ax
     jmp .Lwrt_ret_di
+.Lwrt_cgb_dma:
+    // (patch 508) HDMA1-HDMA4, the DMA's source and destination: kept as
+    // written and no more (gbf_hw.c, gbc_io_write) - here. A DMA is five
+    // registers written and only the fifth, HDMA5, does anything; each of
+    // the four went through gbd_write, some 270 cycles: Donkey Kong
+    // Country starts three DMAs a frame, Shantae six
+    cmp si, 0xFF51
+    jb .Lwrt_vs00
+    cmp si, 0xFF54
+    ja .Lwrt_vs00
+    push ax
+    mov al, [drc_tmp]
+    mov [si - GB_OFS], al
+    pop ax
+    jmp .Lwrt_ret_di
+    nop                         // (never run: the routines after this at the addresses' parity they had)
 .Lwrt_cgb_svbk:
     cmp si, 0xFF70
     jne .Lwrt_vs00
