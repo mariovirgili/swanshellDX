@@ -779,7 +779,19 @@ static void sub_cyc(void) {
 // block (a bit each, 128) to be read so; tmpl_can: those that could be,
 // found as it is translated (the operands of LD r, n; LD rr, nn; JP nn;
 // JR e; CALL nn in a block wholly in the work RAM or the high RAM).
+// ram_direct: 1, the block's bytes are in the internal RAM, where the
+// work RAM and the high RAM are; 2 (patch 509), in a mapped bank of the
+// work RAM, D000h-DFFFh, read through ES - Shantae keeps a JP nn for each
+// of its objects there and changes the nn as the object goes from one
+// thing to the next: each was translated in up to six forms, entered
+// through the dispatcher every time.
 static uint8_t tmpl_req[16], tmpl_can[16], ram_direct;
+// (where a block of len bytes at pc is, as ram_direct)
+static uint8_t ram_where(uint16_t pc, uint8_t len) {
+    if ((pc >= 0xC000 && pc <= gbc_wtop - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len)) return 1;
+    if (gbc_wmap && gbc_wtop == 0xD000 && pc >= 0xD000 && pc <= 0xE000 - len) return 2;
+    return 0;
+}
 static uint8_t tmpl_bit(uint16_t a) {
     uint16_t o = a - blk_pc;
     return o < 128 && (tmpl_req[o >> 3] >> (o & 7) & 1);
@@ -796,6 +808,16 @@ static uint8_t operand(uint16_t a, uint8_t n) {
     }
     if (dyn) for (uint8_t k = 0; k < n; k++) tmpl_req[(o + k) >> 3] |= 1 << ((o + k) & 7);
     return dyn;
+}
+// what the instruction that reads such an operand, at a, has for its
+// address - emitted right before that instruction: in a mapped bank ES is
+// loaded and "es:" comes first
+static void wseg_es(void);
+static uint16_t operand_at(uint16_t a) {
+    if (ram_direct != 2) return a - GB_OFS;
+    wseg_es();
+    E(0x26);
+    return a;
 }
 
 // N at a jump to code in ROM: is it written there before anything reads
@@ -2495,7 +2517,7 @@ __attribute__((noinline)) static void translate_block(void) {
                         mat();
                         nflush();
                         E(0x50);                                // push ax
-                        E(0xA0); EW(pc + 1 - GB_OFS);           // mov al, [e]
+                        { uint16_t o = operand_at(pc + 1); E(0xA0); EW(o); }   // mov al, [e]
                         E(0x98);                                // cbw
                         E(0x05); EW(next);                      // add ax, next
                         E(0x89); E(0xC6);                       // mov si, ax
@@ -2520,7 +2542,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 break;
             case 1:
                 if (!(op & 8)) {                                // LD rr, nn
-                    if (operand(pc + 1, 2)) { E(0x8B); E(0x06 | R16[p] << 3); EW(pc + 1 - GB_OFS); }     // mov rr, [nn]
+                    if (operand(pc + 1, 2)) { uint16_t o = operand_at(pc + 1); E(0x8B); E(0x06 | R16[p] << 3); EW(o); }     // mov rr, [nn]
                     else { E(0xB8 | R16[p]); EW(nn); }
                 } else {                                        // ADD HL, rr: Z kept, H and C the high byte's
                     uint8_t r = R16[p];     // CX, DX or BX: the low byte is register r, the high r + 4
@@ -2630,7 +2652,7 @@ __attribute__((noinline)) static void translate_block(void) {
             }
             case 6:
                 if (y == 6) write_from(0xFF, b1, 1, next);
-                else if (operand(pc + 1, 1)) { E(0x8A); E(0x06 | R8[y] << 3); EW(pc + 1 - GB_OFS); }       // mov r, [n]
+                else if (operand(pc + 1, 1)) { uint16_t o = operand_at(pc + 1); E(0x8A); E(0x06 | R8[y] << 3); EW(o); }       // mov r, [n]
                 else { E(0xB0 | R8[y]); E(b1); }
                 break;
             default:
@@ -2884,7 +2906,7 @@ __attribute__((noinline)) static void translate_block(void) {
             if (y == 0 && operand(pc + 1, 2)) {                 // JP nn, nn read as the code runs
                 mat();
                 nflush();
-                E(0x8B); E(0x36); EW(pc + 1 - GB_OFS);          // mov si, [nn]
+                { uint16_t o = operand_at(pc + 1); E(0x8B); E(0x36); EW(o); }  // mov si, [nn]
                 exit_dyn(0);
                 ended = 1;
             } else if (y == 0) {                                // JP nn
@@ -3122,7 +3144,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 if (operand(pc + 1, 2)) {
                     mat();
                     nflush();
-                    E(0x8B); E(0x36); EW(pc + 1 - GB_OFS);      // mov si, [nn]
+                    { uint16_t o = operand_at(pc + 1); E(0x8B); E(0x36); EW(o); }  // mov si, [nn]
                     exit_dyn(0);
                 } else {
                     exit_to(nn, 0);
@@ -3502,6 +3524,16 @@ static uint8_t ram_same(blk_t __far *b, uint16_t pc) {
         drc_cmp_ram = pc - GB_OFS;
         drc_cmp_len = len;
         return gbd_ram_cmp();
+    }
+    if (ram_where(pc, len) == 2) {
+        // (patch 509: a mapped bank of the work RAM - the bytes read as
+        // the code runs, the header's second 16, are not compared, as
+        // gbd_ram_cmp leaves them out)
+        const uint8_t __far *m = MK_FP(gbc_wseg, pc);
+        const uint8_t __far *run = c - 18;
+        for (uint8_t i = 0; i < len; i++)
+            if (c[i] != m[i] && !(i < 128 && (run[i >> 3] >> (i & 7) & 1))) return 0;
+        return 1;
     }
     for (uint8_t i = 0; i < len; i++)
         if (c[i] != gbf_read(pc + i)) return 0;
@@ -4132,7 +4164,7 @@ __attribute__((noinline)) static blk_t __far *translate1(uint16_t pc, uint16_t k
             // translated, then their number, before the code
             uint8_t len = i_pc[n_ins] - pc;
             if ((code_top + RAM_HEAD + len + 1) & 1) E(0x90);   // (the block's code at an even address: see below)
-            ram_direct = (pc >= 0xC000 && pc <= gbc_wtop - len) || (pc >= 0xFF80 && pc <= 0xFFFF - len);
+            ram_direct = ram_where(pc, len);
             memset(tmpl_can, 0, 16);
             code_top += RAM_HEAD - 1;
             E(tmpl_forms);
@@ -4407,9 +4439,11 @@ void gbd_run_frame(void) {
                 // the n of an LD D, n and the e of a JR into itself for
                 // every line it draws, Donkey Kong Land the nn of its LD
                 // HL, nn / CALL.
-                if ((pc >= 0xC000 && pc <= gbc_wtop - *c) || (pc >= 0xFF80 && pc <= 0xFFFF - *c)) {
+                uint8_t wh = ram_where(pc, *c);
+                if (wh) {
                     const uint8_t __far *was = cnt + 1;
-                    const uint8_t *now = (const uint8_t*) (pc - GB_OFS);
+                    // (patch 509: in a mapped bank of the work RAM too)
+                    const uint8_t __far *now = wh == 2 ? (const uint8_t __far*) MK_FP(gbc_wseg, pc) : (const uint8_t __far*) MK_FP(0x0000, pc - GB_OFS);
                     uint8_t n = *c > 128 ? 128 : *c, ok = *c <= 128;
                     memset(tmpl_req, 0, 16);
                     for (uint8_t i = 0; i < n; i++)

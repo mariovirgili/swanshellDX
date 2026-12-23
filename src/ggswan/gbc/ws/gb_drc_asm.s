@@ -355,7 +355,7 @@ s_lookup_ram:
     cmp si, 0xFF80
     jae 1f
     cmp ax, [gbc_wtop]          // (E000h, D000h with the banks mapped)
-    ja 7f
+    ja .Llr_bank
 1:
     mov di, bx
     dec di
@@ -419,6 +419,53 @@ s_lookup_ram:
     pop bx
     pop ax
     jmp 9b
+.Llr_bank:
+    // (patch 509) All of it in a mapped bank of the work RAM, D000h-
+    // DFFFh: the bytes are in the bank's segment (gbc_wseg), at the
+    // address itself - compared here with DS on that segment, by bytes
+    // (the blocks met there are a JP), the ones read as the code runs
+    // left out as above. Until now every such block was the
+    // dispatcher's: Shantae runs up to a dozen routines of three bytes
+    // there every frame, each a round through C. (A block that starts
+    // below D000h and ends above it stays the dispatcher's.)
+    cmp si, 0xD000
+    jb 7b
+    cmp ax, 0xE000
+    ja 7b
+    mov di, bx
+    dec di
+    sub di, cx
+    mov bx, di
+    mov ds, [gbc_wseg]
+    cld
+.Llr_bcmp:
+    repe cmpsb
+    je .Llr_bsame
+    mov ax, di
+    dec ax
+    sub ax, bx                  // which byte differs: one read as the code runs?
+    push cx
+    mov cl, al
+    and cl, 7
+    shr ax, 3
+    push bx
+    add bx, ax
+    mov al, es:[bx - 18]
+    pop bx
+    shr al, cl
+    pop cx
+    test al, 1
+    jz .Llr_bdiff
+    jcxz .Llr_bsame
+    jmp .Llr_bcmp
+.Llr_bsame:
+    push ss
+    pop ds
+    jmp 3b
+.Llr_bdiff:
+    push ss
+    pop ds
+    jmp 7b
 // EI was the instruction before the last (drc_ei): the interrupts are
 // on from here, and what s_exit does next is what the dispatcher did for
 // it (gb_drc.c, gbd_run_frame: IME set, then the interrupt due, the
