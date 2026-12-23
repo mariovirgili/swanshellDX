@@ -441,7 +441,10 @@ Frames a second on a SwanCrystal with a nileswan, plugins of patch 364 (Alex
 Kidd and Bank Panic: patch 372; the ColecoVision games: patch 375), the screen
 at 75 Hz, no frame skip (Game Boy: AUTO); the average of one to four profiles
 taken in play with PROFILER SAVE. The systems run at 60 frames a
-second (the Spectrum at 50).
+second (the Spectrum at 50). The Game Boy Color's rows are of games
+compiled ahead of time with patch 500 (Wario Land 3: patch 493), the same
+screen and frame skip, one profile each (Wario Land 3: four, two a run); the
+Color plugin's patches since then, 501 to 515, are not in them.
 
 | Plugin | Game | Frames a second |
 |---|---|---|
@@ -458,6 +461,10 @@ second (the Spectrum at 50).
 | ColecoVision | Donkey Kong | 37 |
 | Game Boy | Super Mario Land | 56 |
 | Game Boy | Super Mario Land 2 | 54 |
+| Game Boy Color | Wario Land 3 | 16 to 33 |
+| Game Boy Color | Donkey Kong Country, the first level | 19 |
+| Game Boy Color | Mario Tennis, a match | 17 |
+| Game Boy Color | Shantae, the intro | 11 |
 | MSX | Arkanoid | 56 |
 | MSX | Salamander | 28 |
 | MSX | L'Abbaye des Morts | 26 |
