@@ -1502,23 +1502,39 @@ gbv_copy32:
     IA16_RET
 
 /*
- * uint8_t gbv_spr_kept(uint16_t *s, uint16_t n, uint8_t *taken)
- * (patch 507; the loop of gb_video.c's sprites() took 170 cycles a sprite
- * in C, and a compare by call when a pattern had been written): the
- * first of the WS sprites at s - n's low byte of them - that still have
- * their tile's copy. A sprite is done here when its tile's place among
- * the copies (SPR_SLOT) is that tile's (gbv_spr_owner) and the place is
- * taken already this frame, or no pattern was written since the copy was
- * last found the same (n's high byte 0), or the copy's planes 0 and 1 are
- * the tile's now: the place is marked in taken (a bit each) and the
- * sprite's tile is the copy's. Returns the sprites done: all, or as many
- * as come before the first that is sprites()'s to do.
+ * uint8_t gbv_spr_copies(uint16_t *s, uint16_t n, uint8_t *taken)
+ * (patch 507 as gbv_spr_kept, for the sprites that keep their copy; patch
+ * 511, the ones that get another too): the loop of gb_video.c's
+ * sprites() for the WS sprites at s, n's low byte of them, as long as
+ * each one's tile has or gets its copy here.
+ * - The tile's place among the copies (SPR_SLOT) is that tile's
+ *   (gbv_spr_owner) and is taken already this frame, or no pattern was
+ *   written since the copy was last found the same (n's high byte 0), or
+ *   the copy's planes 0 and 1 are the tile's now: the place is marked in
+ *   taken (a bit each).
+ * - The copy is no longer the tile's pattern and the WS is not showing
+ *   its place (gbv_spr_shown, GB_SPR_FRONT): the copy is made again
+ *   where it is.
+ * - It is showing it, or the tile has no place: the first place free
+ *   and not on the screen, from the tile's number modulo the places on
+ *   (gbv_spr_free's), becomes the tile's and the copy is made there. The
+ *   place left is no tile's.
+ * The sprite's tile is then the copy's. Returns the sprites done: all,
+ * or those before the first for which no such place is free
+ * (gbv_spr_full bit 0, set here) - that one is sprites()'s: a place with
+ * the same pattern, the other bank's, one on the screen.
+ * In C a sprite with a new pattern took some 600 cycles, and Donkey Kong
+ * Country has 28 of them in every frame of a level.
  */
-    .global gbv_spr_kept
-gbv_spr_kept:
+    .global gbv_spr_copies
+gbv_spr_copies:
     push si
     push di
     push bp
+    push es
+    push ds
+    pop es                      // (for the copies made)
+    cld
     push dx                     // (the count: what is left of it comes off below)
     mov si, ax
     mov di, cx
@@ -1531,10 +1547,10 @@ gbv_spr_kept:
     mov bl, [bx + GB_SPR_SLOT]
     xor bh, bh                  // its place among the copies, if it has one
     cmp bl, GB_SPR_COPIES
-    jae .Lsk_out
+    jae .Lsk_new
     shl bx, 1
     cmp [bx + gbv_spr_owner], bp
-    jne .Lsk_out
+    jne .Lsk_new
     shr bx, 1
     mov cx, bx
     and cl, 7
@@ -1575,17 +1591,196 @@ gbv_spr_kept:
     add si, 4
     dec dl
     jnz .Lsk_loop
-    jmp .Lsk_out
-.Lsk_diff:
-    pop di
-    pop si
 .Lsk_out:
     pop ax                      // the sprites done: the count less the ones left
     sub al, dl
+    pop es
     pop bp
     pop di
     pop si
     IA16_RET
+.Lsk_diff:
+    pop di
+    pop si
+    mov bp, [si]
+    and bp, 0x1FF               // (the tile again: BP was the compare's)
+    // another pattern. In a place the WS is not showing: made again there
+    test [bx + gbv_spr_shown], al
+    jnz .Lsk_move
+    test [bx + GB_SPR_FRONT], al
+    jnz .Lsk_move
+    or [bx + di], al
+    mov bx, cx
+    mov byte ptr [bx + GB_SPR_HASH], 0xFF
+    call .Lsk_copy
+    jmp .Lsk_use
+.Lsk_move:
+    // ... in one it may be showing: that place is no tile's now
+    mov bx, cx
+    shl bx, 1
+    mov word ptr [bx + gbv_spr_owner], 0xFFFF
+.Lsk_new:
+    // a place for the copy of the tile in BP
+    test byte ptr [gbv_spr_full], 1
+    jnz .Lsk_out                // (none was free before: none is now)
+    mov ax, bp
+    mov cl, GB_SPR_COPIES
+    div cl
+    mov al, ah                  // (looked for from the tile's number modulo the places)
+    push dx
+    mov dx, di
+    mov cl, 1
+    call .Lfr_near
+    pop dx
+    cmp al, GB_SPR_COPIES
+    jae .Lsk_none
+    xor ah, ah
+    mov bx, ax
+    mov cx, ax
+    and cl, 7
+    mov al, 1
+    shl al, cl
+    mov cx, bx                  // CX = the place, AL = its bit
+    mov [bp + GB_SPR_SLOT], cl
+    mov byte ptr [bx + GB_SPR_HASH], 0xFF   // (not worked out yet)
+    shl bx, 1
+    mov [bx + gbv_spr_owner], bp
+    shr bx, 4
+    or [bx + di], al
+    call .Lsk_copy
+    jmp .Lsk_use
+.Lsk_none:
+    or byte ptr [gbv_spr_full], 1
+    jmp .Lsk_out
+// the tile BP's planes 0 and 1 to the copies' place CX, planes 2 and 3
+// clear (as gbv_copy32); AX lost
+.Lsk_copy:
+    push si
+    push di
+    push cx
+    mov di, cx
+    shl di, 5
+    add di, GB_TILES + GB_SPR_COPY * 32
+    mov si, bp
+    shl si, 5
+    test si, 0x2000
+    jz .Lsk_c0
+    add si, 0x2000
+.Lsk_c0:
+    add si, GB_TILES
+    xor ax, ax
+    mov cx, 8
+.Lsk_c1:
+    movsw
+    stosw
+    add si, 2
+    loop .Lsk_c1
+    pop cx
+    pop di
+    pop si
+    ret
+
+/*
+ * uint8_t gbv_spr_hash(const uint16_t *p) (patch 511; spr_hash in
+ * gb_video.c until then): a pattern's hash, of its 8 rows' planes 0 and
+ * 1; 0-FEh.
+ * uint8_t gbv_spr_twin(const uint16_t *src, uint8_t h, const uint8_t
+ * *late) (patch 511; a loop of sprites(), 60 cycles a place): the first
+ * of the copies' places, not one in late (a bit each), whose copy is the
+ * pattern at src, h its hash; GB_SPR_COPIES if none is. By the places'
+ * hashes (GB_SPR_HASH; one not known, FFh, is worked out and kept), then
+ * by the patterns.
+ */
+    .global gbv_spr_hash
+gbv_spr_hash:
+    push si
+    mov si, ax
+    call .Lsp_hash
+    pop si
+    IA16_RET
+// AL = the hash of the pattern at SI; SI, CX, AH lost
+.Lsp_hash:
+    xor ax, ax
+    mov cx, 8
+.Lsp_h1:
+    rol ax, 3
+    xor ax, [si]
+    add si, 4
+    loop .Lsp_h1
+    xor al, ah
+    cmp al, 0xFF
+    jne .Lsp_h2
+    dec al
+.Lsp_h2:
+    ret
+
+    .global gbv_spr_twin
+gbv_spr_twin:
+    push si
+    push di
+    push bp
+    mov bp, ax                  // the pattern
+    mov dh, dl                  // DH = its hash
+    mov di, cx
+    xor bx, bx                  // BX = the place
+.Ltw_loop:
+    mov al, [bx + GB_SPR_HASH]
+    cmp al, dh
+    je .Ltw_hit
+    cmp al, 0xFF
+    je .Ltw_new
+.Ltw_next:
+    inc bx
+    cmp bl, GB_SPR_COPIES
+    jb .Ltw_loop
+.Ltw_out:
+    mov ax, bx
+    pop bp
+    pop di
+    pop si
+    IA16_RET
+.Ltw_new:
+    // (its hash not known: worked out, unless the place is in late)
+    call .Ltw_late
+    jnz .Ltw_next
+    mov si, bx
+    shl si, 5
+    add si, GB_TILES + GB_SPR_COPY * 32
+    call .Lsp_hash
+    mov [bx + GB_SPR_HASH], al
+    cmp al, dh
+    jne .Ltw_next
+    jmp .Ltw_same
+.Ltw_hit:
+    call .Ltw_late
+    jnz .Ltw_next
+.Ltw_same:
+    // the same hash: the same pattern?
+    push di
+    mov si, bx
+    shl si, 5
+    mov di, bp
+    .irp k, 0, 4, 8, 12, 16, 20, 24, 28
+    mov ax, [si + GB_TILES + GB_SPR_COPY * 32 + \k]
+    cmp ax, [di + \k]
+    jne .Ltw_diff
+    .endr
+    pop di
+    jmp .Ltw_out
+.Ltw_diff:
+    pop di
+    jmp .Ltw_next
+// is the place BX in late? Not: the zero flag. AL, CX lost
+.Ltw_late:
+    push bx
+    mov cx, bx
+    and cl, 7
+    mov al, 1
+    shl al, cl
+    shr bx, 3
+    test [bx + di], al
+    pop bx
+    ret
 
 /*
  * void gbv_spr_forget(const uint8_t *taken) (patch 507; 3,000 cycles in
@@ -1655,6 +1850,11 @@ gbv_spr_forget:
  */
     .global gbv_spr_free
 gbv_spr_free:
+    call .Lfr_near
+    IA16_RET
+// (the same from gbv_spr_copies: AL, DX and CL as the function's; AX, BX,
+// CX, DX lost)
+.Lfr_near:
     push si
     push di
     mov si, dx
@@ -1731,7 +1931,7 @@ gbv_spr_free:
     mov ax, di
     pop di
     pop si
-    IA16_RET
+    ret
 
 /*
  * void gbv_pri_spr(uint16_t *s, uint16_t n) (patch 507; 160 cycles a

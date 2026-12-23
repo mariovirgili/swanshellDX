@@ -1142,11 +1142,18 @@ static uint8_t tall_made = 0xFF;
 // (gb_asm.s) a tile's 32 bytes
 void gbv_copy32(uint16_t *dst, const uint16_t *src);
 uint8_t gbv_same32(const uint16_t *a, const uint16_t *b);
-// (gb_asm.s, patch 507) sprites()'s loop for the sprites that keep their
-// copy, a free place for a copy, the places no sprite has given up,
-// pri_sprites()'s loop
-uint8_t gbv_spr_kept(uint16_t *s, uint16_t n, uint8_t *taken);
+// (gb_asm.s, patches 507 and 511) sprites()'s loop for the sprites whose
+// tile has its copy or gets one in a free place, a free place for a
+// copy, a pattern's hash and the place that has that pattern already,
+// the places no sprite has given up, pri_sprites()'s loop
+uint8_t gbv_spr_copies(uint16_t *s, uint16_t n, uint8_t *taken);
 uint8_t gbv_spr_free(uint8_t j, const uint8_t *taken, uint8_t shown);
+uint8_t gbv_spr_hash(const uint16_t *p);
+uint8_t gbv_spr_twin(const uint16_t *src, uint8_t h, const uint8_t *late);
+// no place left this frame - 1: free of taken, spr_shown and SPR_FRONT;
+// 2: free of taken - and so none for the sprites that follow either:
+// taken only fills, the other two stay (gb_asm.s sets bit 0 too)
+uint8_t gbv_spr_full;
 void gbv_spr_forget(const uint8_t *taken);
 void gbv_pri_spr(uint16_t *s, uint16_t n);
 uint16_t gbv_spr_owner[GB_SPR_COPIES];      // (gb_asm.s too)
@@ -1166,13 +1173,9 @@ static void spr_late_do(void) {
     }
     spr_late_n = 0;
 }
-// a pattern's hash (its 8 rows' planes 0, 1), 0-FEh
-static uint8_t spr_hash(const uint16_t *p) {
-    uint16_t h = 0;
-    for (uint8_t r = 0; r < 8; r++, p += 2) h = (h << 3 | h >> 13) ^ *p;
-    h ^= h >> 8;
-    return (uint8_t) h == 0xFF ? 0xFE : (uint8_t) h;
-}
+// (a pattern's hash, of its 8 rows' planes 0 and 1, 0-FEh: gbv_spr_hash,
+// gb_asm.s - h = (h << 3 | h >> 13) ^ the row's word for each row, the
+// two bytes xor-ed, FFh made FEh)
 // One hint per (bank, tile). Always check the owner after eviction.
 #define SPR_SLOT ((uint8_t*) GB_SPR_SLOT)
 // the places the table of the last frame uses: the WS may be showing them
@@ -1309,19 +1312,17 @@ static void sprites(void) {
         // the same now
         uint8_t dirty = gbv_pat_dirty;
         gbv_pat_dirty = 0;
-        // (patch 507) no place left this frame - 1: free of taken, spr_shown
-        // and SPR_FRONT; 2: free of taken - and so none for the sprites
-        // that follow either: taken only fills, the other two stay
-        uint8_t full = 0;
+        gbv_spr_full = 0;
         uint16_t *s = (uint16_t*) gbv_spr_back;
         for (uint8_t i = 0; i < n; i++, s += 2) {
             if (!gb_cgb) break;         // (the Color's only: DMG games, 10% more for Donkey Kong Land)
             {
-                // (patch 507) the ones that keep their copy, up to the
-                // first that does not: gb_asm.s. The rest of the loop is
-                // for that one - a tile with no copy yet, or one whose
-                // pattern is no longer its copy's
-                uint8_t k = gbv_spr_kept(s, (uint8_t) (n - i) | (uint16_t) dirty << 8, taken);
+                // (patches 507, 511) the ones whose tile has its copy, or
+                // gets one in a place that is free and not on the screen,
+                // up to the first for which there is no such place:
+                // gb_asm.s, which does what the loop's code below does up
+                // to there. The rest of the loop is for that one
+                uint8_t k = gbv_spr_copies(s, (uint8_t) (n - i) | (uint16_t) dirty << 8, taken);
                 i += k;
                 s += 2 * k;
                 if (i >= n) break;
@@ -1367,9 +1368,9 @@ static void sprites(void) {
                 j = t % GB_SPR_COPIES;
                 // (from j on and round, the first not in taken, spr_shown
                 // or SPR_FRONT: gb_asm.s since patch 507)
-                c = full & 1 ? GB_SPR_COPIES : gbv_spr_free(j, taken, 1);
+                c = gbv_spr_full & 1 ? GB_SPR_COPIES : gbv_spr_free(j, taken, 1);
                 if (c < GB_SPR_COPIES) j = c, c = 0;
-                else full |= 1;
+                else gbv_spr_full |= 1;
                 if (c == GB_SPR_COPIES && gb_cgb) {
                     // none: a place with the same pattern, whatever tile it
                     // was copied from. Shantae's big figures, drawn into
@@ -1378,14 +1379,11 @@ static void sprites(void) {
                     // places below were written over with other pieces
                     // while on screen (its body's tiles mixed up for most
                     // of a WS frame, every frame)
-                    h = spr_hash(src);
-                    uint8_t k;
-                    for (k = 0; k < GB_SPR_COPIES; k++) {
-                        if (SLOT_IN(late, k)) continue;
-                        const uint16_t *q = (const uint16_t*) GB_TILE(GB_SPR_COPY + k);
-                        if (SPR_HASH[k] == 0xFF) SPR_HASH[k] = spr_hash(q);    // (worked out when first needed)
-                        if (SPR_HASH[k] == h && gbv_same32(q, src)) break;
-                    }
+                    // (gb_asm.s since patch 511: the first place not in
+                    // late whose hash - worked out when first needed - is
+                    // the pattern's and whose copy is the pattern)
+                    h = gbv_spr_hash(src);
+                    uint8_t k = gbv_spr_twin(src, h, late);
                     if (k < GB_SPR_COPIES) {
                         SLOT_SET(taken, k);
                         SPR_SLOT[t] = k;
@@ -1400,9 +1398,9 @@ static void sprites(void) {
                 }
                 if (c == GB_SPR_COPIES) {
                     // (... the first not in taken)
-                    c = full & 2 ? GB_SPR_COPIES : gbv_spr_free(j, taken, 0);
+                    c = gbv_spr_full & 2 ? GB_SPR_COPIES : gbv_spr_free(j, taken, 0);
                     if (c < GB_SPR_COPIES) j = c, c = 0;
-                    else full |= 2;
+                    else gbv_spr_full |= 2;
                 }
                 if (c == GB_SPR_COPIES) {
                     // none at all (80 pieces a frame and more): not shown

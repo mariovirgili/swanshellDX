@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""sprsim.py - gbcswan's four routines for the sprites' table (gb_asm.s:
-gbv_spr_kept, gbv_spr_free, gbv_spr_forget, gbv_pri_spr; patch 507), run
-as they are compiled against the C loops they took the place of.
+"""sprsim.py - gbcswan's routines for the sprites' table (gb_asm.s:
+gbv_spr_copies, gbv_spr_free, gbv_spr_hash, gbv_spr_twin, gbv_spr_forget,
+gbv_pri_spr; patches 507 and 511), run as they are compiled against the C
+loops they took the place of.
 
     sprsim.py build/gbcswan.elf [rounds, 2000 if not given] [seed]
 
@@ -9,8 +10,9 @@ Each round fills the internal RAM at random - the WS sprites' table, the
 tiles and their copies' places and owners, the frame's list of scrolls and
 windows, the priority bits - calls a routine in Unicorn and does the same
 in Python, as gb_video.c's sprites() and pri_sprites() did it until patch
-506. Then all of the internal RAM, the value returned and the registers a
-function keeps must be the same. Says how many rounds were, and stops at
+506 (gbv_spr_copies: sprites()'s loop up to the first sprite it has no
+free place for). Then all of the internal RAM, the value returned and the
+registers a function keeps must be the same. Says how many rounds were, and stops at
 the first that differs."""
 import sys, random
 from elftools.elf.elffile import ELFFile
@@ -30,6 +32,7 @@ for s in f.iter_sections():
 SLOT, TABLE, TILES, COPY, COPIES, HASH, RAW, BGPRI, FRONT = 0x2000, 0x2200, 0x4000, 434, 78, 0x3F50, 0xF800, 0x3C00, 0x27F0
 OWNER = syms['gbv_spr_owner'] & 0xFFFF
 SHOWN = syms['gbv_spr_shown'] & 0xFFFF
+FULL = syms['gbv_spr_full'] & 0xFFFF
 RAW_N = syms['gbv_raw_n'] & 0xFFFF
 TAKEN = 0xD600          # (the stack's place in the plugin: taken is a local there)
 HLT = 0xE0000
@@ -84,18 +87,53 @@ def sprites(m, n, tiles=None):
         m[TABLE + 4 * i + 2] = y; m[TABLE + 4 * i + 3] = x
 
 # --- the C loops, as they were (gb_video.c at patch 506)
-def kept_c(m, s, n, dirty, taken):
-    # (sprites(): up to the first sprite that takes one of the loop's other ways)
+def hash_c(m, a):
+    h = 0
+    for r in range(8): h = ((h << 3 | h >> 13) & 0xFFFF) ^ w(m, a + 4 * r)
+    h ^= h >> 8
+    return 0xFE if h & 0xFF == 0xFF else h & 0xFF
+def copy32_c(m, dst, src):
+    for r in range(8):
+        m[dst + 4 * r:dst + 4 * r + 2] = m[src + 4 * r:src + 4 * r + 2]
+        m[dst + 4 * r + 2] = m[dst + 4 * r + 3] = 0
+def copies_c(m, s, n, dirty, taken):
+    # (sprites(): up to the first sprite for which no place is free and off the screen - its other ways are not gone through here)
+    on_screen = lambda j: m[SHOWN + (j >> 3)] & 1 << (j & 7) or m[FRONT + (j >> 3)] & 1 << (j & 7)
     for i in range(n):
         t = w(m, s) & 0x1FF
         j = m[SLOT + t]
-        if not (j < COPIES and w(m, OWNER + 2 * j) == t): return i
-        if not m[taken + (j >> 3)] & 1 << (j & 7):
-            if dirty and not same32(m, tile(COPY + j), src_of(t)): return i
+        c = 0 if j < COPIES and w(m, OWNER + 2 * j) == t else COPIES
+        if c < COPIES and not m[taken + (j >> 3)] & 1 << (j & 7):
+            if not dirty or same32(m, tile(COPY + j), src_of(t)):
+                m[taken + (j >> 3)] |= 1 << (j & 7)
+            elif not on_screen(j):
+                m[taken + (j >> 3)] |= 1 << (j & 7)
+                copy32_c(m, tile(COPY + j), src_of(t))
+                m[HASH + j] = 0xFF
+            else:
+                ww(m, OWNER + 2 * j, 0xFFFF)
+                c = COPIES
+        if c == COPIES:
+            if m[FULL] & 1: return i
+            j = free_c(m, t % COPIES, taken, 1)
+            if j == COPIES:
+                m[FULL] |= 1
+                return i
             m[taken + (j >> 3)] |= 1 << (j & 7)
+            ww(m, OWNER + 2 * j, t)
+            m[SLOT + t] = j
+            copy32_c(m, tile(COPY + j), src_of(t))
+            m[HASH + j] = 0xFF
         ww(m, s, (w(m, s) & ~0x1FF) | (COPY + j))
         s += 4
     return n
+def twin_c(m, src, h, late):
+    for k in range(COPIES):
+        if m[late + (k >> 3)] & 1 << (k & 7): continue
+        q = tile(COPY + k)
+        if m[HASH + k] == 0xFF: m[HASH + k] = hash_c(m, q)
+        if m[HASH + k] == h and same32(m, q, src): return k
+    return COPIES
 def free_c(m, j, taken, shown):
     # (sprites()'s two loops: with the places on the screen, and without)
     busy = lambda j: m[taken + (j >> 3)] & 1 << (j & 7) or (shown and (m[SHOWN + (j >> 3)] & 1 << (j & 7) or m[FRONT + (j >> 3)] & 1 << (j & 7)))
@@ -140,25 +178,55 @@ def run(name, m, model, ret, *regs):
     got = call(name, *regs)
     want = model()
     after = bytearray(uc.mem_read(0, 0x10000))
-    after[0xD7E0:0xD800] = m[0xD7E0:0xD800]             # (the routine's own stack)
+    after[0xD7C0:0xD800] = m[0xD7C0:0xD800]             # (the routine's own stack)
     if after != m:
         d = [a for a in range(0x10000) if after[a] != m[a]]
         raise SystemExit('%s: the memory differs at %04Xh (%d bytes): the routine %02Xh, the C loop %02Xh' % (name, d[0], len(d), after[d[0]], m[d[0]]))
     if ret and (got & 0xFF) != want: raise SystemExit('%s: returned %d, the C loop %d' % (name, got & 0xFF, want))
 
-n_kept = n_stop = n_pri = n_free = 0
+n_kept = n_stop = n_pri = n_free = n_twin = 0
 for it in range(rounds):
-    # gbv_spr_kept
+    # gbv_spr_copies
     m = fill()
     n = rnd.choice((0, 1, rnd.randrange(81), rnd.randrange(81), 80))
     owned = [w(m, OWNER + 2 * j) for j in range(COPIES) if w(m, OWNER + 2 * j) < 512 and m[SLOT + w(m, OWNER + 2 * j)] == j]
     sprites(m, n, owned if rnd.random() < 0.8 else None)
     for a in range(TAKEN, TAKEN + 10): m[a] = rnd.choice((0, 0, rnd.randrange(256)))
-    dirty = rnd.choice((0, 0, 1, rnd.randrange(256)))
+    for base in (SHOWN, FRONT):
+        k = rnd.random()
+        for a in range(base, base + 10): m[a] = 0 if k < 0.3 else 0xFF if k < 0.4 else rnd.choice((0, 0, rnd.randrange(256), rnd.randrange(256) & rnd.randrange(256)))
+    m[FULL] = rnd.choice((0, 0, 0, 0, 2, 1, 3))
+    dirty = rnd.choice((0, 1, 1, rnd.randrange(256)))
     res = []
-    def model(): res.append(kept_c(m, TABLE, n, dirty, TAKEN)); return res[0]
-    run('gbv_spr_kept', m, model, True, TABLE, n | dirty << 8, TAKEN)
+    def model(): res.append(copies_c(m, TABLE, n, dirty, TAKEN)); return res[0]
+    run('gbv_spr_copies', m, model, True, TABLE, n | dirty << 8, TAKEN)
     n_kept += res[0]; n_stop += res[0] < n
+    # gbv_spr_hash, gbv_spr_twin
+    m = fill()
+    src = src_of(rnd.randrange(512))
+    if rnd.random() < 0.1: m[src:src + 32] = bytes(32) if rnd.random() < 0.5 else b'\xFF\x00\x55\xAA' * 8
+    res = []
+    def model(): res.append(hash_c(m, src)); return res[0]
+    run('gbv_spr_hash', m, model, True, src)
+    h = res[0]
+    for k in range(COPIES):
+        r = rnd.random()
+        if r < 0.15: m[tile(COPY + k):tile(COPY + k) + 32] = m[src:src + 32]
+        elif r < 0.25:
+            m[tile(COPY + k):tile(COPY + k) + 32] = m[src:src + 32]
+            m[tile(COPY + k) + 4 * rnd.randrange(8) + rnd.randrange(4)] ^= 1 << rnd.randrange(8)   # (planes 2 and 3 do not count)
+        r = rnd.random()
+        m[HASH + k] = 0xFF if r < 0.4 else hash_c(m, tile(COPY + k)) if r < 0.8 else h if r < 0.9 else rnd.randrange(255)
+    r = rnd.random()
+    if r < 0.8:
+        # (few twins, or none)
+        for k in range(COPIES):
+            if same32(m, tile(COPY + k), src) and (r < 0.4 or rnd.random() < 0.8): m[tile(COPY + k) + 4 * rnd.randrange(8)] ^= 0x10
+    for a in range(TAKEN, TAKEN + 10): m[a] = rnd.choice((0, 0, 0, 0xFF, rnd.randrange(256)))
+    res = []
+    def model(): res.append(twin_c(m, src, h, TAKEN)); return res[0]
+    run('gbv_spr_twin', m, model, True, src, h, TAKEN)
+    n_twin += res[0] < COPIES
     # gbv_spr_free
     m = fill()
     for base in (TAKEN, SHOWN, FRONT):
@@ -200,4 +268,4 @@ for it in range(rounds):
     y0 = rnd.choice((0, 0, rnd.randrange(144), rnd.randrange(144)))
     run('gbv_pri_spr', m, lambda: pri_c(m, TABLE, n, y0), False, TABLE, n | y0 << 8)
     n_pri += n
-print('%d rounds, each routine the same as the C loop it replaces (gbv_spr_kept: %d sprites done, %d rounds stopped at a sprite for sprites(); gbv_spr_free: a place found in %d rounds; gbv_pri_spr: %d sprites)' % (rounds, n_kept, n_stop, n_free, n_pri))
+print('%d rounds, each routine the same as the C loop it replaces (gbv_spr_copies: %d sprites done, %d rounds stopped at a sprite for sprites(); gbv_spr_free: a place found in %d rounds; gbv_spr_twin: one found in %d; gbv_pri_spr: %d sprites)' % (rounds, n_kept, n_stop, n_free, n_twin, n_pri))
