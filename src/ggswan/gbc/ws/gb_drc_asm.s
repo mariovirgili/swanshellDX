@@ -792,6 +792,55 @@ vram_map_wr:
     pop ax
     pop si
     ret
+// (patch 510) s_wrt's way for an attribute byte, video bank 1, with no
+// entries of a DMA waiting: what vram_map_wr does above from its label 5,
+// for the address in SI (9800h-9FFFh) and the byte in drc_tmp, and back
+// to the block as s_wrt goes back
+wrt_map_att:
+    push ax
+    push bx
+    push cx
+    mov al, [drc_tmp]
+    sub si, 0x9800
+    shl si, 1
+    cmp si, 0x0800
+    jb .Lwma_map
+    add si, 0x0800              // (9C00h's map)
+.Lwma_map:
+    mov bx, si
+    shr bx, 1
+    mov cl, bl
+    and cl, 7
+    shr bx, 3
+    mov ch, 1
+    shl ch, cl
+    test al, 0x80
+    jz .Lwma_clear
+    or [bx + GB_BGPRI], ch
+    mov ch, bh
+    inc ch                      // (the map: bit 0, 9800h's; bit 1, 9C00h's)
+    or [gbv_pri_any], ch
+    jmp .Lwma_entry
+.Lwma_clear:
+    not ch
+    and [bx + GB_BGPRI], ch
+.Lwma_entry:
+    mov cl, al
+    and cl, 0x67
+    shl cl, 1
+    and al, 0x08
+    shl al, 2
+    or al, cl
+    mov cl, [si + GB_MAP2 + 1]
+    and cl, 1
+    or al, cl
+    mov [si + GB_MAP2 + 1], al
+    pop cx
+    pop bx
+    pop ax
+    pop si
+    add si, 2
+    jmp si
 
 // AL = the byte at SI (AH and the rest kept; the V30MZ's flags not)
 s_rd:
@@ -2430,9 +2479,55 @@ wrt_rest:
     cmp si, 0xA000
     jae wrt_cart                // (a program with its variables in the cartridge's RAM)
     cmp si, 0x8000
-    jb .Lwrt_low
+    jb .Lwrt_low_j
     // (9800h-9FFFh: the maps, kept as screen 2's entries only;
     // DI preserved without touching gbf_cyc)
+    // (patch 510) With no entries of a DMA waiting, a tile's number -
+    // video bank 0 - here and an attribute byte - bank 1 - at
+    // wrt_map_att: as vram_map_wr does them, but with neither its call
+    // nor what it keeps for its other callers. A byte took 114 cycles
+    // through it, and Donkey Kong Country writes 128 bytes of its maps
+    // in every frame of a level
+    cmp byte ptr [gbv_mp_n], 0
+    jne .Lwrt_map_far
+    cmp byte ptr [gbc_vbk], 0
+    jne .Lwrt_map_att_j
+    push ax
+    sub si, 0x9800
+    shl si, 1
+    mov al, [drc_tmp]
+    cmp si, 0x0800
+    jae .Lwrt_map_b
+    mov ah, [si + GB_MAP2 + 1]
+    and ah, 0xFE
+    test al, al
+    js .Lwrt_map_a8
+    or ah, [gbv_map88]          // (+1: tile 256 + n, the patterns from 8800h)
+.Lwrt_map_a8:
+    mov [si + GB_MAP2], ax
+    pop ax
+    pop si
+    add si, 2
+    jmp si
+.Lwrt_low_j:
+    jmp .Lwrt_low               // (too far now for the jump above)
+.Lwrt_map_att_j:
+    jmp wrt_map_att
+    nop                         // (never run: the routines after this at the addresses' parity they had)
+.Lwrt_map_b:
+    // (9C00h's map)
+    mov ah, [si + GB_MAP2 + 0x0800 + 1]
+    and ah, 0xFE
+    test al, al
+    js .Lwrt_map_b8
+    or ah, [gbv_map88 + 1]
+.Lwrt_map_b8:
+    mov [si + GB_MAP2 + 0x0800], ax
+    pop ax
+    pop si
+    add si, 2
+    jmp si
+.Lwrt_map_far:
     push ax
     mov al, [drc_tmp]
     call vram_map_wr
