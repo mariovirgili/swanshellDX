@@ -415,6 +415,263 @@ void gg_status_read_at(uint16_t pc) {
         }
     }
 }
+#elif defined(GGSWAN_SG_STAT_LAZY)
+/*
+ * sgswan, cvswan (patch 518): the sprites' bits of the status - two over
+ * each other, a fifth on a line - only for a program that may look at
+ * them. gg.coll_used is 0 at the start and stays 0 while every read of the
+ * status met so far is shown to throw bits 0-6 away (sg_stat.inc follows
+ * the code after it):
+ *   - an IN A,(n) in the program's own code: asked once, when the
+ *     recompiler translates it (drc.c) or the interpreter runs it
+ *     (vdp_read_status below);
+ *   - a routine that reads it for its callers (IN A,(n) / RET: the
+ *     ColecoVision BIOS's READ_REGISTER, and the end of FILL_VRAM, which
+ *     leaves the status in A): asked about where it returns to, each time
+ *     that is a place not known yet (sg_status_unused_now), with the
+ *     Z80's stack to go back through the callers that only pass A on.
+ * The first read not shown so sets gg.coll_used for good, with this
+ * frame's bits put in before that read has them. Any other way to read
+ * the status (IN r,(C), INI, code in RAM) sets it too.
+ * Donkey Kong, Burgertime, Congo Bongo, Gyruss, BC's Quest for Tires and
+ * Star Force never look: the ColecoVision ones store the byte at 73C5h,
+ * which nothing reads, or test bit 7 alone. A tenth of Donkey Kong's
+ * frame went on working the bits out.
+ */
+#define SPRITE_STATUS() (gg.coll_used ? sg_sprite_status() : 0)
+uint8_t sg_stat_from_drc;
+// the code at a never changes: ROM (not a MegaCart's bank, C000h up)
+static uint8_t stw_fixed(uint16_t a) {
+#ifdef GGSWAN_COLECO
+    return a < 0x2000 || (a >= 0x8000 && (a < 0xC000 || gg.rom_banks <= 2));
+#else
+    return a < 0xC000 && !(sg_low_ram && (a & 0xE000) == 0x2000) && !(a >= 0x8000 && cart_ram);
+#endif
+}
+// (not z80_read: on a MegaCart a read of FFC0h-FFFFh changes the bank)
+static uint8_t stw_rd(uint16_t a) {
+    uint16_t n;
+    return *z80_read_span(a, &n);
+}
+#ifdef GGSWAN_COLECO
+// the place of the first byte v among the n at p, n when there is none
+static uint16_t stw_find(const uint8_t GGFAR *p, uint16_t n, uint8_t v) {
+#ifdef __ia16__
+    uint16_t left = n;
+    if (!n)
+        return 0;
+    __asm__ volatile (
+        "pushw %%es\n\t"
+        "lesw %[p], %%di\n\t"
+        "cld\n\t"
+        "repne scasb\n\t"
+        "je 1f\n\t"
+        "movw $-1, %%cx\n\t"
+    "1:\n\t"
+        "popw %%es\n\t"
+        : "+c" (left)
+        : [p] "m" (p), "a" (v)
+        : "di", "cc"
+    );
+    return left == 0xFFFF ? n : (uint16_t) (n - left - 1);
+#else
+    uint16_t k = 0;
+    while (k < n && p[k] != v)
+        k++;
+    return k;
+#endif
+}
+#define STW_REF_OP(o) ((o) == 0x3A || (o) == 0x2A || (o) == 0x21 || (o) == 0x11 || (o) == 0x01 || (o) == 0x31 \
+    || (o) == 0x4B || (o) == 0x5B || (o) == 0x6B || (o) == 0x7B)
+// 1 when an instruction of the fixed code may have the byte of RAM at nn
+// for its address: LD A,(nn), LD HL,(nn), LD rr,nn, LD rr,(nn) - the two
+// bytes of nn, or of another address of the same byte, after one of those
+// opcodes. Twice at most for a game: all of the ROM is read
+static uint8_t stw_ref(uint16_t nn) {
+    static uint16_t was[2];
+    static uint8_t res[2], n;
+    for (uint8_t k = 0; k < n; k++)
+        if (was[k] == nn)
+            return res[k];
+    if (n == 2)
+        return 1;
+    uint8_t r = 0, lo = (uint8_t) nn, hi = (uint8_t) (nn >> 8);
+    uint8_t mm = 0xE3, mv = (uint8_t) (0x60 | (hi & 0x03));    // (1 KiB of RAM, eight times from 6000h)
+    if ((hi & 0xE0) != 0x60) { mm = 0xFF; mv = hi; }
+    if (gg.rom_banks > 2)
+        r = 1;      // (a MegaCart: the banks not in view are not read)
+    // the fixed code (stw_fixed): the BIOS, 0000h-1FFFh, and the cartridge,
+    // 8000h-FFFFh (between them nothing, a byte at a time, and the RAM)
+    for (uint8_t part = 0; part < 2 && !r; part++) {
+        uint16_t a = part ? 0x8000 : 0x0000, end = part ? 0x0000 : 0x2000;
+        uint8_t b0 = 0, b1 = 0;     // the two bytes before
+        do {
+            uint16_t left;
+            const uint8_t GGFAR *src = z80_read_span(a, &left);
+            if (left > (uint16_t) (end - a))
+                left = (uint16_t) (end - a);
+            // a byte at a time (b0 and b1 the two before it: at the start
+            // the end of the stretch before) while b1 is the low byte or
+            // the stretch has just begun; otherwise on to the next low byte
+            uint16_t k = 0;
+            while (k < left && !r) {
+                uint8_t b = src[k];
+                if (b1 == lo && (b & mm) == mv && STW_REF_OP(b0))
+                    r = 1;
+                b0 = b1; b1 = b; k++;
+                if (k >= 2 && k < left && b1 != lo) {
+                    k += stw_find(src + k, (uint16_t) (left - k), lo);
+                    if (k < left) k++;      // (src[k] was the low byte: it is b1 now)
+                    b0 = src[k - 2]; b1 = src[k - 1];
+                }
+            }
+            a += left;
+        } while (a != end && !r);
+    }
+    was[n] = nn; res[n] = r; n++;
+    return r;
+}
+#endif
+#define STW_RD(a) stw_rd(a)
+#define STW_FIXED(a) stw_fixed(a)
+#ifdef GGSWAN_COLECO
+#define STW_STATUS(n) (((n) & 0xE1) == 0xA1)
+#else
+#define STW_STATUS(n) (((n) & 0xC1) == 0x81)
+#endif
+// A copy of the status in memory is a copy that can be read, but for one
+// byte: 73C5h, where the ColecoVision's programs keep it for the BIOS
+// (VDP_STATUS_BYTE; Donkey Kong, Burgertime and Congo Bongo fill it and
+// have no instruction with its address) - when no instruction of the
+// fixed code has that address. One that reads it through a pointer worked
+// out is not seen.
+#ifdef GGSWAN_COLECO
+#define STW_REF(nn) (((nn) & 0xE3FF) != 0x63C5 || stw_ref(nn))
+#else
+#define STW_REF(nn) 1
+#endif
+#ifdef SG_STAT_WHY
+// (sgtest, cvtest built with -DSG_STAT_WHY: why a read is taken as one that looks at the bits)
+#include <stdio.h>
+#define STW_NO(at, why) do { fprintf(stderr, "status: %s at %04X\n", why, at); return 0; } while (0)
+#endif
+#include "sg_stat.inc"
+// What the walks found, kept: the places from which it is never looked at
+// (st_place, the last ST_PLACES), and the places whose code hands the
+// status on to its caller untouched (st_pass, with the words it takes off
+// the stack first). A program has a dozen places or two; one with many
+// more than are kept has them walked again and again, and after ST_WALKS
+// walks the bits are worked out: a walk can take as long as two of the
+// console's frames
+#define ST_PLACES 40
+#define ST_PASSES 8
+#define ST_WALKS  120
+#define ST_LEVELS 4     // walks for one read: the code after it and three callers
+static uint16_t st_place[ST_PLACES];
+static uint16_t st_pass[ST_PASSES];
+static uint8_t st_pass_k[ST_PASSES];
+static uint8_t st_place_n, st_place_i, st_pass_n, st_pass_i, st_walks;
+static uint8_t st_place_is(uint16_t pc) {
+    for (uint8_t k = 0; k < st_place_n; k++)
+        if (st_place[k] == pc)
+            return 1;
+    return 0;
+}
+static void st_place_add(uint16_t pc) {
+    st_place[st_place_i] = pc;
+    if (++st_place_i == ST_PLACES) st_place_i = 0;
+    if (st_place_n < ST_PLACES) st_place_n++;
+}
+// the walk from pc, or what it found the last time: 0 looked at, 1 never,
+// 2 handed on to the caller after *pass words
+static uint8_t st_walk(uint16_t pc, uint8_t *pass) {
+    if (st_place_is(pc))
+        return 1;
+    for (uint8_t k = 0; k < st_pass_n; k++)
+        if (st_pass[k] == pc) {
+            *pass = st_pass_k[k];
+            return 2;
+        }
+    if (st_walks == ST_WALKS) {
+#ifdef SG_STAT_WHY
+        fprintf(stderr, "status: more places than are kept, at %04X\n", pc);
+#endif
+        return 0;
+    }
+    st_walks++;
+    if (!stw_dead(pc, pass))
+        return 0;
+    if (*pass == STW_NOPASS) {
+        st_place_add(pc);
+        return 1;
+    }
+    st_pass[st_pass_i] = pc; st_pass_k[st_pass_i] = *pass;
+    if (++st_pass_i == ST_PASSES) st_pass_i = 0;
+    if (st_pass_n < ST_PASSES) st_pass_n++;
+#ifdef SG_STAT_WHY
+    fprintf(stderr, "status: handed on to the caller from %04X, after %u words\n", pc, *pass);
+#endif
+    return 2;
+}
+uint8_t sg_status_unused_at(uint16_t pc) {
+    uint8_t pass;
+    // (the recompiler asks again for every block the instruction is in)
+    return st_walk(pc, &pass);
+}
+uint8_t sg_status_unused_now(uint16_t pc, uint16_t sp, uint8_t *always) {
+    for (uint8_t level = 0; level < ST_LEVELS; level++) {
+        uint8_t pass;
+        uint8_t r = st_walk(pc, &pass);
+        if (r != 2) {
+            *always = r && !level;
+            return r;
+        }
+        // (the caller: its address after the words this code takes off)
+        sp += 2 * pass;
+        pc = (uint16_t) (stw_rd(sp) | ((uint16_t) stw_rd((uint16_t) (sp + 1)) << 8));
+        sp += 2;
+    }
+    *always = 0;
+    return 0;
+}
+void sg_status_wanted(void) {
+    if (gg.coll_used)
+        return;
+    gg.coll_used = 1;
+    if (gg.vdp.status & 0x80) {
+        // (the frame's interrupt has been asked for and the status not read since: as VBL_STATUS)
+        uint8_t s = sg_sprite_status();
+        if (gg.vdp.status & 0x40)
+            s &= 0x20;
+        gg.vdp.status |= s;
+    }
+}
+// a read of the status by the interpreter - an instruction it runs for a
+// block (drc.c: the IN before a RET), code in RAM: z80.pc is after it
+static void sg_stat_interp(void) {
+    uint16_t pc = z80.pc, from = pc, sp = z80.sp;
+    uint8_t always;
+    if (!stw_fixed((uint16_t) (pc - 2)) || stw_rd((uint16_t) (pc - 2)) != 0xDB) {
+#ifdef SG_STAT_WHY
+        fprintf(stderr, "status: read by code that can change, or not by IN A,(n), before %04X\n", pc);
+#endif
+        sg_status_wanted();     // (code that can change; IN r,(C), INI and the like: not followed)
+        return;
+    }
+    if (stw_rd(pc) == 0xC9) {   // (RET next: a routine that reads it for others - where it goes back to)
+        from = (uint16_t) (stw_rd(sp) | ((uint16_t) stw_rd((uint16_t) (sp + 1)) << 8));
+        sp += 2;
+    }
+#if defined(SG_STAT_WHY) && SG_STAT_WHY > 1
+    fprintf(stderr, "status: read %04X %04X frame %lu\n", pc, from, (unsigned long) gg.frame);
+#endif
+    if (!sg_status_unused_now(from, sp, &always)) {
+#ifdef SG_STAT_WHY
+        fprintf(stderr, "status: the read before %04X, going on at %04X\n", pc, from);
+#endif
+        sg_status_wanted();
+    }
+}
 #else
 #define SPRITE_STATUS() sg_sprite_status()
 #endif
@@ -525,6 +782,10 @@ static void vdp_write_data(uint8_t v) {
 }
 
 static uint8_t vdp_read_status(void) {
+#ifdef GGSWAN_SG_STAT_LAZY
+    if (!gg.coll_used && !sg_stat_from_drc)
+        sg_stat_interp();
+#endif
 #ifdef GGSWAN_SG1000
     // (bits 0-4: the number of the fifth sprite, with bit 6; else 1Fh)
     uint8_t v = gg.vdp.status;

@@ -2514,6 +2514,41 @@ static void drc_helper_body(void) {
         return;
     }
 #endif
+#ifdef GGSWAN_SG_STAT_LAZY
+    if (drc_st.op == DRC_H_SG_STAT) {
+        // a routine that reads the status for its callers, about to
+        // return to a place not among the ones known (drc.c,
+        // emit_stat_ask; val 0): shown not to look at the status' sprite
+        // bits whoever called it, it is one of them from now on; shown so
+        // for its callers of now, it asks again the next time; else those
+        // bits are worked out from this read on (gg.c). val 1: a read
+        // whose code hands the status on to its caller - arg is the place
+        // after it, and it asks every time
+        prof_phase = PROF_HELPER;
+        if (!gg.coll_used) {
+            static uint8_t at;
+            uint8_t always;
+            // (the stub left the Z80's SP in z80.sp: val 0, the routine's return address is still on the stack)
+            if (!sg_status_unused_now(drc_st.arg, (uint16_t) (z80.sp + (drc_st.val ? 0 : 2)), &always)) {
+                sg_status_wanted();
+            } else if (always && !drc_st.val) {
+                // (the first: all six, which have no place yet)
+                uint8_t first = !drc_st.rec_pad[DRC_ST_WANT_PAD];
+                if (first)
+                    at = 0;
+                do {
+                    uint8_t *ok = drc_st.rec_pad + DRC_ST_OK_PAD + 2 * at;
+                    ok[0] = (uint8_t) drc_st.arg; ok[1] = (uint8_t) (drc_st.arg >> 8);
+                    if (++at == DRC_ST_OK_N) at = 0;
+                } while (first && at);
+                drc_st.rec_pad[DRC_ST_WANT_PAD] = 2;
+            }
+        }
+        if (gg.coll_used)
+            drc_st.rec_pad[DRC_ST_WANT_PAD] = 1;
+        return;
+    }
+#endif
 #ifdef GGSWAN_MSX
     if (drc_st.op == DRC_H_MSX_HLE) {
         prof_phase = PROF_HELPER;
@@ -2696,7 +2731,15 @@ static void drc_helper_op(void) {
 #ifdef GGSWAN_HOST
         { extern uint32_t hs_in[256]; hs_in[drc_st.arg & 255]++; }
 #endif
+#ifdef GGSWAN_SG_STAT_LAZY
+        // (a status read here was looked at when its block was translated: drc.c, sg_stat_decoded)
+        sg_stat_from_drc = 1;
+        drc_st.val = z80_in(drc_st.arg);
+        sg_stat_from_drc = 0;
+        break;
+#else
         drc_st.val = z80_in(drc_st.arg); break;
+#endif
 #ifdef GGSWAN_SF7000
     case DRC_H_SF_FDC: {
         // Disk BASIC reading a sector: each turn of its loop, two helpers
@@ -3725,6 +3768,12 @@ int32_t drc_z80_run(int32_t cycles) {
 #endif
     prof_phase = PROF_DISPATCH;
     z80.cycles += cycles;
+#ifdef GGSWAN_SG_STAT_LAZY
+    // (the status' sprite bits wanted from now on, gg.c: the blocks of
+    // the routines that read it stop asking - drc.c, emit_stat_ask)
+    if (gg.coll_used)
+        drc_st.rec_pad[DRC_ST_WANT_PAD] = 1;
+#endif
     // (pc changed outside: smsswan's Pause, a non-maskable interrupt
     // between two frames; the last block's exit must not be linked to it)
     if (z80.pc != run_pc)

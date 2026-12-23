@@ -18,6 +18,12 @@
 #   make sg                   sgtest: the SG-1000 (-DGGSWAN_SG1000, .sg
 #                             ROMs) with its reference renderer
 #   make sgcheck              sgtest on the test ROMs of mksgtest.py
+#   make sgstatcheck          core/sg_stat.inc (is the TMS9918A's status
+#                             looked at but for its bit 7? patch 518): its
+#                             cases, then random Z80 programs it says "no"
+#                             of, each run twice with two statuses.
+#                             python3 sgstatmut.py: the same on copies of
+#                             sg_stat.inc with a mistake put in each
 #   make sftest sf_unit       the SF-7000 (-DGGSWAN_SF7000 too: SF7000.md),
 #   make sfcheck DISK=x.sf    its parts one by one, then a disk started
 CC ?= cc
@@ -123,12 +129,23 @@ sfcheck: sf_unit sftest
 	./sf_unit $(DISK)
 	SF_TYPE='500:FILES\n' ./sftest $(DISK) 900 sfcheck "" 0 | grep -A16 "Ready"
 
+# (and, patch 518, the status' sprite bits: worked out for a program that
+# keeps the status or looks at it, not for one that drops it)
 sgcheck: sgtest
 	for m in g1 g2 mc text; do python3 mksgtest.py sgtest_$$m.sg $$m && ./sgtest sgtest_$$m.sg 120 sgtest_$$m "" 0 || exit 1; done
+	./sgtest sgtest_g1.sg 120 sgtest_g1 "" 0 | grep "sprite bits: worked out"
+	python3 mksgtest.py sgtest_look.sg g1 look && ./sgtest sgtest_look.sg 120 sgtest_look "" 0 | grep "sprite bits: worked out"
+	python3 mksgtest.py sgtest_drop.sg g1 drop && ./sgtest sgtest_drop.sg 120 sgtest_drop "" 0 | grep "sprite bits: not worked out"
+
+sgstattest: sgstattest.c ../core/sg_stat.inc ../core/z80.c
+	$(CC) $(CFLAGS) -o $@ sgstattest.c ../core/z80.c
+
+sgstatcheck: sgstattest
+	./sgstattest 2000000
 
 clean:
 	rm -f ggtest wssim libztest.so libdrctest.so libdrcgame.so libdrcsys.so *.ppm
-	rm -f ggtest_sms wssim_sms libdrcsys_sms.so sgtest wssim_sg libdrcsys_sg.so sgtest_*.sg cvtest libdrcsys_cv.so sftest wssim_sf libdrcsys_sf.so sf_unit sfcheck_last.ppm msxtest wssim_msx libdrcsys_msx.so msxtest_*.mx1
+	rm -f ggtest_sms wssim_sms libdrcsys_sms.so sgtest sgstattest wssim_sg libdrcsys_sg.so sgtest_*.sg cvtest libdrcsys_cv.so sftest wssim_sf libdrcsys_sf.so sf_unit sfcheck_last.ppm msxtest wssim_msx libdrcsys_msx.so msxtest_*.mx1
 
 .PHONY: all sms sg cv msx sgcheck sfcheck ztest drctest drcgame drcsys clean
 

@@ -13,13 +13,20 @@ sprites placed to try the corners of the TMS9918A:
 The interrupt stores the status it reads at C000h and counts the frames at
 C001h; the Pause button (the non-maskable interrupt) counts at C002h. The
 work RAM is tried at its mirror: C004h-C006h must read 5A A5 3C.
-usage: mksgtest.py out.sg [g1|g2|mc|text]
+usage: mksgtest.py out.sg [g1|g2|mc|text] [look|drop]
   g1: Graphics I, 16x16 sprites      g2: Graphics II, 16x16 sprites
-  mc: multicolor, magnified 8x8 sprites      text: text (no sprites)"""
+  mc: multicolor, magnified 8x8 sprites      text: text (no sprites)
+  look: the interrupt also counts at C003h the frames whose status has one
+  of the sprites' bits set - a program that looks at them
+  drop: the interrupt reads the status and does not keep it at C000h - a
+  program that does not (patch 518: sgswan works the sprites' bits out for
+  the others, and for this one it does not)"""
 import sys
 
 OUT = sys.argv[1]
 MODE = sys.argv[2] if len(sys.argv) > 2 else 'g1'
+LOOK = len(sys.argv) > 3 and sys.argv[3] == 'look'
+DROP = len(sys.argv) > 3 and sys.argv[3] == 'drop'
 NT, CT, PG, SAT, SPG = 0x1800, 0x2000, 0x0000, 0x1B00, 0x3800
 REGS = {
     'g1':   [0x00, 0xE2, 0x06, 0x80, 0x00, 0x36, 0x07, 0x04],
@@ -92,7 +99,13 @@ def vdp_addr(a): b(0x3E, a & 0xFF, 0xD3, 0xBF, 0x3E, ((a >> 8) & 0x3F) | 0x40, 0
 
 b(0xF3, 0xED, 0x56, 0x31, *w(0xC400), 0xC3, *w(0x0100))        # DI ; IM 1 ; LD SP,C400 ; JP 0100
 org(0x38)
-b(0xF5, 0xDB, 0xBF, 0x32, *w(0xC000))                          # PUSH AF ; IN A,(BF) ; LD (C000),A
+if DROP:
+    b(0xF5, 0xDB, 0xBF)                                        # PUSH AF ; IN A,(BF)
+else:
+    b(0xF5, 0xDB, 0xBF, 0x32, *w(0xC000))                      # PUSH AF ; IN A,(BF) ; LD (C000),A
+if LOOK:
+    b(0xE6, 0x60, 0x28, 0x07)                                  # AND 60 ; JR Z,+7
+    b(0x3A, *w(0xC003), 0x3C, 0x32, *w(0xC003))                # LD A,(C003) ; INC A ; LD (C003),A
 b(0x3A, *w(0xC001), 0x3C, 0x32, *w(0xC001))                    # LD A,(C001) ; INC A ; LD (C001),A
 if MODE != 'text':
     vdp_addr(SAT + 1)

@@ -11,6 +11,12 @@
  * (fifth sprite, overlap) the long way, pixel by pixel, and compares them
  * with core/sg_vdp.c sg_sprite_status(), which the plugin uses.
  * At the end, what the game used (for the WonderSwan side: see SG1000.md).
+ * SG_STATE=file: a line for each frame with sums of the machine's state
+ * (the Z80, the video chip's registers, RAM, video memory), to compare two
+ * builds - the status' sprite bits are left out, and the byte of RAM whose
+ * place in it SG_STATE_SKIP gives in hex (3C5: where the ColecoVision's
+ * programs keep the status), which are what a build with
+ * -DGGSWAN_SG_STAT_EAGER has and this one may not (patch 518).
  */
 
 #include <stdint.h>
@@ -413,6 +419,8 @@ int main(int argc, char **argv) {
     const char *keys = argc > 4 ? argv[4] : "";
     int every = argc > 5 ? atoi(argv[5]) : 60;
     char path[512];
+    FILE *state_log = getenv("SG_STATE") ? fopen(getenv("SG_STATE"), "w") : NULL;
+    long state_skip = getenv("SG_STATE_SKIP") ? strtol(getenv("SG_STATE_SKIP"), NULL, 16) : -1;
     for (int fr = 0; fr < frames; fr++) {
         const char *k = keys;
         while (*k) {
@@ -458,6 +466,19 @@ int main(int argc, char **argv) {
         }
 #endif
         gg_run_frame();
+        if (state_log) {
+            uint32_t hr = 2166136261u, hv = 2166136261u;
+            for (long i = 0; i < (long) sizeof ram_buf; i++)
+                hr = (hr ^ (i == state_skip ? 0 : ram_buf[i])) * 16777619u;
+            for (int i = 0; i < 0x4000; i++)
+                hv = (hv ^ gg_vram[i]) * 16777619u;
+            fprintf(state_log, "%d af %02X%02X bc %02X%02X de %02X%02X hl %02X%02X sp %04X pc %04X reg", fr + 1,
+                z80.a, z80.f, z80.b, z80.c, z80.d, z80.e, z80.h, z80.l, z80.sp, z80.pc);
+            for (int r = 0; r < 8; r++)
+                fprintf(state_log, " %02X", gg.vdp.reg[r]);
+            fprintf(state_log, " addr %04X flag %02X ram %08X vram %08X\n", gg.vdp.addr, gg.vdp.status & 0x80,
+                (unsigned) hr, (unsigned) hv);
+        }
         if (every && (fr + 1) % every == 0) {
             snprintf(path, sizeof(path), "%s_%05d.ppm", argv[3], fr + 1);
             save_ppm(path);
@@ -508,5 +529,9 @@ int main(int argc, char **argv) {
     for (int a = 0; a < 16; a++)
         printf(" %02X", ram_buf[a]);
     printf("\nsprite status: %u of %u frames unlike the reference\n", st_status_bad, st_frames);
+#ifdef GGSWAN_SG_STAT_LAZY
+    printf("the status' sprite bits: %s\n", gg.coll_used ? "worked out (a read of it may look at them)" : "not worked out (no read of it looks at them)");
+#endif
+    if (state_log) fclose(state_log);
     return st_status_bad ? 2 : 0;
 }

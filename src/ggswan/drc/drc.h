@@ -164,6 +164,16 @@ typedef struct {
 #endif
 } drc_state_t;
 
+// sgswan, cvswan (patch 518), in drc_state_t's rec_pad: [8] is 1 once the
+// status' sprite bits are worked out at every frame (gg.coll_used:
+// drc_rt.c keeps it), 2 while they are not and [10..21] hold the places
+// that a routine reading the status returned to and that are known not to
+// look at them (six, the same one in those not yet used), 0 before the
+// first
+#define DRC_ST_WANT_PAD 8
+#define DRC_ST_OK_PAD   10
+#define DRC_ST_OK_N     6
+
 /// Helper operations: generated code sets drc_state.op (and arg/val),
 /// then calls the helper routine. The helper routine stores AX, CX, DX,
 /// BX, BP into the z80_t structure, runs drc_helper(), reloads them.
@@ -187,6 +197,16 @@ enum {
                        // (arg: Z80 address, val: byte read)
     DRC_H_CV_HLE,      // a ColecoVision BIOS entry done natively (arg: its
                        // Z80 address; the helper sets z80.pc, drc_rt.c)
+#endif
+#if defined(GGSWAN_SG1000) && !defined(GGSWAN_MSX) && !defined(GGSWAN_SF7000) && !defined(GGSWAN_SG_STAT_EAGER)
+    DRC_H_SG_STAT,     // (patch 518) code that reads the TMS9918A's status
+                       // for its caller is about to: does the code at arg
+                       // look at the sprites' bits, or the callers it
+                       // hands the status on to? arg: where the reading
+                       // routine returns to, a place not known yet, its
+                       // address still on the stack (val 0), or the place
+                       // after the read (val 1). (drc.c, emit_stat_ask;
+                       // gg.c, sg_status_unused_now)
 #endif
 #ifdef GGSWAN_MSX
     DRC_H_MSX_HLE,     // a C-BIOS entry done natively (arg: Z80 entry address)

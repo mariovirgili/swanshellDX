@@ -4433,6 +4433,32 @@ static void decode(uint16_t pc, ins_t *I) {
     }
 }
 
+#ifdef GGSWAN_SG_STAT_LAZY
+// (patch 518) Is this an IN A,(n) of the TMS9918A's status?
+static uint8_t sg_stat_is_read(const ins_t *I) {
+    return !I->pre && I->op == 0xDB && (I->nn & (ENV_VDP_PMASK | 1)) == (ENV_VDP_PVAL | 1);
+}
+// One being translated while the sprites' bits of the status are not
+// worked out (gg.c, gg.coll_used): is what it reads looked at? Followed by
+// a RET it reads for its caller, whoever that is each time: the code asks
+// as it runs, by where it returns to (I->dyn 1; emit_stat_ask). Otherwise
+// the code after it says, now - or says that it hands the status on to
+// its caller, and then too the code asks as it runs (I->dyn 3).
+static void sg_stat_decoded(ins_t *I) {
+    if (gg.coll_used || !sg_stat_is_read(I))
+        return;
+    if (rd((uint16_t) (I->pc + 2)) == 0xC9) {
+        I->dyn = 1;
+    } else {
+        uint8_t r = sg_status_unused_at((uint16_t) (I->pc + 2));
+        if (!r)
+            sg_status_wanted();
+        else if (r == 2)
+            I->dyn = 3;
+    }
+}
+#endif
+
 /* === Code generation === */
 
 static const uint8_t alu_x86[8] = { 0x00, 0x10, 0x28, 0x18, 0x20, 0x30, 0x08, 0x38 };
@@ -5039,6 +5065,54 @@ static void stack_read(uint8_t reg16) {
     emit_sp_rd_wrap(reg16);
     land8(done);
 }
+
+#ifdef GGSWAN_SG_STAT_LAZY
+// (patch 518) Before a routine that reads the TMS9918A's status for its
+// callers does so (IN A,(n) / RET; the ColecoVision BIOS's READ_REGISTER
+// done natively), while the status' sprite bits are not being worked out
+// (gg.c, gg.coll_used): is where this returns to - the word at the Z80's
+// SP - one of the places known not to look at them? If not the helper
+// finds out (DRC_H_SG_STAT; val 0), and has them worked out from now on -
+// this frame's too, before the status is read - when it cannot tell. A
+// block made once they are worked out has none of this. The x86 flags
+// are not kept; SI is that word after it when si_after says so.
+// at not 0: the read is of code that hands the status on to its own
+// caller (at: the place after the read): the helper every time (val 1),
+// which goes by the return addresses on the stack.
+static void emit_stat_ask(uint8_t si_after, uint16_t at) {
+    uint8_t *go[DRC_ST_OK_N + 1], *ask;
+    if (at) {
+        if (gg.coll_used)
+            return;
+        B(0x80); B(0x3E); W(SA(rec_pad) + DRC_ST_WANT_PAD); B(1);    // cmp byte [what is known], 1
+        go[0] = jcc8(0x74);                                          // je go (1: they are worked out)
+        B(0xC7); B(0x06); W(SA(arg)); W(at);                         // mov word [arg], at
+        B(0xC6); B(0x06); W(SA(val)); B(1);                          // mov byte [val], 1
+        helper(DRC_H_SG_STAT);
+        land8(go[0]);
+        return;
+    }
+    if (gg.coll_used && !si_after)
+        return;
+    stack_read(X_SI);
+    if (gg.coll_used)
+        return;
+    B(0x80); B(0x3E); W(SA(rec_pad) + DRC_ST_WANT_PAD); B(1);        // cmp byte [what is known], 1
+    go[0] = jcc8(0x74);                                              // je go (1: they are worked out)
+    ask = jcc8(0x72);                                                // jb ask (0: no place yet)
+    for (uint8_t k = 0; k < DRC_ST_OK_N; k++) {
+        B(0x3B); B(0x36); W(SA(rec_pad) + DRC_ST_OK_PAD + 2 * k);    // cmp si, [ok + 2k]
+        go[k + 1] = jcc8(0x74);                                      // je go
+    }
+    land8(ask);
+    B(0x89); B(0x36); W(SA(arg));                                    // mov [arg], si
+    B(0xC6); B(0x06); W(SA(val)); B(0);                              // mov byte [val], 0
+    helper(DRC_H_SG_STAT);
+    if (si_after)
+        stack_read(X_SI);
+    for (uint8_t k = 0; k <= DRC_ST_OK_N; k++) land8(go[k]);
+}
+#endif
 
 static void stack_xchg(uint8_t reg16) {
     if (LOW_SP) {
@@ -7424,6 +7498,10 @@ unprefixed:;
                     return 1;
                 }
                 clobber(live);
+#ifdef GGSWAN_SG_STAT_LAZY
+                if (I->dyn)
+                    emit_stat_ask(0, I->dyn == 3 ? (uint16_t) (I->pc + 2) : 0);   // (the status, read for a caller)
+#endif
 #ifdef GGSWAN_SG1000
                 if (env->sg_in_off && (I->nn & ENV_VDP_PMASK) == ENV_VDP_PVAL) {
                     // the TMS9918A's data port, or its status
@@ -10685,9 +10763,13 @@ static void emit_cv_time_mgr(uint16_t bios_target) {
 
 // Inline V30MZ READ_REGISTER (1FDCh): call TMS9918A status stub, R += 3, RET.
 static void emit_cv_read_register(void) {
-    call_near(env->sg_st_off);
     cv_emit_r_add(3);
+#ifdef GGSWAN_SG_STAT_LAZY
+    emit_stat_ask(1, 0);
+#else
     stack_read(X_SI);
+#endif
+    call_near(env->sg_st_off);
     bp_add(2);                           // lea bp, [bp + 2]
     exit_reg(X_SI, 31);
 }
@@ -11069,6 +11151,9 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
         // new block of 48 instructions: 60% of all it translated
         if (n >= 8 && !ram && env->known_start && env->known_start(p)) break;
         decode(p, K);
+#ifdef GGSWAN_SG_STAT_LAZY
+        sg_stat_decoded(K);
+#endif
 #ifdef GGSWAN_MSX
         /* The block key only covers its initial 8K page. This also covers
          * coalesced runs of instructions and 16-bit address wraparound. */
@@ -11236,6 +11321,9 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                     if (((q ^ pc) & 0xC000) && q >= 0x4000) break;
 #endif
                     decode(q, C);
+#ifdef GGSWAN_SG_STAT_LAZY
+                    if (sg_stat_is_read(C)) break;   // (a routine that reads the status: its own block, looked at there)
+#endif
 #ifdef GGSWAN_MSX
                     if ((uint16_t) (q & 0x1FFFu) + C->len > 0x2000u) break;
 #endif

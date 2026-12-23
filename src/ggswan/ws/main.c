@@ -5072,6 +5072,11 @@ __attribute__((noinline)) static void state_load(void) {
     drc_keep_t keep;
     drc_keep_get(&keep);
     uint32_t keep_dyn = dyn_blocks;
+#ifdef GGSWAN_SG_STAT_LAZY
+    // (and the blocks kept were made with this answer to "are the status'
+    // sprite bits looked at", gg.c: the state's own may be an earlier one)
+    uint8_t keep_coll = gg.coll_used;
+#endif
     ia16_disable_irq();
     for (uint8_t part = 1; part < ST_PARTS; part++) {
         uint16_t off = 0;
@@ -5118,6 +5123,10 @@ __attribute__((noinline)) static void state_load(void) {
     drc_flush_request = 0;
     drc_keep_put(&keep);
     dyn_blocks = keep_dyn;
+#ifdef GGSWAN_SG_STAT_LAZY
+    if (keep_coll)
+        gg.coll_used = 1;
+#endif
     psg_dirty = 0xFF;
     psg_output();
 #endif

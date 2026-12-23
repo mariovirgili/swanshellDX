@@ -207,6 +207,30 @@ static inline uint8_t sg_mode(void);
 /// (Worked out again only when gg_platform_sprites_written() says so, or
 /// registers 0, 1, 5, 6 changed.)
 uint8_t sg_sprite_status(void);
+#if defined(GGSWAN_SG1000) && !defined(GGSWAN_MSX) && !defined(GGSWAN_SF7000) && !defined(GGSWAN_SG_STAT_EAGER)
+/// sgswan, cvswan (patch 518): that is done at a frame's end only once a
+/// read of the status may look at its bits 0-6 (gg.coll_used). Which reads
+/// cannot: core/sg_stat.inc. msxswan (the BIOS hands the status to hooks
+/// in RAM) and sfswan (all of its code is in RAM) work it out always; so
+/// does a build with -DGGSWAN_SG_STAT_EAGER, to compare with.
+#define GGSWAN_SG_STAT_LAZY 1
+/// With the status in A at pc: 1 when nothing ever depends on its bits
+/// 0-6; 2 when nothing does in the code there, which returns to its
+/// caller with the status still in A - who that is, is known as the
+/// program runs (sg_status_unused_now); 0 when something may.
+uint8_t sg_status_unused_at(uint16_t pc);
+/// The same asked as the program runs, the Z80's stack pointer at sp when
+/// A has the status at pc: 1 or 0, the callers' code gone through by the
+/// return addresses on the stack. *always: 1 when the answer is 1
+/// whoever called (0: ask again the next time).
+uint8_t sg_status_unused_now(uint16_t pc, uint16_t sp, uint8_t *always);
+/// from now on the sprites' bits are worked out (this frame's too, if its
+/// flag is still to be read)
+void sg_status_wanted(void);
+/// (drc_rt.c: this read is a translated block's helper's - looked at when
+/// the block was translated - and not the interpreter's)
+extern uint8_t sg_stat_from_drc;
+#endif
 /// Platform: was the sprite table, or a sprite's pattern, written since
 /// the frame was last presented (gg_platform_frame_end)? 1 when unknown.
 uint8_t gg_platform_sprites_written(void);
