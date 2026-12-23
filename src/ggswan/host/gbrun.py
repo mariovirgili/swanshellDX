@@ -53,6 +53,16 @@ SHOTS = set(int(x) for x in os.environ.get('GBRUN_SHOTS', str(FRAMES - 1)).split
 LINE_INSNS = int(os.environ.get('GBRUN_LINE', '80'))
 HW = bool(os.environ.get('GBRUN_HW'))     # GBRUN_HW=1: the cycles as the console takes them (wsrun.py's cost_hw), not Mednafen's
 CYCLES = bool(os.environ.get('GBRUN_CYCLES')) or HW
+# GBRUN_HW_FROM=n (with GBRUN_GBTIME and GBRUN_HW or GBRUN_CYCLES): the
+# cycles counted only from Game Boy frame n on, instructions until then -
+# many times faster up to a place far into a game, where the measuring
+# starts (GBRUN_PROF_FROM at n or later). The game's state at a Game Boy
+# frame does not depend on how fast the plugin runs. Until then a line is
+# 3,000 instructions, not GBRUN_LINE's: the plugin as on a console forty
+# times as fast, each of the game's frames done in one of the WS's.
+HW_FROM = int(os.environ.get('GBRUN_HW_FROM', '0')) if CYCLES else 0
+PRE_INSNS = 3000
+cyc_on = [CYCLES and not HW_FROM]
 UNIT = 'cycles' if CYCLES else 'instructions'
 GBTIME = bool(os.environ.get('GBRUN_GBTIME'))   # frames, keys, GBRUN_PROF_FROM count Game Boy frames
 PROF_FROM = int(os.environ.get('GBRUN_PROF_FROM', '0'))    # (the cycles counted by function from this frame on)
@@ -229,7 +239,7 @@ def h_in(uc, port, size, _):
     port &= 0xFF
     if port == 0x02:
         # (the line counter is read to wait for a time: not counting cycles, a line ends here, or the wait would be all that is run)
-        if not CYCLES: uc.emu_stop()
+        if not cyc_on[0]: uc.emu_stop()
         return st['line']
     if port == 0xB5:
         k = st['keys']; g = ports[0xB5]
@@ -438,6 +448,57 @@ if 'gbv_frame' in syms:
     _a = syms['gbv_frame'] + next(_md.disasm(bytes(uc.mem_read(syms['gbv_frame'], 8)), 0)).size
     uc.hook_add(UC_HOOK_CODE, h_arm, None, _a, _a)
 
+# GBRUN_IOHIST=1: the addresses gbd_write and gbd_read - the writes and
+# reads that go through C - are called for, by how many times a Game Boy
+# frame, from GBRUN_PROF_FROM (which registers a game's time goes on)
+if os.environ.get('GBRUN_IOHIST') and 'gbd_write' in syms:
+    import atexit as _ae7
+    _ioh = {'w': collections.Counter(), 'r': collections.Counter(), 'g0': None}
+    def h_ioh(uc, addr, size, k):
+        if (st['gbframes'] if GBTIME else st['frame']) < PROF_FROM: return
+        if _ioh['g0'] is None: _ioh['g0'] = st['gbframes']
+        _ioh[k][uc.reg_read(UC_X86_REG_AX)] += 1
+    uc.hook_add(UC_HOOK_CODE, h_ioh, 'w', syms['gbd_write'], syms['gbd_write'])
+    if 'gbd_read' in syms: uc.hook_add(UC_HOOK_CODE, h_ioh, 'r', syms['gbd_read'], syms['gbd_read'])
+    def _ioh_out():
+        g = max(1, st['gbframes'] - (_ioh['g0'] or 0))
+        for k, t in (('w', 'written'), ('r', 'read')):
+            print('through C, %s, a Game Boy frame: %s' % (t, ', '.join('%04X %.1f' % (a, n / g) for a, n in _ioh[k].most_common(24)) or 'none'))
+    _ae7.register(_ioh_out)
+
+# GBRUN_SPRHASH=file (gbcswan): at each return of gbv_frame, a line with the
+# Game Boy frame's number and the CRC of the WS sprite table that frame
+# made as it will be seen - each sprite's place, its attributes and its
+# tile's planes 0 and 1 (of a copy to be made at the vertical blank: its
+# tile's). Not the tiles' numbers: the places the copies get depend on how
+# fast the plugin runs. For comparing two builds, frame by frame.
+if os.environ.get('GBRUN_SPRHASH') and GBC and 'gbv_frame' in syms:
+    SPRHASH = open(os.environ['GBRUN_SPRHASH'], 'w')
+    def h_sprhash(uc, addr, size, _):
+        m = iram.raw
+        b = lambda n: m[syms[n] & 0xFFFF]
+        w = lambda a: m[a] | m[a + 1] << 8
+        tab, n = (w(syms['gbv_spr_back'] & 0xFFFF), b('spr_made_n')) if b('spr_made') else (w(syms['spr_front'] & 0xFFFF), b('spr_front_n'))
+        late = set(m[0x3FA0:0x3FA0 + b('spr_late_n')])      # (GB_SPR_LATE)
+        own = syms.get('gbv_spr_owner', syms.get('spr_owner')) & 0xFFFF
+        out = []
+        for i in range(n):
+            s0 = w(tab + 4 * i); t = s0 & 0x1FF
+            if 434 <= t < 512 and t - 434 in late:
+                t = w(own + 2 * (t - 434))
+                t = 512 + (t & 0xFF) if t & 0x100 else t
+            out.append(bytes((s0 >> 8 & 0xFE, m[tab + 4 * i + 2], m[tab + 4 * i + 3])) + b''.join(m[0x4000 + 32 * t + 4 * r:0x4000 + 32 * t + 4 * r + 2] for r in range(8)))
+        SPRHASH.write('%d %d %08X\n' % (st['gbframes'], n, zlib.crc32(b''.join(out))))
+    _t = syms['gbv_frame']
+    for _s in f.iter_sections():
+        if _s['sh_flags'] & 4 and _s['sh_size'] and _s['sh_type'] == 'SHT_PROGBITS':
+            _d = _s.data(); _i = _d.find(b'\x9A')
+            while _i >= 0 and _i + 5 <= len(_d):
+                if ((int.from_bytes(_d[_i + 3:_i + 5], 'little') << 4) + int.from_bytes(_d[_i + 1:_i + 3], 'little')) & 0xFFFFF == _t:
+                    _r = ((_s['sh_addr'] & 0xFFFFF) + _i + 5) & 0xFFFFF
+                    uc.hook_add(UC_HOOK_CODE, h_sprhash, None, _r, _r)
+                _i = _d.find(b'\x9A', _i + 1)
+
 # GBRUN_TRUTH=1: each picture in GBRUN_SHOTS against the same picture with
 # the patterns as the Game Boy had them at line 0 of the frame shown
 # (the tiles, and what gb_video.c keeps to copy to them later): T lines,
@@ -599,7 +660,7 @@ if CYCLES:
         if w == FUNC: fhot[addr] += c; fcnt[addr] += 1
         if CALLS is not None and addr in fstart: CALLS[w] += 1
         if cyc[0] >= cyc[1]: uc.emu_stop()
-    uc.hook_add(UC_HOOK_CODE, h_cyc)
+    if not HW_FROM: uc.hook_add(UC_HOOK_CODE, h_cyc)
 
 def irq(n):
     """the interrupt, if they are enabled; True if taken"""
@@ -1131,12 +1192,17 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
         line_pals[y] = [int.from_bytes(iram.raw[0xFE00 + i * 2:0xFE02 + i * 2], 'little') for i in range(256)]
     if not st['halted']:
         cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
+        if HW_FROM and not cyc_on[0] and st['gbframes'] >= HW_FROM:
+            # (GBRUN_HW_FROM: the cycles from here)
+            cyc_on[0] = True
+            cyc[0] = cyc[1] = st['work']
+            uc.hook_add(UC_HOOK_CODE, h_cyc)
         try:
-            if CYCLES:
+            if cyc_on[0]:
                 cyc[1] += 256
                 if cyc[0] < cyc[1]: uc.emu_start((cs << 4) + ip, 0xFFFFFFFF)
             else:
-                uc.emu_start((cs << 4) + ip, 0xFFFFFFFF, count=LINE_INSNS)
+                uc.emu_start((cs << 4) + ip, 0xFFFFFFFF, count=PRE_INSNS if HW_FROM else LINE_INSNS)
         except UcError as x:
             cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
             print('stopped: %s at %04X:%04X (port C0h %02X)' % (x, cs, ip, C0[0]))
@@ -1145,7 +1211,7 @@ while (GBTIME or st['frame'] < FRAMES) and not st['fail'] and not st.get('stop')
                 for a in sorted(set(a & ~0xF for a in TRAIL)):
                     print('%05X: %s' % (a, uc.mem_read(a, 16).hex(' ')))
             break
-        st['work'] = cyc[0] if CYCLES else st['work'] + LINE_INSNS
+        st['work'] = cyc[0] if cyc_on[0] else st['work'] + LINE_INSNS
         cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
         if ((cs << 4) + ip - 1) & 0xFFFFF in HLTS:
             # (Unicorn stops after a HLT: wait for an interrupt)

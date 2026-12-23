@@ -68,7 +68,8 @@ uint16_t gbv_spr_back = GB_SPR_TABLE2;  // (gb_asm.s)
 static uint16_t spr_front = GB_SPR_TABLE;
 static uint8_t spr_front_n, spr_made_n, spr_made;
 static uint8_t spr_late_n, spr_late_due;   // (the copies made at the vertical blank: sprites)
-static uint8_t spr_shown[(GB_SPR_COPIES + 7) / 8];   // (the copies' places the last table made uses: sprites)
+uint8_t gbv_spr_shown[(GB_SPR_COPIES + 7) / 8];      // (the copies' places the last table made uses: sprites; gb_asm.s, gbv_spr_free)
+#define spr_shown gbv_spr_shown
 #define SPR_FRONT ((uint8_t*) GB_SPR_FRONT)
 static void spr_late_do(void);
 #define GB_X0 32
@@ -1141,7 +1142,15 @@ static uint8_t tall_made = 0xFF;
 // (gb_asm.s) a tile's 32 bytes
 void gbv_copy32(uint16_t *dst, const uint16_t *src);
 uint8_t gbv_same32(const uint16_t *a, const uint16_t *b);
-static uint16_t spr_owner[GB_SPR_COPIES];
+// (gb_asm.s, patch 507) sprites()'s loop for the sprites that keep their
+// copy, a free place for a copy, the places no sprite has given up,
+// pri_sprites()'s loop
+uint8_t gbv_spr_kept(uint16_t *s, uint16_t n, uint8_t *taken);
+uint8_t gbv_spr_free(uint8_t j, const uint8_t *taken, uint8_t shown);
+void gbv_spr_forget(const uint8_t *taken);
+void gbv_pri_spr(uint16_t *s, uint16_t n);
+uint16_t gbv_spr_owner[GB_SPR_COPIES];      // (gb_asm.s too)
+#define spr_owner gbv_spr_owner
 uint8_t gbv_pat_dirty = 1;      // (a pattern written since the sprites' copies were last compared: sprites())
 #define SPR_HASH ((uint8_t*) GB_SPR_HASH)
 // copies to places on screen, made at the WS's vertical blank after the
@@ -1212,34 +1221,19 @@ static void pri_sprites(uint16_t *s, uint8_t n) {
         }
         if (y0 >= 144) return;
     }
-    const raw_t *r = raw;
-    uint8_t k = 0, to = raw_n > 1 ? raw[1].line : 255;
-    for (; n; n--, s += 2) {
-        uint8_t y = (uint8_t) s[1] + 4;
-        // (above the first of those lines; a piece half out at the top is at 200 and more here)
-        if (y0 && (uint8_t) (y + 56) < (uint8_t) (y0 + 56)) continue;
-        if (!(s[0] & 0x2000)) continue;         // (behind already)
-        uint8_t x = (uint8_t) (s[1] >> 8) - 28;
-        // (a piece half out of the picture: the cell of its part in view)
-        if (x >= 160) x = x >= 208 ? 0 : 159;
-        if (y >= 144) y = y >= 200 ? 0 : 143;
-        // (the sprites come by X, not by line: the list's entry sought each time it is another's)
-        if (y < r->line || y >= to) {
-            for (k = 0; k + 1 < raw_n && raw[k + 1].line <= y; k++) ;
-            r = &raw[k];
-            to = k + 1 < raw_n ? raw[k + 1].line : 255;
-        }
-        if (!(r->lcdc & 1)) continue;
-        uint16_t c;
-        if ((r->lcdc & 0x20) && y >= r->wy && x + 7 >= r->wx) {
-            c = (uint16_t) ((uint8_t) (y - r->wy) >> 3) << 5 | (uint8_t) (x + 7 - r->wx) >> 3;
-            if (r->lcdc & 0x40) c |= 0x400;
-        } else {
-            c = (uint16_t) ((uint8_t) (y + r->scy) >> 3) << 5 | (uint8_t) (x + r->scx) >> 3;
-            if (r->lcdc & 0x08) c |= 0x400;
-        }
-        if (BGPRI[(c >> 3 & 0x7F) | (c & 0x400) >> 2] & (1 << (c & 7))) s[0] &= ~0x2000;
-    }
+    // (patch 507: the sprites gone through in gb_asm.s - what follows, as
+    // it was in C)
+    //   y = the sprite's Y + 4, x = its X - 28: the piece's middle
+    //   above y0, or behind already: nothing
+    //   (a piece half out of the picture: the cell of its part in view)
+    //   r = the list's entry at y (the sprites come by X, not by line:
+    //   sought each time it is another's); LCDC bit 0 clear there: nothing
+    //   c = the window's cell when it is on, y >= WY and x + 7 >= WX:
+    //   ((y - WY) >> 3) << 5 | (x + 7 - WX) >> 3, its map by LCDC bit 6;
+    //   else the background's: ((y + SCY) >> 3) << 5 | (x + SCX) >> 3, its
+    //   map by LCDC bit 3
+    //   BGPRI's bit for c set: the sprite behind screen 2
+    gbv_pri_spr(s, n | (uint16_t) y0 << 8);
 }
 static void sprites(void) {
     uint8_t t = raw[raw_n - 1].lcdc & 4, mixed = 0;
@@ -1315,10 +1309,24 @@ static void sprites(void) {
         // the same now
         uint8_t dirty = gbv_pat_dirty;
         gbv_pat_dirty = 0;
+        // (patch 507) no place left this frame - 1: free of taken, spr_shown
+        // and SPR_FRONT; 2: free of taken - and so none for the sprites
+        // that follow either: taken only fills, the other two stay
+        uint8_t full = 0;
         uint16_t *s = (uint16_t*) gbv_spr_back;
         for (uint8_t i = 0; i < n; i++, s += 2) {
+            if (!gb_cgb) break;         // (the Color's only: DMG games, 10% more for Donkey Kong Land)
+            {
+                // (patch 507) the ones that keep their copy, up to the
+                // first that does not: gb_asm.s. The rest of the loop is
+                // for that one - a tile with no copy yet, or one whose
+                // pattern is no longer its copy's
+                uint8_t k = gbv_spr_kept(s, (uint8_t) (n - i) | (uint16_t) dirty << 8, taken);
+                i += k;
+                s += 2 * k;
+                if (i >= n) break;
+            }
             uint16_t t = *s & 0x1FF;
-            if (!gb_cgb && !(t & 0x100)) continue;     // (the Color's only: DMG games, 10% more for Donkey Kong Land)
             const uint16_t *src = (const uint16_t*) GB_TILE(t & 0x100 ? 512 + (t & 0xFF) : t);
             uint8_t j = SPR_SLOT[t];
             uint8_t c = j < GB_SPR_COPIES && spr_owner[j] == t ? 0 : GB_SPR_COPIES;
@@ -1357,8 +1365,11 @@ static void sprites(void) {
                 // number's place shows the next picture of that very
                 // piece, where it is
                 j = t % GB_SPR_COPIES;
-                for (c = 0; c < GB_SPR_COPIES && (SLOT_IN(taken, j) || SLOT_IN(spr_shown, j) || SLOT_IN(SPR_FRONT, j)); c++)
-                    if (++j == GB_SPR_COPIES) j = 0;
+                // (from j on and round, the first not in taken, spr_shown
+                // or SPR_FRONT: gb_asm.s since patch 507)
+                c = full & 1 ? GB_SPR_COPIES : gbv_spr_free(j, taken, 1);
+                if (c < GB_SPR_COPIES) j = c, c = 0;
+                else full |= 1;
                 if (c == GB_SPR_COPIES && gb_cgb) {
                     // none: a place with the same pattern, whatever tile it
                     // was copied from. Shantae's big figures, drawn into
@@ -1387,9 +1398,12 @@ static void sprites(void) {
                     if (p < GB_SPR_COPIES && spr_owner[p] == (t ^ 0x100) && !SLOT_IN(taken, p))
                         j = p, c = 0;
                 }
-                if (c == GB_SPR_COPIES)
-                    for (c = 0; c < GB_SPR_COPIES && SLOT_IN(taken, j); c++)
-                        if (++j == GB_SPR_COPIES) j = 0;
+                if (c == GB_SPR_COPIES) {
+                    // (... the first not in taken)
+                    c = full & 2 ? GB_SPR_COPIES : gbv_spr_free(j, taken, 0);
+                    if (c < GB_SPR_COPIES) j = c, c = 0;
+                    else full |= 2;
+                }
                 if (c == GB_SPR_COPIES) {
                     // none at all (80 pieces a frame and more): not shown
                     // this frame - a pattern as it is (bank 0's) or tile 0
@@ -1414,8 +1428,8 @@ static void sprites(void) {
         if (dirty) {
             // (the copies not looked at this frame are no longer known to
             // be their tiles': looked at again when a sprite next has them)
-            for (uint8_t j = 0; j < GB_SPR_COPIES; j++)
-                if (!SLOT_IN(taken, j)) { spr_owner[j] = 0xFFFF; SPR_HASH[j] = 0xFF; }
+            // (gb_asm.s since patch 507)
+            gbv_spr_forget(taken);
         }
         memcpy(spr_shown, taken, sizeof(taken));
     }

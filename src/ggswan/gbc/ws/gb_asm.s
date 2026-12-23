@@ -1500,3 +1500,368 @@ gbv_copy32:
     pop di
     pop si
     IA16_RET
+
+/*
+ * uint8_t gbv_spr_kept(uint16_t *s, uint16_t n, uint8_t *taken)
+ * (patch 507; the loop of gb_video.c's sprites() took 170 cycles a sprite
+ * in C, and a compare by call when a pattern had been written): the
+ * first of the WS sprites at s - n's low byte of them - that still have
+ * their tile's copy. A sprite is done here when its tile's place among
+ * the copies (SPR_SLOT) is that tile's (gbv_spr_owner) and the place is
+ * taken already this frame, or no pattern was written since the copy was
+ * last found the same (n's high byte 0), or the copy's planes 0 and 1 are
+ * the tile's now: the place is marked in taken (a bit each) and the
+ * sprite's tile is the copy's. Returns the sprites done: all, or as many
+ * as come before the first that is sprites()'s to do.
+ */
+    .global gbv_spr_kept
+gbv_spr_kept:
+    push si
+    push di
+    push bp
+    push dx                     // (the count: what is left of it comes off below)
+    mov si, ax
+    mov di, cx
+    test dl, dl
+    jz .Lsk_out
+.Lsk_loop:
+    mov bx, [si]
+    and bx, 0x1FF
+    mov bp, bx                  // the sprite's tile (bit 8: bank 1's)
+    mov bl, [bx + GB_SPR_SLOT]
+    xor bh, bh                  // its place among the copies, if it has one
+    cmp bl, GB_SPR_COPIES
+    jae .Lsk_out
+    shl bx, 1
+    cmp [bx + gbv_spr_owner], bp
+    jne .Lsk_out
+    shr bx, 1
+    mov cx, bx
+    and cl, 7
+    mov al, 1
+    shl al, cl                  // AL = the place's bit in taken,
+    mov cx, bx                  // CX = the place
+    shr bx, 3
+    test [bx + di], al
+    jnz .Lsk_use                // (looked at already this frame)
+    test dh, dh
+    jz .Lsk_take                // (no pattern written since it was found the same)
+    // the copy's planes 0 and 1 against the tile's
+    push si
+    push di
+    mov di, cx
+    shl di, 5
+    mov si, bp
+    shl si, 5
+    test si, 0x2000
+    jz .Lsk_b0
+    add si, 0x2000              // (bank 1's: WS tiles 512 up)
+.Lsk_b0:
+    .irp k, 0, 4, 8, 12, 16, 20, 24, 28
+    mov bp, [si + GB_TILES + \k]
+    cmp bp, [di + GB_TILES + GB_SPR_COPY * 32 + \k]
+    jne .Lsk_diff
+    .endr
+    pop di
+    pop si
+.Lsk_take:
+    or [bx + di], al
+.Lsk_use:
+    add cx, GB_SPR_COPY
+    mov ax, [si]
+    and ax, 0xFE00
+    or ax, cx
+    mov [si], ax
+    add si, 4
+    dec dl
+    jnz .Lsk_loop
+    jmp .Lsk_out
+.Lsk_diff:
+    pop di
+    pop si
+.Lsk_out:
+    pop ax                      // the sprites done: the count less the ones left
+    sub al, dl
+    pop bp
+    pop di
+    pop si
+    IA16_RET
+
+/*
+ * void gbv_spr_forget(const uint8_t *taken) (patch 507; 3,000 cycles in
+ * C, in every frame a pattern is written in): the copies' places that are
+ * not in taken (a bit each, GB_SPR_COPIES of them) have no owner and no
+ * known hash from here - gb_video.c, sprites()
+ */
+    .global gbv_spr_forget
+gbv_spr_forget:
+    push si
+    push di
+    push es
+    push ds
+    pop es
+    cld
+    mov si, ax
+    mov di, offset gbv_spr_owner
+    mov bx, GB_SPR_HASH
+    mov dx, GB_SPR_COPIES
+.Lsf_byte:
+    lodsb                       // eight places' bits
+    mov cx, 8
+    cmp dx, cx
+    jae .Lsf_n
+    mov cx, dx                  // (the last byte's: fewer)
+.Lsf_n:
+    sub dx, cx
+    test al, al
+    jnz .Lsf_bits
+    // (none of them taken: all at once)
+    push cx
+    mov ax, 0xFFFF
+    rep stosw
+    pop cx
+    xchg di, bx
+    rep stosb
+    xchg di, bx
+    jmp .Lsf_next
+.Lsf_bits:
+    shr al, 1
+    jc .Lsf_kept
+    mov word ptr [di], 0xFFFF
+    mov byte ptr [bx], 0xFF
+.Lsf_kept:
+    add di, 2
+    inc bx
+    loop .Lsf_bits
+.Lsf_next:
+    test dx, dx
+    jnz .Lsf_byte
+    pop es
+    pop di
+    pop si
+    IA16_RET
+
+/*
+ * uint8_t gbv_spr_free(uint8_t j, const uint8_t *taken, uint8_t shown)
+ * (patch 507): the first of the copies' places, from j on and round to
+ * j again, that is not in taken (a bit a place) nor - shown not 0 - in
+ * gbv_spr_shown or GB_SPR_FRONT, the places the WS may be showing;
+ * GB_SPR_COPIES when there is none. gb_video.c's sprites() looked for it
+ * a place at a time, 60 cycles each: Donkey Kong Country, whose every
+ * sprite has another pattern at every frame of a level, went through 345
+ * places a frame, a ninth of its time. Here by the byte: a byte's places
+ * all in use are passed over at once. (sprites() also no longer looks
+ * again in a frame once there was none.)
+ */
+    .global gbv_spr_free
+gbv_spr_free:
+    push si
+    push di
+    mov si, dx
+    mov dl, cl                  // DL: not 0, the places on the screen passed over too
+    mov dh, GB_SPR_COPIES       // DH: the places still to look at
+    xor ah, ah
+    mov di, ax                  // DI: the place
+.Lfr_piece:
+    // the places from DI to the end of its byte, to the last place or as
+    // many as are left to look at: AH of them, their bits AL's lowest
+    mov bx, di
+    shr bx, 3
+    mov al, [bx + si]
+    test dl, dl
+    jz .Lfr_bits
+    or al, [bx + gbv_spr_shown]
+    or al, [bx + GB_SPR_FRONT]
+.Lfr_bits:
+    // (a whole byte, all its places in use: on to the next)
+    cmp al, 0xFF
+    jne .Lfr_part
+    test di, 7
+    jnz .Lfr_part
+    cmp dh, 8
+    jb .Lfr_part
+    cmp di, GB_SPR_COPIES - 8
+    ja .Lfr_part
+    add di, 8
+    sub dh, 8
+    jnz .Lfr_piece
+    jmp .Lfr_none
+.Lfr_part:
+    mov cx, di
+    and cl, 7
+    shr al, cl
+    mov ah, 8
+    sub ah, cl
+    mov bx, GB_SPR_COPIES
+    sub bx, di
+    cmp ah, bl
+    jbe .Lfr_n1
+    mov ah, bl
+.Lfr_n1:
+    cmp ah, dh
+    jbe .Lfr_n2
+    mov ah, dh
+.Lfr_n2:
+    mov cl, ah
+    mov bl, 1
+    shl bl, cl
+    dec bl                      // (AH ones)
+    mov bh, al
+    and bh, bl
+    cmp bh, bl
+    jne .Lfr_in                 // (one of them is free)
+    mov cl, ah
+    xor ch, ch
+    add di, cx
+    cmp di, GB_SPR_COPIES
+    jb .Lfr_on
+    xor di, di                  // (round)
+.Lfr_on:
+    sub dh, ah
+    jnz .Lfr_piece
+.Lfr_none:
+    mov di, GB_SPR_COPIES
+    jmp .Lfr_out
+.Lfr_in:
+    shr al, 1
+    jnc .Lfr_out
+    inc di
+    jmp .Lfr_in
+.Lfr_out:
+    mov ax, di
+    pop di
+    pop si
+    IA16_RET
+
+/*
+ * void gbv_pri_spr(uint16_t *s, uint16_t n) (patch 507; 160 cycles a
+ * sprite in C): the loop of gb_video.c's pri_sprites() - of the WS
+ * sprites at s (n's low byte of them), the ones in front of screen 2
+ * whose middle is over a tile of the background or the window that has
+ * the priority bit (GB_BGPRI) are put behind it. The tile: by the scroll
+ * and the window of the frame's list (GB_RAW, gbv_raw_n) at the sprite's
+ * line. n's high byte: the first line with such tiles, the sprites above
+ * it passed over (0: none are).
+ */
+    .global gbv_pri_spr
+gbv_pri_spr:
+    push si
+    push di
+    push bp
+    mov si, ax
+    test dl, dl
+    jz .Lps_done
+    add dh, 56                  // (56 from here: no sprite passed over)
+    mov di, GB_RAW              // DI: the list's entry the last sprite's line was in,
+    mov ch, 255                 // CH: the line the next one starts at,
+    mov al, [gbv_raw_n]         // BP: the last entry
+    dec al
+    xor ah, ah
+    shl ax, 3
+    add ax, GB_RAW
+    mov bp, ax
+    cmp bp, di
+    je .Lps_loop
+    mov ch, [di + 8]
+.Lps_loop:
+    test byte ptr [si + 1], 0x20
+    jz .Lps_next                // (behind already)
+    mov ax, [si + 2]            // AL = Y, AH = X
+    add al, 4                   // the piece's middle line
+    cmp dh, 56
+    je .Lps_x
+    // (above the first of those lines; a piece half out at the top is at
+    // 200 and more here)
+    mov bl, al
+    add bl, 56
+    cmp bl, dh
+    jb .Lps_next
+.Lps_x:
+    sub ah, 28
+    cmp ah, 160
+    jb .Lps_y
+    // (a piece half out of the picture: the cell of its part in view)
+    cmp ah, 208
+    mov ah, 0
+    jae .Lps_y
+    mov ah, 159
+.Lps_y:
+    cmp al, 144
+    jb .Lps_line
+    cmp al, 200
+    mov al, 0
+    jae .Lps_line
+    mov al, 143
+.Lps_line:
+    cmp al, [di]
+    jb .Lps_seek
+    cmp al, ch
+    jae .Lps_seek
+.Lps_at:
+    mov bx, [di + 1]            // BL = LCDC, BH = SCX
+    test bl, 1
+    jz .Lps_next
+    test bl, 0x20
+    jz .Lps_bg
+    cmp al, [di + 4]            // (WY)
+    jb .Lps_bg
+    mov cl, ah
+    add cl, 7
+    cmp cl, [di + 5]            // (WX)
+    jb .Lps_bg
+    sub cl, [di + 5]
+    mov ah, cl
+    sub al, [di + 4]
+    and bl, 0x40
+    jmp .Lps_cell
+.Lps_bg:
+    add ah, bh
+    add al, [di + 3]            // (SCY)
+    and bl, 0x08
+.Lps_cell:
+    // AL = the line in the map, AH = the column, in pixels; BL not 0: the
+    // second map. The cell's bit: byte 4 x row + column / 8 (100h up for
+    // the second map), bit column & 7
+    mov cl, ah
+    shr cl, 3
+    and cl, 7
+    inc cl                      // (the bit shifted out: the carry)
+    shr ah, 6
+    shr al, 1
+    and al, 0x7C
+    add al, ah
+    cmp bl, 1
+    sbb bh, bh
+    inc bh                      // (1: the second map)
+    mov bl, al
+    mov al, [bx + GB_BGPRI]
+    shr al, cl
+    jnc .Lps_next
+    and byte ptr [si + 1], 0xDF
+.Lps_next:
+    add si, 4
+    dec dl
+    jnz .Lps_loop
+.Lps_done:
+    pop bp
+    pop di
+    pop si
+    IA16_RET
+.Lps_seek:
+    // (the sprites come by X or by the OAM's order, not by line: the
+    // entry is sought when the line is another's - on from the last one
+    // when it is further down, from the first when it is further up)
+    cmp al, [di]
+    jae .Lps_fw
+    mov di, GB_RAW
+.Lps_fw:
+    cmp di, bp
+    jae .Lps_last
+    mov ch, [di + 8]
+    cmp ch, al
+    ja .Lps_at
+    add di, 8
+    jmp .Lps_fw
+.Lps_last:
+    mov ch, 255
+    jmp .Lps_at
