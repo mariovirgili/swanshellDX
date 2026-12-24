@@ -32,8 +32,23 @@ queue: everything fetched was decoded at once):
   - after a jump, a first instruction of the "slow" kinds (nop, cbw, lahf,
     sahf, shifts, xchg, mov and push/pop of segment registers, pushf/popf,
     pusha/popa, in/out, the string ones, ret) takes a cycle more.
-Not explained: jmp near +0 to a nop at an odd address (a cycle less than
-here), and a cycle or two a turn of some loops.
+The bench's second round (patch 522, BENCH-522.TXT: 74 more loops, the first
+108 again - 91 with the same lines, 17 a line apart) had 52 of the new ones
+within 0.1 cycles of what this model said before seeing them. The others:
+  - jumps and calls that are not near and direct: jmp r 3 execute cycles,
+    jmp [m] 5, jmp far [m] 9, call r 4, call far 10, call far [m] 11;
+  - the slow first instruction is the first of that kind among the first
+    two after a jump, not the very first only (mov ax, n; nop - sahf after a
+    mov - a nop after what an odd address has);
+  - ALU r, [m] executes a cycle more than mov r, [m] (the bus hid it), and
+    so does mov es, [m] at a fixed address; lea with two registers 1 more,
+    not 2; mov r, sreg 1; imul r, r, n 3; jcxz not taken 3; AAM 16; ENTER
+    and LEAVE 11 together; a REP whose prefix is at an odd address 1 more.
+A prefix alone and a memory operand cost the execution nothing.
+On the two files: 181 loops, 173 within 0.07 cycles a body; the others are
+the six with REP (0.2 in 15-122), LOOP to itself (1.4 in 52: the odd
+address counts less there) and the cycles' count (0.07).
+Not explained: a cycle or two a turn of some thirty loops (under 1.5%).
 
 The model runs behind the caller by what is decoded and not yet executed:
 cost_m() returns the cycles gone by since its last call, which are those of
@@ -305,17 +320,33 @@ def decode_pipe(code):
     e = eu
     te = 0
     is_string = op in _STR
+    mem = ea is not None
     if op in (0xEB, 0xE9): e = 2
-    elif branch == "cond": te = 1
+    elif branch == "cond":
+        te = 1
+        if op == 0xE3: e = 3                               # jcxz
     elif op == 0xE8: e = 4
     elif op in (0xC2, 0xC3): e = 4
     elif op in (0xCA, 0xCB): e = 5
     elif op == 0xCF: e = 7
-    elif branch == "always": e = max(2, eu - 2)
+    elif op == 0x9A: e = 10                                # call far
+    elif op == 0xFF and reg == 2: e = 6 if mem else 4      # call r / m (m: not measured)
+    elif op == 0xFF and reg == 3: e = 11                   # call far m
+    elif op == 0xFF and reg == 4: e = 5 if mem else 3      # jmp r / m
+    elif op == 0xFF and reg == 5: e = 9                    # jmp far m
+    elif branch == "always": e = max(2, eu - 1)            # (jmp far: not measured)
     elif is_string:
         if rep: e = _REP_START + _REP_TURN[op]
         elif op in (0xA4, 0xA5, 0xAA, 0xAB, 0xAC, 0xAD): e = eu - 1
-    if two: e += 2
+    elif op < 0x40 and (op & 7) < 4 and mem and eu == 1: e = 2     # ALU r, m: a cycle more than mov r, m
+    elif op in (0x69, 0x6B): e = 3
+    elif op == 0x8C and not mem: e = 1
+    elif op == 0x8E and mem: e = 3 if not ea[0] else 2    # mov es, [m]: at a fixed address a cycle more
+    elif op == 0xD4: e = 16                                # AAM
+    elif op == 0xD5: e = 6                                 # AAD (not measured)
+    elif op == 0xC8: e = 9; out.append(("W", 2, "SS", None))        # ENTER n, 0 (with LEAVE: 11.03)
+    elif op == 0xC9: e = 2; out.append(("R", 2, "SS", None))        # LEAVE
+    if two: e += 1 if op == 0x8D else 2
     return (len(code), e, te, tuple(out), branch, is_io, io_port, op, rep and is_string, op in _SLOW_FIRST)
 
 
@@ -350,7 +381,7 @@ class V30MZTimer:
         self.ex = None             # the instruction executing
         self.erem = 0
         self.edata = False         # its data not all done
-        self.after_jump = True
+        self.after_jump = 2        # instructions to go of the first two after a jump (0: a slow one was among them)
         self.last = None           # the last instruction given
         self.expected_addr = None
         self.last_addr = None
@@ -393,8 +424,8 @@ class V30MZTimer:
                 ex = slot; slot = None
                 erem = ex[_E]; data_req = ex[_DATA]; edata = data_req > 0
                 if after_jump:
-                    if ex[_SLOW]: erem += 1
-                    after_jump = False
+                    if ex[_SLOW]: erem += 1; after_jump = 0
+                    else: after_jump -= 1
             # the bus: data first, then a fetch if the queue has room
             if bus_left == 0:
                 if data_req:
@@ -424,7 +455,7 @@ class V30MZTimer:
                 if erem <= 0 and not edata and not data_req:
                     if ex[_REDIR]:
                         # (the jump: the queue emptied, a fetch on its way dropped)
-                        q = 0; slot = None; cur = None; first_dec = True; after_jump = True
+                        q = 0; slot = None; cur = None; first_dec = True; after_jump = 2
                         if bus_bytes: bus_left = 0
                         fnext = 1 if (ex[_REDIR] & 1) else 2
                         delay = 0
@@ -473,8 +504,9 @@ class V30MZTimer:
                 self.rep_free = True
             c = self.t - self.t_ret; self.t_ret = self.t
             return c, 0
-        if rep and cx == 0:
-            e = 5; data = 0        # REP with CX = 0: nothing done
+        if rep:
+            if cx == 0: e = 5; data = 0        # REP with CX = 0: nothing done
+            elif addr is not None and addr & 1: e += 1     # (its prefix at an odd address)
         if addr is not None:
             jumped = self.expected_addr is None or addr != self.expected_addr
             self.cw, self.cwait = self._bus(cs)
@@ -488,7 +520,7 @@ class V30MZTimer:
                 self._run(last)
             else:
                 # (already executed - after a REP's turns: the jump's effect now)
-                self.q = 0; self.slot = None; self.cur = None; self.first_dec = True; self.after_jump = True
+                self.q = 0; self.slot = None; self.cur = None; self.first_dec = True; self.after_jump = 2
                 self.fnext = 1 if (addr & 1) else 2; self.delay = 0
                 if self.bus_bytes: self.bus_left = 0
             self.rep_free = False

@@ -15,9 +15,11 @@ the flags say whether one was taken.
 
 Printed: for each test the cycles of one body - (the loop's cycles a turn
 less the loop's own, the test EMPTY) / copies - by the console, by each
-model, and the model's as a share of the console's. host/BENCH-520.TXT is
-the console's file of 2026-12-24 (a WonderSwan Color with nileswan), which
-v30mz_timer.py was fitted to: benchmodel.py host/BENCH-520.TXT is its check.
+model, and the model's as a share of the console's. host/BENCH-520.TXT and
+host/BENCH-522.TXT are the console's files of 2026-12-24 (a WonderSwan Color
+with nileswan; the first round's 108 loops, and those with the second's 74),
+which v30mz_timer.py was fitted to: benchmodel.py host/BENCH-522.TXT is its
+check.
 
 usage: benchmodel.py [BENCH.TXT] [-t turns]
        -t: turns of each loop run here (40; MIX, whose way depends on what
@@ -165,7 +167,7 @@ def main():
             st += lt; sh += lh; sc += con[name]; k += 1
         else:
             print('%-7s %2d %3d %2d  %8s %8.2f %8.2f  %6s %6s   %5.0f %5.0f' % (name, es, copies, len(body), '-', bt, bh, '', '', lt, lh))
-            st += lt; sh += lh
+            if not con: st += lt; sh += lh
     if con and k:
         print('all the lines: the console %d, v30mz_timer %.0f (%.0f%%), cost_hw %.0f (%.0f%%)' % (sc, st, 100 * st / sc, sh, 100 * sh / sc))
     else:
