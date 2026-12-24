@@ -7309,6 +7309,24 @@ unprefixed:;
             switch (y) {
             case 0: branch_to(I->nn, 10); return 1;   // JP nn
             case 2: {   // OUT (n),A
+#if !defined(GGSWAN_MSX) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
+                // (ggswan, smsswan: a port with nothing behind it - z80_out,
+                // gg.c: C0h-FFh; below 40h all but the Game Gear's 06h, the
+                // stereo register, and the Master System's odd ones, its
+                // I/O control - is its 11 cycles alone. Super Monaco GP
+                // II's joypad routine has LD A,07h / OUT (DEh),A, a helper
+                // every time, two or three a frame)
+                if (!env->no_fast && (I->nn >= 0xC0
+#ifdef GGSWAN_SMS
+                                      || (I->nn < 0x40 && !(I->nn & 1))
+#else
+                                      || (I->nn < 0x40 && I->nn != 0x06)
+#endif
+                    )) {
+                    cyc += 11;
+                    return 1;
+                }
+#endif
 #if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
                 if (!env->no_fast) {
                     // zxswan: an odd port is nothing; an even one the

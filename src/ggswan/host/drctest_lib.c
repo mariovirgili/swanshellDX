@@ -57,6 +57,10 @@ void z80_out(uint8_t p, uint8_t v) {
         if (psg_count < (int) sizeof(psg_log)) psg_log[psg_count++] = v;
         return;
     }
+    // (as gg.c's z80_out, the Game Gear's: nothing behind C0h-FFh, nor
+    // below 40h but the stereo register, 06h - translated code leaves
+    // such an OUT (n),A out, patch 532)
+    if (t_psg_split && (p >= 0xC0 || (p < 0x40 && p != 0x06))) return;
     if (out_count < 256) out_log[out_count++] = (p << 8) | v;
 }
 int t_psg_count(void) { return psg_count; }
