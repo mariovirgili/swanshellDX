@@ -226,6 +226,11 @@ static void flat_pc(void) {
 
 // short forward jumps: returns the position of the rel8 byte
 static uint8_t *jcc8(uint8_t opcode) { B(opcode); B(0); return o - 1; }
+#ifdef GGSWAN_COLECO
+// (code kept as strings of bytes, the addresses put in: further on)
+static void tr_put(const uint8_t GGFAR *s, uint8_t n);
+static void tr_w(uint8_t *p, uint16_t x);
+#endif
 static void land8(uint8_t *p) {
     if (!p) return;   // (a jump that was not needed)
 #ifdef GGSWAN_HOST
@@ -5472,6 +5477,55 @@ static int emit1(int i) {
         return 1;
     }
 
+#ifdef GGSWAN_COLECO
+    /*
+     * cvswan, IN r,(C) with C not known when the block is made (known: the
+     * decoder's d = 3, below): the port looked at here. A controller's,
+     * E0h-FFh: the byte as z80_in has it - controller 2 FFh, controller 1
+     * from drc_st.cv_in by the mode - into r, S Z P from it, H N 0, C kept;
+     * R and the cycles as the interpreter's step leaves them (R + 2, bit 7
+     * kept; 12 cycles). Any other port: the step, as before. Cabbage Patch
+     * Kids reads the joystick with LD C,FCh / JR Z,+2 / LD C,FFh / IN A,(C)
+     * and again after a CALL - the IN first in its block both times: two
+     * steps a frame, 3% of the console's time by its profile.
+     * The code as a string of bytes with the addresses put in (tr_put,
+     * tr_w: patch 527 - a B() a byte was 480 bytes of the plugin):
+     *   00 cmp cl, E0h / jb slow (the string's end)
+     *   05 and ah, 1 / push ax                       (C; A)
+     *   09 mov al, [r] / mov ah, al / and ah, 80h / add al, 2 / and al, 7Fh
+     *      / or al, ah / mov [r], al
+     *   1A mov al, FFh / test cl, 2 / jnz +8
+     *   21 mov si, [cv_ctrl] / mov al, [si + cv_in]
+     *   29 mov r, al                                 (A: mov al, al)
+     *   2B test al, al / lahf / and ah, C4h / mov si, sp / or ah, ss:[si + 1]
+     *   37 mov al, ss:[si]                           (A: three NOPs)
+     *   3A pop si / sub word [cycles], 12 / jmp done
+     */
+    uint8_t *cv_in_done = 0;
+    if (I->step && I->pre == 0xED && (op & 0xC7) == 0x40 && op != 0x70 && I->count == 1
+        && !I->dyn && !env->no_fast) {
+        static const uint8_t GGFAR tr_cvin[0x42] = {
+            0x80, 0xF9, 0xE0, 0x72, 0x3D, 0x80, 0xE4, 0x01, 0x50, 0xA0, 0x00, 0x00,
+            0x88, 0xC4, 0x80, 0xE4, 0x80, 0x04, 0x02, 0x24, 0x7F, 0x08, 0xE0, 0xA2,
+            0x00, 0x00, 0xB0, 0xFF, 0xF6, 0xC1, 0x02, 0x75, 0x08, 0x8B, 0x36, 0x00,
+            0x00, 0x8A, 0x84, 0x00, 0x00, 0x88, 0xC0, 0x84, 0xC0, 0x9F, 0x80, 0xE4,
+            0xC4, 0x89, 0xE6, 0x36, 0x0A, 0x64, 0x01, 0x36, 0x8A, 0x04, 0x5E, 0x83,
+            0x2E, 0x00, 0x00, 0x0C, 0xEB, 0x00 };
+        uint8_t dst = r8x[(op >> 3) & 7];
+        materialize();
+        uint8_t *t = o;
+        tr_put(tr_cvin, sizeof(tr_cvin));
+        tr_w(t + 0x0A, ZA(r)); tr_w(t + 0x18, ZA(r));
+        tr_w(t + 0x23, SA(cv_ctrl)); tr_w(t + 0x27, SA(cv_in));
+        tr_w(t + 0x3D, SA(cycles));
+        if (dst) {
+            t[0x2A] |= dst;
+        } else {
+            tr_w(t + 0x37, 0x9090); t[0x39] = 0x90;
+        }
+        cv_in_done = t + 0x41;
+    }
+#endif
     if (I->step) {
         materialize();
         B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
@@ -5481,6 +5535,9 @@ static int emit1(int i) {
 #endif
         helper(DRC_H_STEP);
         fkind = K_AH;
+#ifdef GGSWAN_COLECO
+        if (cv_in_done) { land8(cv_in_done); hl_es = 0; }
+#endif
         if (I->dyn == 2) {
             // (sfswan, an instruction that gets written: on with the
             // block only if it left the Z80 at the next one)
