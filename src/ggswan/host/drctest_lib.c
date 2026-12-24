@@ -74,7 +74,15 @@ void t_helper(void) {
         z80.pc = st.arg;
         while (n--) {
             uint16_t p = z80.pc;
-            do { st.cycles -= t_step(); } while (z80.pc == p);   // (repeating ones)
+            do {
+                // (bits 3 and 5 of F as the translated code leaves them, 0:
+                // drctest.py does the same to the interpreter's run, and a
+                // PUSH AF after this instruction must store the same byte
+                // in both - it may be popped as an address)
+                uint8_t f0 = z80.f;
+                st.cycles -= t_step();
+                if (z80.f != f0) z80.f &= 0xD7;
+            } while (z80.pc == p);   // (repeating ones)
         }
         break;
     }

@@ -13,6 +13,8 @@ usage: drctest.py libdrctest.so [tests] [seed] [--rom file.gg --trace N]
    but F, and in F too in the end. The ROM around the blocks is made of
    instructions then, not of random bytes.]
   [--scan N: flags_need alone, at N random addresses, checked the same way]
+  [--loops: four blocks in ten end with a conditional jump or a DJNZ back
+   to their start; with --need too]
 """
 import collections, ctypes, random, struct, sys
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_CODE, UcError
@@ -25,6 +27,7 @@ VERBOSE = '-v' in sys.argv
 ONLY = int(sys.argv[sys.argv.index('--only') + 1]) if '--only' in sys.argv else None
 NEED = '--need' in sys.argv
 SCAN = int(sys.argv[sys.argv.index('--scan') + 1]) if '--scan' in sys.argv else 0
+LOOPS = '--loops' in sys.argv
 
 class Z80(ctypes.Structure):
     _fields_ = [(n, ctypes.c_uint8) for n in
@@ -233,6 +236,12 @@ def run_case(pc):
         if c > used + 100 or steps > 500000:
             break
     ref = state()
+    # (a write to the mapper in the run: the plugin's runtime leaves the
+    # block there - drc_rt.c, remapped - and this test's helper does not:
+    # the block's code would go on where the interpreter runs another
+    # bank's. Not judged.)
+    if ref['mapper'] != snap.mapper or drc['mapper'] != snap.mapper:
+        return ["mapper"], code
     diffs = []
     if NEED:
         # F: the flags the exit taken builds; then, for each address the
@@ -335,6 +344,11 @@ def setup_random():
     RAM[0x1FFC:0x2000] = list(MAPPER)
     for k in "a f c b e d l h a_ f_ c_ b_ e_ d_ l_ h_ ixl ixh iyl iyh".split():
         setattr(z, k, random.randrange(256))
+    # (bits 3 and 5 of F: 0, as the translated code leaves them after an
+    # instruction that writes a flag - the interpreter's are cleared here
+    # when F changes, and an instruction that leaves F's value as it was
+    # with them set would pass them on to a PUSH AF)
+    z.f &= 0xD7; z.f_ &= 0xD7
     # pointers mostly into RAM, so that memory operations do something
     for hi in ("h", "ixh", "iyh", "b", "d"):
         if random.random() < 0.7: setattr(z, hi, random.randrange(0xC0, 0xE0))
@@ -452,6 +466,7 @@ def main():
     fails = {}
     untranslated = 0
     skipped = 0
+    mapped = 0
     for t in range(N):
         lib.t_init()
         setup_random()
@@ -460,7 +475,13 @@ def main():
         code = []
         for _ in range(random.randrange(1, 10)):
             code += rnd_instr()
-        code += rnd_end()
+        if LOOPS and random.random() < 0.4 and len(code) < 100:
+            if random.random() < 0.7:
+                code += [random.choice([0x20, 0x28, 0x30, 0x38, 0x10, 0x10]), (-(len(code) + 2)) & 0xFF]
+            else:
+                code += [random.choice([0xC2, 0xCA, 0xD2, 0xDA, 0xE2, 0xEA, 0xF2, 0xFA]), pc & 255, pc >> 8]
+        else:
+            code += rnd_end()
         # write the code into the ROM bank / cart RAM that is mapped there
         if slot == 2 and MAPPER[0] & 8:
             base = ((MAPPER[0] >> 2) & 1) * 0x4000 + (pc & 0x3FFF)
@@ -480,13 +501,17 @@ def main():
         if diffs == ["skip"]:
             skipped += 1
             continue
+        if diffs == ["mapper"]:
+            mapped += 1
+            continue
         if diffs:
             key = ' '.join('%02X' % v for v in code[:12])
             fails[key] = (diffs, pc, t)
             if VERBOSE and len(fails) <= 5:
                 print("FAIL", key, diffs, "pc %04X" % pc)
                 print("   x86:", x86.hex())
-    print("tests %d, not translated %d, skipped (stack outside RAM) %d, failing %d" % (N, untranslated, skipped, len(fails)))
+    print("tests %d, not translated %d, skipped (stack outside RAM) %d, not judged (the mapper written) %d, failing %d"
+          % (N, untranslated, skipped, mapped, len(fails)))
     for k, v in sorted(dead_stats.items()):
         print("  %s: %d" % (k, v))
     for k, (d, pc, t) in list(fails.items())[:25]:

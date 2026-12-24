@@ -9632,6 +9632,15 @@ static void emit_sg_outi_loop(int n) {
  *   4. (XOR A | LD A,n | LD A,r) / OUT (data),A / DEC rr / LD A,hi / OR lo / (JR|JP) NZ,start
  * Bursts up to 255 turns via sg_out_run_off / sg_fill_run_off, always leaving
  * >= 1 final turn for exact final A, flags, and exit.
+ * Patch 525, Pitfall II's (BEEF, BEE0, BDEA: with the stub that takes a byte
+ * at a time, a third of its frame):
+ *   2b. OUT (data),A / INC HL (or INC DE, or NOPs) / DJNZ start: the pointer
+ *       goes on by the turns done
+ *   1b. LD A,(DE) / [OR C] / OUT (data),A / INC DE / DJNZ start: the copy
+ *       with DE for HL (BX and DX change places around it); with OR C, only
+ *       while C is 0
+ *   3b. LD A,(HL) / OUT (data),A / INC HL / INC DE / DEC BC / LD A,C / OR B /
+ *       (JR|JP) NZ,start: DE goes on by the turns done
  */
 static inline uint8_t is_sg_vdp_out_ins(const ins_t *I) {
     return !I->pre && I->op == 0xD3
@@ -9646,6 +9655,7 @@ static void emit_sg_vram_loop(int n) {
             return;
 
     uint8_t is_copy = 0, is_16 = 0, fill_kind = 0, fill_val = 0, step = 0;
+    uint8_t src_de = 0, or_c = 0, add_hl = 0, add_de = 0;   // (patch 525)
     const ins_t *L = &ins[n - 1];
     if (L->pre)
         return;
@@ -9660,17 +9670,31 @@ static void emit_sg_vram_loop(int n) {
                     return;
             is_copy = 1;
             step = (uint8_t) (37 + 4 * (n - 4));
+        } else if ((n == 4 || n == 5) && !ins[0].pre && ins[0].op == 0x1A
+                   && (n == 4 || (!ins[1].pre && ins[1].op == 0xB1))
+                   && is_sg_vdp_out_ins(&ins[n - 3]) && !ins[n - 2].pre && ins[n - 2].op == 0x13) {
+            // LD A,(DE) / [OR C] / OUT / INC DE / DJNZ
+            is_copy = 1;
+            src_de = 1;
+            or_c = n == 5;
+            step = (uint8_t) (7 + (or_c ? 4 : 0) + 11 + 6 + 13);
         } else if (n <= 6 && is_sg_vdp_out_ins(&ins[0])) {
-            for (int k = 1; k < n - 1; k++)
-                if (ins[k].pre || ins[k].op != 0x00)
+            // (between OUT and DJNZ: NOPs, INC HL and INC DE, each INC once)
+            step = 24;
+            for (int k = 1; k < n - 1; k++) {
+                if (ins[k].pre)
                     return;
+                if (ins[k].op == 0x00) step += 4;
+                else if (ins[k].op == 0x23 && !add_hl) { add_hl = 1; step += 6; }
+                else if (ins[k].op == 0x13 && !add_de) { add_de = 1; step += 6; }
+                else return;
+            }
             is_copy = 0;
             fill_kind = 0; // byte already in AL
-            step = (uint8_t) (24 + 4 * (n - 2));
         } else {
             return;
         }
-    } else if ((n == 6 || n == 7)
+    } else if ((n == 6 || n == 7 || n == 8)
                && ((L->op == 0x20 && (uint16_t) (L->pc + 2 + (int8_t) L->nn) == ins[0].pc)
                    || (L->op == 0xC2 && L->nn == ins[0].pc))) {
         uint8_t is_jr = (L->op == 0x20);
@@ -9684,7 +9708,7 @@ static void emit_sg_vram_loop(int n) {
             is_16 = 2; // DE
         else
             return;
-        if (n == 7) {
+        if (n >= 7) {
             if (ins[0].pre || ins[0].op != 0x7E)
                 return;
             if (!((is_sg_vdp_out_ins(&ins[1]) && !ins[2].pre && ins[2].op == 0x23)
@@ -9692,6 +9716,13 @@ static void emit_sg_vram_loop(int n) {
                 return;
             is_copy = 1;
             step = (uint8_t) (7 + 11 + 6 + 6 + 4 + 4 + (is_jr ? 12 : 10));
+            if (n == 8) {
+                // (INC DE before DEC BC)
+                if (is_16 != 1 || ins[3].pre || ins[3].op != 0x13)
+                    return;
+                add_de = 1;
+                step += 6;
+            }
         } else {
             if (ins[0].pre || !is_sg_vdp_out_ins(&ins[1]))
                 return;
@@ -9717,6 +9748,8 @@ static void emit_sg_vram_loop(int n) {
 
     uint16_t smask = ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu;
 
+    // (the source in DE: as HL from here to the end)
+    if (src_de) { B(0x87); B(0xDA); }                    // xchg bx, dx
     // Fast guards before push ax
     B(0x8B); B(0x3E); W(SA(cycles));                     // mov di, [cycles]
     B(0x83); B(0xFF); B(step);                           // cmp di, step
@@ -9731,6 +9764,11 @@ static void emit_sg_vram_loop(int n) {
         B(0x4E);                                         // dec si (M = cnt - 1)
     }
     uint8_t *e1 = jcc8(0x74);                            // jz early_done (cnt == 1)
+    uint8_t *e4 = 0;
+    if (or_c) {
+        B(0x84); B(0xC9);                                // test cl, cl
+        e4 = jcc8(0x75);                                 // jnz early_done (OR C changes the bytes)
+    }
     if (is_16) {
         B(0x81); B(0xFE); W(255);                        // cmp si, 255
         B(0x76); B(3); B(0xBE); W(255);                  // jbe +3; mov si, 255
@@ -9764,6 +9802,7 @@ static void emit_sg_vram_loop(int n) {
     land8(e0); land8(e1);
     if (e2) land8(e2);
     if (e3) land8(e3);
+    if (e4) land8(e4);
     B(0xE9); W(0);                                       // jmp done_nopop
     uint8_t *to_done_nopop = o - 2;
 
@@ -9800,6 +9839,9 @@ static void emit_sg_vram_loop(int n) {
     } else {
         B(0x29); B(is_16 == 1 ? 0xF1 : 0xF2);            // sub cx/dx, si
     }
+    // (the pointers the turns only step: on by k; the flags are in AH)
+    if (add_hl) { B(0x01); B(0xF3); }                    // add bx, si
+    if (add_de) { B(0x01); B(0xF2); }                    // add dx, si
     B(0x89); B(0xF7);                                    // mov di, si (k: 1..255)
     if (is_copy) {
         call_near(env->sg_out_run_off);
@@ -9820,6 +9862,7 @@ static void emit_sg_vram_loop(int n) {
         to_done_nopop[0] = (uint8_t) r_;
         to_done_nopop[1] = (uint8_t) (r_ >> 8);
     }
+    if (src_de) { B(0x87); B(0xDA); }                    // xchg bx, dx (every way ends here)
 }
 #endif
 #ifdef GGSWAN_COLECO
