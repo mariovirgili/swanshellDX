@@ -592,11 +592,63 @@ def blk_name(addr):
         if i >= 0 and addr < blk_info[i][0]: return 'block %04X' % blk_info[i][1]
         return 'code %05X' % addr
     return fname(addr)
+# WSRUN_LAND=file: every place a jump, a call, a return or an interrupt lands
+# on, with how often, from frame WSRUN_LAND_FROM on - a jump to an odd
+# address takes the console a cycle more (gbpar.py, which reads the file: F
+# address, the plugin's own code; R offset, the routines at the start of
+# each bank of code; B and T parity, the translated blocks' starts and the
+# places inside them, summed). WSRUN_LONGJ=1: the conditional jumps made
+# long (a short jump the other way over a jmp near: gbrelax.py), how often
+# each is come to and how often its short jump is taken, from the same frame
+LAND = collections.Counter() if os.environ.get('WSRUN_LAND') else None
+LJ = {} if os.environ.get('WSRUN_LONGJ') else None
+LAND_FROM = int(os.environ.get('WSRUN_LAND_FROM', '0')); land_p = [0, 0, None, None, 0]
+_labs = sorted((v, k) for k, v in syms.items() if k and not k.endswith(('!', '&')) and not k.startswith(('.', '$')) and v >= 0x40000)
+_lab_at = [x[0] for x in _labs]
+def lab_name(a):
+    # (the nearest label: a function's, or one of the assembly's)
+    j = bisect.bisect_right(_lab_at, a) - 1
+    return '%s+%X' % (_labs[j][1], a - _labs[j][0]) if j >= 0 and a - _labs[j][0] < 0x2000 else '%05X' % a
+def land_code(uc, addr, size):
+    if not land_p[4]: land_p[4] = st['frame']
+    if addr != land_p[0] and addr != land_p[1]:
+        # (not the instruction after the last one, nor the last one again - a REP's turns)
+        if LAND is not None:
+            if CODE_BASE <= addr < CODE_END:
+                i = bisect.bisect_right(blk_starts, addr) - 1
+                if i >= 0 and addr < blk_info[i][0]: LAND['B' if blk_starts[i] == addr else 'T', addr & 1] += 1
+                else: LAND['R', addr & 0xFFFF] += 1
+            else: LAND['F', addr] += 1
+    if LJ is not None:
+        if land_p[2] is not None:
+            if addr == land_p[2] + 5: LJ[land_p[3]][1] += 1
+            land_p[2] = None
+        if size == 2:
+            code = bytes(uc.mem_read(addr, 3))
+            if 0x70 <= code[0] <= 0x7F and code[1] == 3 and code[2] == 0xE9:
+                key = ('translated code' if addr >= blk_starts[0] else 'the routines') if CODE_BASE <= addr < CODE_END and blk_starts else lab_name(addr)
+                LJ.setdefault(key, [0, 0])[0] += 1
+                land_p[2] = addr; land_p[3] = key
+    land_p[0] = addr + size; land_p[1] = addr
+def land_end():
+    fr = max(1, st['frame'] - max(LAND_FROM, land_p[4]) + 1)
+    if LAND is not None:
+        with open(os.environ['WSRUN_LAND'], 'w') as f:
+            f.write('frames %d\n' % fr)
+            for (k, a), v in sorted(LAND.items()): f.write('%s %X %d\n' % (k, a, v))
+    if LJ is not None:
+        print('conditional jumps made long, a frame (come to, the short jump taken), over %d frames:' % fr)
+        for k, v in sorted(LJ.items(), key=lambda kv: -kv[1][1]):
+            print('   %-40s %8.1f %8.1f' % (k, v[0] / fr, v[1] / fr))
+        print('   %-40s %8.1f %8.1f' % ('all', sum(v[0] for v in LJ.values()) / fr, sum(v[1] for v in LJ.values()) / fr))
+if LAND is not None or LJ is not None:
+    import atexit; atexit.register(land_end)
 def h_code(uc, addr, size, ud):
     n = fname(addr)
     if n[0] == '?': n = '?%03X' % (addr >> 8)
     if not trail or trail[-1][0] != n: trail.append([n, addr])
     else: trail[-1][1] = addr
+    if (LAND is not None or LJ is not None) and st['frame'] >= LAND_FROM: land_code(uc, addr, size)
     if addr in SD:
         sd(SD[addr]); return
     if addr == FAIL:
@@ -860,7 +912,7 @@ def report(fr):
         print('   interrupts off (cycles: longest, mean, times): ' + ', '.join('%s %d/%d/%d' % (n, cli_max[n], cli_sum[n] // cli_n[n], cli_n[n]) for n, _ in cli_max.most_common(8)))
         cli_n.clear(); cli_sum.clear(); cli_max.clear()
     tot = sum(v for k, v in ph_c.items() if k != 8) or 1
-    print('frames %d-%d: %s  (busy %.0f k cycles a frame)' % (fr - EVERY + 1, fr, ' '.join('%s%02d' % (PH[k], 100 * v // tot) for k, v in sorted(ph_c.items()) if k != 8), tot / EVERY / 1000))
+    print('frames %d-%d: %s  (busy %.1f k cycles a frame)' % (fr - EVERY + 1, fr, ' '.join('%s%02d' % (PH[k], 100 * v // tot) for k, v in sorted(ph_c.items()) if k != 8), tot / EVERY / 1000))
     print('   translated %d: %s' % (sum(tr_pcs.values()), ' '.join('%04X%s' % (p, '' if n == 1 else 'x%d' % n) for p, n in tr_pcs.most_common(12))))
     print('   ' + ', '.join('%s %d%%' % (n, 100 * c // tot) for n, c in fn_c.most_common(10)))
     if VIX:

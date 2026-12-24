@@ -16,6 +16,11 @@ The land files are gbrun.py's GBRUN_LAND=file, of the same build: every
 place a jump landed on outside the translated code, with how often (R:
 the routines copied to each bank of code, by offset; F: the plugin's own
 code, by address; T: the translated code's even and odd landings, summed).
+Or wsrun.py's WSRUN_LAND=file, with a Z80 plugin's elf (patch 519: its
+assembly is ws/drc_asm.s; the routines at the start of each bank of code
+are made as the plugin starts and are not in the elf, so R is summed by
+parity and the odd places most landed on are listed; B: the translated
+blocks' starts).
 For each stretch: where it starts, what lands in it at even and at odd
 addresses a frame (the mean of the files), the places most landed on,
 and what the other parity would save. The stretches are cut after every
@@ -41,19 +46,21 @@ for s in f.iter_sections():
     if s['sh_flags'] & 2 and s['sh_size'] and s['sh_type'] == 'SHT_PROGBITS':
         a = s['sh_addr'] & 0xFFFFF; mem[a:a + s['sh_size']] = s.data()
         if s['sh_flags'] & 4: text.append((a, a + s['sh_size']))
-S0, S1 = syms['drc_stubs'], syms['drc_stubs_end']
+S0, S1 = syms.get('drc_stubs', 0), syms.get('drc_stubs_end', 0)     # (a Z80 plugin has none)
 md = Cs(CS_ARCH_X86, CS_MODE_16)
 
 # the landings a frame, the mean of the files: by address (the routines': their address in the elf)
-land = collections.Counter(); files = 0; tr = [0.0, 0.0]
+land = collections.Counter(); files = 0; tr = [0.0, 0.0]; bl = [0.0, 0.0]; rt = collections.Counter()
 for fn in sys.argv[2:]:
     frames = 1
     for l in open(fn):
         p = l.split()
         if p[0] == 'frames': frames = int(p[1]); files += 1
-        elif p[0] == 'R': land[S0 + int(p[1], 16)] += int(p[2]) / frames
+        elif p[0] == 'R' and S1: land[S0 + int(p[1], 16)] += int(p[2]) / frames
+        elif p[0] == 'R': rt[int(p[1], 16)] += int(p[2]) / frames
         elif p[0] == 'F': land[int(p[1], 16)] += int(p[2]) / frames
         elif p[0] == 'T': tr[int(p[1]) & 1] += int(p[2]) / frames
+        elif p[0] == 'B': bl[int(p[1]) & 1] += int(p[2]) / frames
 for a in land: land[a] /= max(1, files)
 
 END = ('jmp', 'ljmp', 'ret', 'retf', 'lret', 'iret', 'hlt')
@@ -123,6 +130,11 @@ print('landings a frame (mean of %d files), by kind of code:' % files)
 for k in ('routines', 'assembly', 'C'):
     print('   %-9s even %8.1f  odd %8.1f  - each stretch at its better parity: %7.1f fewer odd' % (k, tot[k, 'even'], tot[k, 'odd'], tot[k, 'gain']))
 if tr[0] or tr[1]: print('   (the translated code: even %.1f, odd %.1f)' % (tr[0] / max(1, files), tr[1] / max(1, files)))
+if bl[0] or bl[1]: print('   (the translated blocks\' starts: even %.1f, odd %.1f)' % (bl[0] / max(1, files), bl[1] / max(1, files)))
+if rt:
+    n = max(1, files)
+    print('   (the routines of each bank of code: even %.1f, odd %.1f; the odd places: %s)' % (sum(v for a, v in rt.items() if not a & 1) / n, sum(v for a, v in rt.items() if a & 1) / n,
+          ' '.join('%04X:%.0f' % (a, v / n) for a, v in sorted(rt.items(), key=lambda kv: -kv[1]) if a & 1 and v / n >= 1)[:400]))
 print('stretches whose other parity is better (odd - even landings a frame), then the rest:')
 for g, kind, u, ev, od, lst in rows:
     if abs(g) < 0.5 and ev + od < 2: continue

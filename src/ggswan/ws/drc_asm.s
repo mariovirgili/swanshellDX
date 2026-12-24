@@ -9,6 +9,21 @@
     .arch   i186
     .code16
     .intel_syntax noprefix
+// AT_EVEN: what follows starts at an even address, by a byte before it when
+// one is needed - a jump, a call or a return to an odd address takes the
+// console a cycle more. Where nothing falls into what follows (after a
+// jmp, a ret) the byte is never run; before a loop it runs once and each
+// turn of the loop lands on an even address. host/gbpar.py says, from the
+// landings of the simulator's runs (wsrun.py, WSRUN_LAND), which places
+// are landed on at odd addresses (patch 519).
+// This file's code comes right after the start-up code (crt0's .start, 87h
+// bytes from an even address) and nothing aligns it: an even offset here
+// is an odd address, and the macro is written for that. Makefile.ggswan
+// checks that psg_run, AT_EVEN below, is at an even address.
+.macro AT_EVEN
+    .balign 2, 0x90
+    nop
+.endm
 
     .section .text, "ax"
 
@@ -193,7 +208,19 @@ sg_nt_span_asm:
     mov dx, word ptr [sg_nt_par]            // DL = len, DH = row_or_hi
     mov cx, word ptr [sg_nt_par + 2]        // CX = row_mask
     test dl, dl
-    jz .Lsnt_done
+    jnz .Lsnt_loop
+    // (patch 519) .Lsnt_done and the end of a cell that needs nothing are
+    // too far below for a short jump, and the assembler makes of a
+    // conditional jump that does not reach a jump over a long one - taken,
+    // 4 cycles, by every cell that goes on. So the cell's end is here,
+    // above the loop, and runs into it; and the way out is a jump nearby.
+.Lsnt_done_j:
+    jmp .Lsnt_done
+.Lsnt_next:
+    add di, 2
+    inc si
+    dec dl
+    jz .Lsnt_done_j
 .Lsnt_loop:
     mov al, byte ptr [si]
     mov ah, dh
@@ -202,7 +229,7 @@ sg_nt_span_asm:
     shl bx, 1
     mov bx, word ptr es:[bx]                // BX = s = sg_slot_of[key]
     cmp bx, 0xFFFF                          // SG_NONE?
-    je .Lsnt_done
+    je .Lsnt_done_j
     mov ax, bx
     cmp ax, 352                             // SG_NSLOT_LO
     jb 1f
@@ -274,13 +301,8 @@ sg_nt_span_asm:
     mov dl, al
     pop cx
     test dl, dl
-    jnz .Lsnt_loop
-    jmp .Lsnt_done
-.Lsnt_next:
-    add di, 2
-    inc si
-    dec dl
-    jnz .Lsnt_loop
+    jz .Lsnt_done
+    jmp .Lsnt_loop
 .Lsnt_done:
     xor ah, ah
     mov al, dl
@@ -473,6 +495,10 @@ sg_kind_conv_asm:
     // (x, y) into vis_xy[], looks up each key in sg_kind_key[] via
     // REPNE SCASW (checking sg_kind_mask[] if lim != 0), marks sg_kind_live[],
     // and fills vis_k[] and ctx->n_sat.
+    // (patch 519: the loop's way out, for the short jump of every sprite that
+    // goes on - .Lp1_done is too far below for one. As sg_nt_span_asm's)
+.Lp1_done_j:
+    jmp .Lp1_done
     .global sg_spr_pass1_asm
 sg_spr_pass1_asm:
     push bx
@@ -498,10 +524,11 @@ sg_spr_pass1_asm:
     mov word ptr [bp + 26], 0xFFFF          // last_key = impossible sentinel
     mov si, word ptr [bp + 0]               // SI = sat
     mov bx, word ptr [bp + 4]               // BX = vis_xy
+    AT_EVEN
 .Lp1_loop:
     mov al, byte ptr [si]                   // e[0] (Y)
     cmp al, 0xD0
-    je .Lp1_done
+    je .Lp1_done_j
     test byte ptr [si + 3], 0x0F            // color == 0?
     jz .Lp1_skip
     cmp al, 0xE0
@@ -610,6 +637,7 @@ sg_spr_pass1_asm:
     pop si
     mov al, 0xFF
     jmp .Lp1_store_k
+    AT_EVEN                                 // (the sprites that are not shown jump here)
 .Lp1_skip:
     mov al, 0xFE
 .Lp1_store_k:
@@ -646,6 +674,12 @@ sg_spr_pass1_asm:
     // Emits WS sprite table entries from ctx->idx while cache-hit sprites
     // continue; stops and writes back ctx->idx and ctx->s at n_sat, end,
     // a cache miss (0xFF), or a nonzero hidden-line mask (lim && hid[i]).
+    // (patch 519: the loop's way out, and the next sprite above the loop,
+    // which it runs into - a sprite that is not on the picture, most of
+    // them, took a jump over a long jump and then the jump back up. As
+    // sg_nt_span_asm's)
+.Lp2_done_j:
+    jmp .Lp2_done
     .global sg_spr_pass2_asm
 sg_spr_pass2_asm:
     push bx
@@ -660,11 +694,15 @@ sg_spr_pass2_asm:
     mov es, ax                              // ES = 0 (IRAM)
     mov di, word ptr [bp + 8]               // DI = s
     mov bl, byte ptr [bp + 24]              // BL = idx
+    jmp .Lp2_loop
+    AT_EVEN
+.Lp2_next:
+    inc bl
 .Lp2_loop:
     cmp bl, byte ptr [bp + 23]              // idx >= n_sat?
-    jae .Lp2_done
+    jae .Lp2_done_j
     cmp di, word ptr [bp + 10]              // s >= end?
-    jae .Lp2_done
+    jae .Lp2_done_j
     xor bh, bh
     mov si, word ptr [bp + 2]               // vis_k
     mov al, byte ptr [si + bx]              // AL = vis_k[idx]
@@ -677,10 +715,10 @@ sg_spr_pass2_asm:
     add si, word ptr [bp + 6]               // &hid[idx]
     mov cx, word ptr [si]
     or cx, word ptr [si + 2]
-    jnz .Lp2_done                           // let C handle hidden mask
+    jnz .Lp2_done_j                         // let C handle hidden mask
 .Lp2_no_lim:
     cmp al, 0xFF
-    je .Lp2_done                            // let C handle cache miss
+    je .Lp2_done_j                          // let C handle cache miss
     push bx                                 // save idx
     mov si, bx
     shl si, 2
@@ -750,9 +788,7 @@ sg_spr_pass2_asm:
     stosw
 .Lp2_f3:
     pop bx
-.Lp2_next:
-    inc bl
-    jmp .Lp2_loop
+    jmp .Lp2_next
 .Lp2_general_j:
     jmp .Lp2_general
 .Lp2_fast16_sq:
@@ -1235,6 +1271,7 @@ coll_scan:
     IA16_RET
 #endif
 
+    AT_EVEN
     .global psg_run
 psg_run:
     push bx
