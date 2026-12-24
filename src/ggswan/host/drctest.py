@@ -26,6 +26,14 @@ usage: drctest.py libdrctest.so [tests] [seed] [--rom file.gg --trace N]
    block that got there is judged, the mapper's registers too, and for BC
    and DE that R went on by 2 as in the interpreter; without this option
    a block that writes the mapper is not judged]
+  [--psgq: the translator with the PSG's queue on (OUT (n),A to ports
+   40h-7Fh, and from patch 530 OUT (C),r with C there: the byte goes into
+   st.psg_q, not through the helper). Every block is LD C,n, OUT (C),r,
+   OUT (n),A and instructions on registers; three times in ten the queue
+   starts a few bytes from full. Judged too: the bytes sent to the PSG,
+   in order - what the queue held, then the block's - and the other
+   ports' port and byte, in order. (Without the option what a block
+   sends to the ports is not compared.)]
 """
 import collections, ctypes, random, struct, sys
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_CODE, UcError
@@ -41,6 +49,7 @@ SCAN = int(sys.argv[sys.argv.index('--scan') + 1]) if '--scan' in sys.argv else 
 LOOPS = '--loops' in sys.argv
 IXEDGE = '--ix' in sys.argv
 MAPW = '--mapw' in sys.argv
+PSGQ = '--psgq' in sys.argv
 mapw_at = None   # (--mapw: the address after the write, its kind, R before the block)
 
 class Z80(ctypes.Structure):
@@ -63,6 +72,16 @@ lib.t_z80.restype = ctypes.POINTER(Z80)
 lib.t_st.restype = ctypes.POINTER(St)
 z = lib.t_z80().contents
 st = lib.t_st().contents
+# (the state block's start, what St describes, goes to the x86 machine and
+# back; with --psgq all of it: the queue is further on)
+ST_SIZE = lib.t_st_size() if PSGQ else ctypes.sizeof(St)
+if PSGQ:
+    ctypes.c_int.in_dll(lib, "t_psg_split").value = 1
+    lib.t_out_at.restype = ctypes.c_uint32
+psg_pre = []   # (--psgq: the bytes the queue held before the block)
+def out_logs():
+    return ([lib.t_psg_at(i) for i in range(lib.t_psg_count())],
+            [lib.t_out_at(i) for i in range(lib.t_out_count())])
 ROM = (ctypes.c_uint8 * (512 * 1024)).in_dll(lib, "rom")
 RAM = (ctypes.c_uint8 * 0x2000).in_dll(lib, "ram")
 CRAM = (ctypes.c_uint8 * 0x8000).in_dll(lib, "cart_ram")
@@ -115,11 +134,11 @@ def load_uc_from_lib():
     segtab = map_windows()
     for i, s in enumerate(segtab):
         st.segtab[i] = s
-    ctypes.memmove(iram_addr + ST_ADDR, ctypes.addressof(st), ctypes.sizeof(St))
+    ctypes.memmove(iram_addr + ST_ADDR, ctypes.addressof(st), ST_SIZE)
 
 def store_lib_from_uc():
     ctypes.memmove(ctypes.addressof(z), iram_addr + Z80_ADDR, ctypes.sizeof(Z80))
-    ctypes.memmove(ctypes.addressof(st), iram_addr + ST_ADDR, ctypes.sizeof(St))
+    ctypes.memmove(ctypes.addressof(st), iram_addr + ST_ADDR, ST_SIZE)
     ax = uc.reg_read(UC_X86_REG_AX); cx = uc.reg_read(UC_X86_REG_CX)
     dx = uc.reg_read(UC_X86_REG_DX); bx = uc.reg_read(UC_X86_REG_BX)
     z.a, z.f = ax & 255, ax >> 8
@@ -219,6 +238,9 @@ def run_case(pc):
     uc.ctl_flush_tb()   # Unicorn caches translated x86 code
     st.cycles = BUDGET
     z.pc = pc
+    if PSGQ:
+        lib.t_out_reset()
+        lib.t_psg_preload(len(psg_pre), psg_pre[0] if psg_pre else 0)
     load_uc_from_lib()
     uc.reg_write(UC_X86_REG_DS, 0); uc.reg_write(UC_X86_REG_SS, 0)
     uc.reg_write(UC_X86_REG_ES, 0x5555)
@@ -232,6 +254,10 @@ def run_case(pc):
     used = BUDGET - st.cycles
     drc = state()
     drc_r = z.r
+    if PSGQ:
+        lib.t_psg_drain()   # (what is left in the queue: the frame's end)
+        drc_psg, drc_out = out_logs()
+        lib.t_out_reset()
     # reference: the interpreter from the same state
     snap.restore()
     z.pc = pc
@@ -260,6 +286,13 @@ def run_case(pc):
         if not (mapw_at and drc['pc'] == mapw_at[0]):
             return ["mapper"], code
     diffs = []
+    if PSGQ:
+        ref_psg, ref_out = out_logs()
+        ref_psg = psg_pre + ref_psg
+        if drc_psg != ref_psg:
+            diffs.append("PSG bytes drc=%s ref=%s" % (bytes(drc_psg[-12:]).hex(), bytes(ref_psg[-12:]).hex()))
+        if drc_out != ref_out:
+            diffs.append("ports drc=%s ref=%s" % (' '.join('%04X' % v for v in drc_out[-6:]), ' '.join('%04X' % v for v in ref_out[-6:])))
     if mapw_at and drc['pc'] == mapw_at[0] and mapw_at[1] in ('bc', 'de'):
         want = (mapw_at[2] & 0x80) | ((mapw_at[2] + 2) & 0x7F)
         if drc_r != want:
@@ -359,6 +392,16 @@ def rnd_reg_instr():
     if r < 0.8: return [random.choice([0x04, 0x05]) | random.choice(r8) << 3]   # INC r, DEC r
     if r < 0.9: return [0x06 | random.choice(r8) << 3, b()]                     # LD r,n
     return [random.choice([0x01, 0x11, 0x21]), b(), b()]                        # LD rr,nn
+
+def rnd_psgq_instr():
+    # (--psgq: the ports, the PSG's four times in ten, and their ends)
+    r = random.random()
+    port = lambda: random.choice([random.randrange(0x40, 0x80), random.randrange(0x40, 0x80), random.randrange(256),
+                                  0x3F, 0x40, 0x7F, 0x80, 0xBE])
+    if r < 0.22: return [0x0E, port()]                                               # LD C,n
+    if r < 0.60: return [0xED, random.choice([0x41, 0x49, 0x51, 0x59, 0x61, 0x69, 0x79])]   # OUT (C),r
+    if r < 0.80: return [0xD3, port()]                                               # OUT (n),A
+    return rnd_reg_instr()
 
 def rnd_end():
     b = lambda: random.randrange(256)
@@ -494,6 +537,7 @@ def scan_main():
 
 def main():
     global mapw_at
+    PSG_Q = lib.t_psg_q() if PSGQ else 0
     random.seed(SEED)
     if SCAN:
         return scan_main()
@@ -514,7 +558,14 @@ def main():
         pc = slot * 0x4000 + random.randrange(0x400, 0x3F00)
         code = []
         mapw_at = None
-        if MAPW:
+        if PSGQ:
+            for _ in range(random.randrange(1, 12)):
+                code += rnd_psgq_instr()
+            n0 = (PSG_Q - random.randrange(1, 6)) if random.random() < 0.3 else random.randrange(0, 4)
+            v0 = random.randrange(256)
+            psg_pre[:] = [(v0 + i) & 255 for i in range(n0)]
+            code += rnd_end()
+        elif MAPW:
             for _ in range(random.randrange(0, 5)):
                 code += rnd_reg_instr()
             kind = random.choice(('bc', 'de', 'hl', 'a'))

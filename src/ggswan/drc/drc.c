@@ -6049,6 +6049,30 @@ static int emit1(int i) {
                 }
                 land8(s1);
             }
+#if !defined(GGSWAN_MSX) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
+            uint8_t *psg_done = 0;
+            if (env->psg_queue) {
+                // (ggswan, smsswan, patch 530: the PSG's ports, queued as
+                // OUT (n),A's are - GG Aleste 3's sound driver is LD C,7Fh
+                // / OUT (C),A, four a frame and the C helper for each: 7%
+                // of the console's time by its profile)
+                B(0x89); B(0xCE);                        // mov si, cx
+                B(0x81); B(0xE6); W(0x00FF);             // and si, FFh (the port)
+                B(0x83); B(0xEE); B(ENV_PSG_LO);         // sub si, the first
+                B(0x83); B(0xFE); B((uint8_t) (ENV_PSG_HI - ENV_PSG_LO));   // cmp si, the last - the first
+                uint8_t *other = jcc8(0x77);             // ja other
+                B(0x8B); B(0x36); W(SA(psg_n));          // mov si, [psg_n]
+                B(0x88); B(0x84 | (src << 3)); W(SA(psg_q));   // mov [si + psg_q], r
+                B(0x46);                                 // inc si
+                B(0x89); B(0x36); W(SA(psg_n));          // mov [psg_n], si
+                B(0x81); B(0xFE); W(DRC_PSG_Q);          // cmp si, DRC_PSG_Q
+                uint8_t *room = jcc8(0x72);              // jb room
+                helper(DRC_H_PSG);                       // (full: written now)
+                land8(room);
+                psg_done = jcc8(0xEB);                   // jmp done
+                land8(other);
+            }
+#endif
             B(0x88); B(0x06 | (src << 3)); W(SA(val));
 #ifdef GGSWAN_ZX
             B(0x89); B(0x0E); W(SA(arg));                // mov [arg], cx (zxswan: B the port's A8-A15)
@@ -6062,6 +6086,9 @@ static int emit1(int i) {
             helper(DRC_H_OUT);
             if (done) land8(done);
             if (done2) land8(done2);
+#if !defined(GGSWAN_MSX) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
+            if (psg_done) land8(psg_done);
+#endif
             cyc += 12;
 #ifdef GGSWAN_MSX
             // (a write to the PPI's port A8h maps other slots in: the

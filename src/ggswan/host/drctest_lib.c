@@ -39,10 +39,40 @@ void z80_write(uint16_t a, uint8_t v) {
     if (a >= 0x8000 && (mapper[0] & 8)) cart_ram[(a & 0x3FFF) | ((mapper[0] & 4) << 12)] = v;
 }
 uint8_t z80_in(uint8_t p) { (void) p; return in_value; }
-void z80_out(uint8_t p, uint8_t v) { if (out_count < 256) out_log[out_count++] = (p << 8) | v; }
+// (drctest.py --psgq: the PSG's ports, 40h-7Fh, kept apart - their bytes in
+// order, whatever the port: translated code queues them in st.psg_q, and
+// the queue is written out before a byte that comes through here, as
+// main.c's gg_platform_psg does)
+int t_psg_split;
+uint8_t psg_log[2048];
+int psg_count;
+void t_psg_drain(void) {
+    for (uint16_t i = 0; i < st.psg_n && i < DRC_PSG_Q; i++)
+        if (psg_count < (int) sizeof(psg_log)) psg_log[psg_count++] = st.psg_q[i];
+    st.psg_n = 0;
+}
+void z80_out(uint8_t p, uint8_t v) {
+    if (t_psg_split && p >= 0x40 && p <= 0x7F) {
+        t_psg_drain();
+        if (psg_count < (int) sizeof(psg_log)) psg_log[psg_count++] = v;
+        return;
+    }
+    if (out_count < 256) out_log[out_count++] = (p << 8) | v;
+}
+int t_psg_count(void) { return psg_count; }
+int t_psg_at(int i) { return psg_log[i]; }
+int t_out_count(void) { return out_count; }
+uint32_t t_out_at(int i) { return out_log[i]; }
+int t_psg_q(void) { return DRC_PSG_Q; }
+int t_st_size(void) { return (int) sizeof(st); }
+// (the queue as a frame left it: n bytes, v, v + 1...)
+void t_psg_preload(int n, int v) {
+    for (int i = 0; i < n && i < DRC_PSG_Q; i++) st.psg_q[i] = (uint8_t) (v + i);
+    st.psg_n = (uint16_t) n;
+}
 
 // (drctest.py --need: what was sent to the ports since the reset)
-void t_out_reset(void) { out_count = 0; }
+void t_out_reset(void) { out_count = 0; psg_count = 0; }
 uint32_t t_out_sum(void) {
     uint32_t h = out_count;
     for (int i = 0; i < out_count && i < 256; i++) h = h * 31 + out_log[i];
@@ -52,7 +82,7 @@ uint32_t t_out_sum(void) {
 int t_peek(uint16_t a) { return z80_read(a); }
 z80_t *t_z80(void) { return &z80; }
 drc_state_t *t_st(void) { return &st; }
-void t_init(void) { z80_init(); out_count = 0; }
+void t_init(void) { z80_init(); out_count = 0; psg_count = 0; }
 
 // one instruction with the interpreter; returns cycles
 int t_step(void) {
@@ -68,6 +98,7 @@ void t_helper(void) {
     switch (st.op) {
     case DRC_H_WRITE: case DRC_H_WRITE_MAP: z80_write(st.arg, st.val); break;
     case DRC_H_OUT: z80_out(st.arg, st.val); break;
+    case DRC_H_PSG: t_psg_drain(); break;   // (the queue full)
     case DRC_H_IN: st.val = z80_in(st.arg); break;
     case DRC_H_STEP:
         uint8_t n = st.val ? st.val : 1;
@@ -115,6 +146,7 @@ int t_translate(uint16_t z80_addr, uint16_t state_addr, uint16_t exit_off,
     drc_env_t env = { .z80_addr = z80_addr, .state_addr = state_addr, .exit_off = exit_off,
                       .helper_off = helper_off, .ram_delta = ram_delta };
     env.flag_need = t_flag_need;
+    env.psg_queue = (uint8_t) t_psg_split;
     return drc_translate(&env, pc, out, out_off, out_max, res);
 }
 void gg_status_read_at(unsigned short pc) { (void) pc; }
