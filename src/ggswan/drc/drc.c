@@ -894,24 +894,21 @@ static void cold_island(void) {
 /*
  * (IX + d) and (IY + d) in work RAM, where the games keep what they reach
  * this way (Sonic's objects: a fifth of its blocks start with DD or FD):
- * SI = IX, one comparison that holds for any d (IX - 128 and IX + 127
- * both in C000-DFFF), then the byte in place at [SI + d + ram], 7 cycles
- * with the jump against 12 through the segment table, and ES left to HL.
+ * SI = IX, one comparison (IX + d in C000-DFFF: ix_ram_cmp), then the byte
+ * in place at [SI + d + ram], 7 cycles with the jump against 12 through
+ * the segment table, and ES left to HL.
  * Returns the jump to the direct access; the code after the call is the
  * other case (SI = IX: the caller adds d).
  */
-// (msxswan: the check of IX + d itself, d known here: Salamander's
-// objects are at E000h-E07Fh, below the window the others check, IX from
-// work RAM's start + 80h: every LD (IX+d),r of theirs took the helper)
+// (The check of IX + d itself, d known here, and not one that holds for
+// any d with IX 80h inside the work RAM's ends: msxswan first - Salamander's
+// objects are at E000h-E07Fh, every LD (IX+d),r of theirs took the helper -
+// and from patch 528 the others: Batman & Robin keeps a record at DFD0h,
+// and its LD (IX+d),r were forty calls of the C helper a frame, a quarter
+// of the frame with what a helper's call costs around it.)
 static void ix_ram_cmp(int8_t d) {
-#ifdef GGSWAN_MSX
     B(0x8D); B(0xBC); W((uint16_t) ((int16_t) d - (int16_t) ENV_RAM_BASE));   // lea di, [si + d - ram_base]
     B(0x81); B(0xFF); W(ENV_RAM_WIN);                      // cmp di, ram_win
-#else
-    (void) d;
-    B(0x8D); B(0xBC); W((uint16_t) (0u - (ENV_RAM_BASE + 0x80u)));
-    B(0x81); B(0xFF); W((uint16_t) (ENV_RAM_WIN - 0x100u));
-#endif
 }
 
 static uint8_t *ix_ram(uint8_t pre, uint8_t live, int8_t d) {

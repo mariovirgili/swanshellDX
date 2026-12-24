@@ -15,6 +15,11 @@ usage: drctest.py libdrctest.so [tests] [seed] [--rom file.gg --trace N]
   [--scan N: flags_need alone, at N random addresses, checked the same way]
   [--loops: four blocks in ten end with a conditional jump or a DJNZ back
    to their start; with --need too]
+  [--ix: IX and IY within 140 bytes of the ends of the work RAM, of its
+   mirror and of the mapper's registers in 85 states of 100, and a third
+   of the instructions with DD or FD (patch 528: with the window of the
+   direct (IX+d) 40h too long, 133 failing blocks of 4,000 this way and 2
+   of 3,000 without); with --need too]
 """
 import collections, ctypes, random, struct, sys
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_CODE, UcError
@@ -28,6 +33,7 @@ ONLY = int(sys.argv[sys.argv.index('--only') + 1]) if '--only' in sys.argv else 
 NEED = '--need' in sys.argv
 SCAN = int(sys.argv[sys.argv.index('--scan') + 1]) if '--scan' in sys.argv else 0
 LOOPS = '--loops' in sys.argv
+IXEDGE = '--ix' in sys.argv
 
 class Z80(ctypes.Structure):
     _fields_ = [(n, ctypes.c_uint8) for n in
@@ -285,6 +291,7 @@ def rnd_instr():
 def rnd_instr1():
     r = random.random()
     b = lambda: random.randrange(256)
+    if IXEDGE and random.random() < 0.30: r = 0.99   # (the DD and FD ones)
     if r < 0.35: return [random.randrange(0x40, 0xC0)] if True else []
     if r < 0.55:
         op = random.choice([0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0E,0x0F,
@@ -353,6 +360,12 @@ def setup_random():
     for hi in ("h", "ixh", "iyh", "b", "d"):
         if random.random() < 0.7: setattr(z, hi, random.randrange(0xC0, 0xE0))
     z.sp = random.randrange(0xC100, 0xDF00)
+    if IXEDGE:
+        for lo, hi in (("ixl", "ixh"), ("iyl", "iyh")):
+            if random.random() < 0.85:
+                v = (random.choice([0xC000, 0xC000, 0xE000, 0xE000, 0xDFFF, 0xBFFF, 0x0000, 0xFFFC, 0xDF80, 0xC080])
+                     + random.randrange(-140, 141)) & 0xFFFF
+                setattr(z, lo, v & 255); setattr(z, hi, v >> 8)
     z.iff1 = z.iff2 = 0; z.halted = 0; z.ei_pending = 0; z.irq = 0; z.im = 1
     st.cycles = BUDGET
 
