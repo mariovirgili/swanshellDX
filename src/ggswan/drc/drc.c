@@ -4184,6 +4184,17 @@ static void decode(uint16_t pc, ins_t *I) {
             I->fwrite = FALL & ~FC; I->fread = FC; return;
         case 0x43: case 0x53: case 0x73:                            // LD (nn),rr
             I->nn = rd(pc + 2) | (rd(pc + 3) << 8); I->len = 4;
+#if !defined(GGSWAN_MSX) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
+            // (ggswan, smsswan: BC or DE to the mapper's registers - both
+            // banks at once, LD (FFFEh),BC: Batman & Robin, some three a
+            // frame - as LD (nn),HL: two bytes written and the block
+            // ended. With the interpreter, patches up to 528, the block
+            // went on with what it had read before the banks changed.)
+            if (!FLAT && op != 0x73 && !env->no_fast && !env->codemasters && I->nn >= 0xFFFBu) {
+                I->term = T_END_AFTER;
+                return;
+            }
+#endif
             if (!FLAT && !((uint16_t) (I->nn - ENV_RAM_BASE) < ENV_RAM_WIN
                            && (I->nn & ENV_RAM_MASK) < ENV_RAM_MASK))
                 I->step = 1;
@@ -6434,6 +6445,31 @@ static int emit1(int i) {
                 cyc += 20;
                 return 1;
             }
+#if !defined(GGSWAN_MSX) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
+            if (I->term == T_END_AFTER && (xr == X_CX || xr == X_DX)) {
+                // (the mapper's registers: decode. R first, as the
+                // interpreter left it - its two opcode fetches, bit 7
+                // kept: Batman & Robin draws its random numbers from R,
+                // and translated code counts R nowhere else - then the low
+                // byte and the high one: CL and CH, or DL and DH)
+                clobber(live);
+                B(0x50);                                  // push ax
+                B(0xA0); W(ZA(r));                        // mov al, [r]
+                B(0x88); B(0xC4);                         // mov ah, al
+                B(0x80); B(0xE4); B(0x80);                // and ah, 80h
+                B(0x04); B(0x02);                         // add al, 2
+                B(0x24); B(0x7F);                         // and al, 7Fh
+                B(0x08); B(0xE0);                         // or al, ah
+                B(0xA2); W(ZA(r));                        // mov [r], al
+                B(0x58);                                  // pop ax
+                write_const(I->nn, xr, live);
+                write_const((uint16_t) (I->nn + 1), (uint8_t) (xr + 4), live);
+                cyc += 20;
+                force_nolink = !(map_write_safe(I->nn) && map_write_safe((uint16_t) (I->nn + 1)));
+                exit_const(next, 0);
+                return 1;
+            }
+#endif
             return 0;
         }
         case 0x4B: case 0x5B: case 0x7B: {   // LD rr,(nn)

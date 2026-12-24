@@ -20,6 +20,12 @@ usage: drctest.py libdrctest.so [tests] [seed] [--rom file.gg --trace N]
    of the instructions with DD or FD (patch 528: with the window of the
    direct (IX+d) 40h too long, 133 failing blocks of 4,000 this way and 2
    of 3,000 without); with --need too]
+  [--mapw: every block is up to four instructions on registers alone and
+   then LD (nn),BC, DE, HL or A with nn from FFFBh to FFFFh, the mapper's
+   registers, where the translated block ends (patch 529: BC and DE). A
+   block that got there is judged, the mapper's registers too, and for BC
+   and DE that R went on by 2 as in the interpreter; without this option
+   a block that writes the mapper is not judged]
 """
 import collections, ctypes, random, struct, sys
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_CODE, UcError
@@ -34,6 +40,8 @@ NEED = '--need' in sys.argv
 SCAN = int(sys.argv[sys.argv.index('--scan') + 1]) if '--scan' in sys.argv else 0
 LOOPS = '--loops' in sys.argv
 IXEDGE = '--ix' in sys.argv
+MAPW = '--mapw' in sys.argv
+mapw_at = None   # (--mapw: the address after the write, its kind, R before the block)
 
 class Z80(ctypes.Structure):
     _fields_ = [(n, ctypes.c_uint8) for n in
@@ -223,6 +231,7 @@ def run_case(pc):
     store_lib_from_uc()
     used = BUDGET - st.cycles
     drc = state()
+    drc_r = z.r
     # reference: the interpreter from the same state
     snap.restore()
     z.pc = pc
@@ -247,8 +256,14 @@ def run_case(pc):
     # the block's code would go on where the interpreter runs another
     # bank's. Not judged.)
     if ref['mapper'] != snap.mapper or drc['mapper'] != snap.mapper:
-        return ["mapper"], code
+        # (--mapw: the block ended at the write, nothing of it ran after)
+        if not (mapw_at and drc['pc'] == mapw_at[0]):
+            return ["mapper"], code
     diffs = []
+    if mapw_at and drc['pc'] == mapw_at[0] and mapw_at[1] in ('bc', 'de'):
+        want = (mapw_at[2] & 0x80) | ((mapw_at[2] + 2) & 0x7F)
+        if drc_r != want:
+            diffs.append("r drc=%s, the interpreter's two fetches=%s" % (hex(drc_r), hex(want)))
     if NEED:
         # F: the flags the exit taken builds; then, for each address the
         # block's end knows of, that the others are not read from there
@@ -333,6 +348,17 @@ def rnd_instr1():
     if op == 0x36: return [pre, op, b(), b()]
     if op in (0x09, 0x19, 0x29, 0x39, 0x23, 0x2B, 0xE5, 0xE1, 0xE3, 0xF9): return [pre, op]
     return [pre, op, b()]
+
+def rnd_reg_instr():
+    # (--mapw: registers alone, nothing read or written in memory)
+    r = random.random()
+    b = lambda: random.randrange(256)
+    r8 = [0, 1, 2, 3, 4, 5, 7]
+    if r < 0.4: return [0x40 | random.choice(r8) << 3 | random.choice(r8)]      # LD r,r'
+    if r < 0.7: return [0x80 | random.randrange(8) << 3 | random.choice(r8)]    # ADD..CP r
+    if r < 0.8: return [random.choice([0x04, 0x05]) | random.choice(r8) << 3]   # INC r, DEC r
+    if r < 0.9: return [0x06 | random.choice(r8) << 3, b()]                     # LD r,n
+    return [random.choice([0x01, 0x11, 0x21]), b(), b()]                        # LD rr,nn
 
 def rnd_end():
     b = lambda: random.randrange(256)
@@ -467,6 +493,7 @@ def scan_main():
         print("  #%-5d %s" % (t, d))
 
 def main():
+    global mapw_at
     random.seed(SEED)
     if SCAN:
         return scan_main()
@@ -486,15 +513,25 @@ def main():
         slot = random.randrange(3)
         pc = slot * 0x4000 + random.randrange(0x400, 0x3F00)
         code = []
-        for _ in range(random.randrange(1, 10)):
-            code += rnd_instr()
-        if LOOPS and random.random() < 0.4 and len(code) < 100:
-            if random.random() < 0.7:
-                code += [random.choice([0x20, 0x28, 0x30, 0x38, 0x10, 0x10]), (-(len(code) + 2)) & 0xFF]
-            else:
-                code += [random.choice([0xC2, 0xCA, 0xD2, 0xDA, 0xE2, 0xEA, 0xF2, 0xFA]), pc & 255, pc >> 8]
-        else:
+        mapw_at = None
+        if MAPW:
+            for _ in range(random.randrange(0, 5)):
+                code += rnd_reg_instr()
+            kind = random.choice(('bc', 'de', 'hl', 'a'))
+            nn = random.randrange(0xFFFC if kind == 'a' else 0xFFFB, 0x10000)
+            code += {'bc': [0xED, 0x43], 'de': [0xED, 0x53], 'hl': [0x22], 'a': [0x32]}[kind] + [nn & 255, nn >> 8]
+            mapw_at = ((pc + len(code)) & 0xFFFF, kind, z.r)
             code += rnd_end()
+        else:
+            for _ in range(random.randrange(1, 10)):
+                code += rnd_instr()
+            if LOOPS and random.random() < 0.4 and len(code) < 100:
+                if random.random() < 0.7:
+                    code += [random.choice([0x20, 0x28, 0x30, 0x38, 0x10, 0x10]), (-(len(code) + 2)) & 0xFF]
+                else:
+                    code += [random.choice([0xC2, 0xCA, 0xD2, 0xDA, 0xE2, 0xEA, 0xF2, 0xFA]), pc & 255, pc >> 8]
+            else:
+                code += rnd_end()
         # write the code into the ROM bank / cart RAM that is mapped there
         if slot == 2 and MAPPER[0] & 8:
             base = ((MAPPER[0] >> 2) & 1) * 0x4000 + (pc & 0x3FFF)
