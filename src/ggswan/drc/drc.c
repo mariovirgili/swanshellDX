@@ -11906,6 +11906,55 @@ retry_gen:
             }
         }
     }
+#ifdef GGSWAN_COLECO
+    // LD D,0 / LD E,B / DEC DE / LD A,D / OR E / JR NZ,-5 here, and after
+    // it DEC HL / LD A,H / OR L / JR NZ back to the LD D,0: a delay in a
+    // delay (patch 526: Congo Bongo's 8630, HL turns of B turns; while the
+    // game is played it is entered with B at 4 or so a hundred times a
+    // frame, a sixth of the frame). A turn of the outer loop is 26 B + 32
+    // cycles and leaves nothing that the next does not set again: k =
+    // min((uint16_t) (HL - 1), (cycles - 1) / (26 B + 32)) of them are taken
+    // off HL and the cycles at once; the last, or the one the cycles end
+    // in, runs as it is. Not with B = 0 (65536 turns of the inner loop).
+    if (n == 6 && !env->no_fast && !ram && !FLAT && o_limit - o >= 64
+        && !ins[0].pre && ins[0].op == 0x16 && (ins[0].nn & 0xFF) == 0
+        && !ins[1].pre && ins[1].op == 0x58 && !ins[2].pre && ins[2].op == 0x1B
+        && !ins[3].pre && ins[3].op == 0x7A && !ins[4].pre && ins[4].op == 0xB3
+        && !ins[5].pre && ins[5].op == 0x20 && (uint16_t) (ins[5].pc + 2 + (int8_t) ins[5].nn) == ins[2].pc
+        && !ins[0].step && !ins[1].step && !ins[2].step && !ins[3].step && !ins[4].step && !ins[5].step
+        && (uint16_t) (~pc & 0x1FFFu) >= 13
+        && rd((uint16_t) (pc + 8)) == 0x2B && rd((uint16_t) (pc + 9)) == 0x7C
+        && rd((uint16_t) (pc + 10)) == 0xB5 && rd((uint16_t) (pc + 11)) == 0x20
+        && rd((uint16_t) (pc + 12)) == 0xF3) {
+        B(0x84); B(0xED);                                // test ch, ch (B)
+        uint8_t *d0 = jcc8(0x74);                        // jz done
+        B(0x89); B(0xDE);                                // mov si, bx
+        B(0x4E);                                         // dec si (the turns before the last; HL = 0 is 65536)
+        uint8_t *d1 = jcc8(0x74);                        // jz done
+        B(0x8B); B(0x3E); W(SA(cycles));                 // mov di, [cycles]
+        B(0x50); B(0x52);                                // push ax; push dx
+        B(0xB0); B(26);                                  // mov al, 26
+        B(0xF6); B(0xE5);                                // mul ch (ax = 26 B)
+        B(0x83); B(0xC0); B(32);                         // add ax, 32 (T: 58..6662)
+        B(0x39); B(0xC7);                                // cmp di, ax
+        uint8_t *d2 = jcc8(0x7E);                        // jle none (no whole turn in the cycles left)
+        B(0x50);                                         // push ax (T)
+        B(0x97);                                         // xchg ax, di (ax = cycles, di = T)
+        B(0x48);                                         // dec ax
+        B(0x31); B(0xD2);                                // xor dx, dx
+        B(0xF7); B(0xF7);                                // div di (ax = (cycles - 1) / T >= 1)
+        B(0x39); B(0xF0);                                // cmp ax, si
+        B(0x76); B(0x02); B(0x89); B(0xF0);              // jbe +2; mov ax, si (k = the smaller)
+        B(0x29); B(0xC3);                                // sub bx, ax (HL -= k)
+        B(0x5A);                                         // pop dx (T)
+        B(0xF7); B(0xE2);                                // mul dx (ax = k T < cycles)
+        B(0x29); B(0x06); W(SA(cycles));                 // sub [cycles], ax
+        land8(d2);
+        B(0x5A); B(0x58);                                // pop dx; pop ax
+        land8(d0); land8(d1);
+        hl_es = 0;
+    }
+#endif
     // (XOR A | LD A,n | LD A,r) / OUT (BEh),A / DEC rr / LD A,hi / OR lo /
     // (JR|JP) NZ back here: constant VRAM fill (Micro Machines B340, B351)
     if (n == 6)
