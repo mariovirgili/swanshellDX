@@ -284,11 +284,21 @@ static uint8_t hl_es;      // 1: ES is set up for the slot of HL; 2: for that
                            // 3: ES = 1000h, a low RAM stack's (LOW_SP: es_low)
 
 // The flags in AH; need: the ones read later (the others may be left
-// wrong: nobody reads them before they are written again)
+// wrong: nobody reads them before they are written again). LAHF alone
+// gives S, Z and C, and after a subtraction H and N too (bit 1 of the
+// x86's flags is always 1); bits 3 and 5 are 0 with it. What comes after
+// it clears P/V (the x86's is the parity) and, for an addition, N, or sets
+// H and N as AND and OR leave them: only for who reads those (patch 524;
+// before: whenever anything but C was read).
 static void materialize_need(uint8_t need) {
+    if (!need) {
+        fkind = K_AH;   // (nothing read: AH's stale flags will do)
+        return;
+    }
     switch (fkind) {
     case K_ADD: case K_INC: case K_SUB: case K_DEC: {
-        uint8_t mask = (fkind == K_SUB || fkind == K_DEC) ? 0xD3 : 0xD1;
+        uint8_t sub = fkind == K_SUB || fkind == K_DEC;
+        uint8_t mask = sub ? 0xD3 : 0xD1;
         B(0x9F);                         // lahf
         if ((need & FP) && COLD_FREE()) {
             // P/V = overflow: no overflow (the common case) falls through,
@@ -303,17 +313,20 @@ static void materialize_need(uint8_t need) {
             B(0xEB); B(0x06);            // jmp +6
             B(0x80); B(0xE4); B(mask);   // and ah, mask
             B(0x80); B(0xCC); B(0x04);   // or ah, 4 (P/V = 1)
-        } else if (need & ~FC) {
-            B(0x80); B(0xE4); B(mask);   // and ah, mask (P/V not read)
+        } else if (!sub && (need & FN)) {
+            B(0x80); B(0xE4); B(mask);   // and ah, mask (N = 0)
         }
-        // (only C: as LAHF leaves it)
+        // (else: as LAHF leaves them)
         break;
     }
     case K_AND:
-        B(0x9F); B(0x80); B(0xE4); B(0xC5); B(0x80); B(0xCC); B(0x10);
+        B(0x9F);                                           // lahf (S, Z, P; C = 0)
+        if (need & (FH | FN)) { B(0x80); B(0xE4); B(0xC5); }   // and ah, C5h (N = 0)
+        if (need & FH) { B(0x80); B(0xCC); B(0x10); }      // or ah, 10h (H = 1)
         break;
     case K_OR:
-        B(0x9F); B(0x80); B(0xE4); B(0xC5);
+        B(0x9F);                                           // lahf (S, Z, P; C = 0)
+        if (need & (FH | FN)) { B(0x80); B(0xE4); B(0xC5); }   // and ah, C5h (H = N = 0)
         break;
     case K_CARRY:
         B(0x9F);                         // lahf (C; the rest is dead)
@@ -430,6 +443,39 @@ static void exit_x(uint16_t target, uint16_t l) {
     jmp_near(env->exit_off);
 }
 
+/*
+ * The flags an exit has to leave in AH (patch 524). Until then every exit
+ * built all of them: LAHF, JO and AND AH before the cycles are counted
+ * (in Pitfall II a seventh of the time spent in translated code, by the
+ * cycle model of patch 523), mostly for nobody - the code a jump goes to
+ * usually starts by loading something and comparing again. Now the two
+ * addresses a block's last instruction can go on at (the jump's target
+ * and the instruction after it; one of them for a JP, a CALL, a block cut
+ * short) are looked at before the block is made (flags_need, below):
+ * xn_need is what the code there reads of the flags before it writes
+ * them. An exit to one of the two builds those, the liveness inside the
+ * block starts from them (translate_1), and an exit to anywhere else
+ * builds all the flags, as before. A flag left wrong is one that the
+ * program cannot tell from the right one, whatever happens in between: an
+ * interrupt's routine saves AF and gives it back, wrong bits included.
+ */
+static uint8_t xn_n;
+static uint16_t xn_pc[2];
+static uint8_t xn_need[2];
+static uint8_t exit_need(uint16_t target) {
+    for (uint8_t k = 0; k < xn_n; k++)
+        if (xn_pc[k] == target)
+            return xn_need[k];
+    return FALL;
+}
+
+#ifndef __ia16__
+// (the PC tests: what the block just made builds at an exit to target,
+// and the addresses it knows of: FFFFh for none)
+uint8_t drc_test_exit_need(uint16_t target) { return exit_need(target); }
+uint16_t drc_test_exit_pc(uint8_t k) { return k < xn_n ? xn_pc[k] : 0xFFFFu; }
+#endif
+
 static uint8_t idle_block;
 static uint16_t idle_target;   // (is_idle 2: the EI the loop goes through; 3: the JR back)
 static void idle_exit(uint16_t target, uint16_t extra);
@@ -438,7 +484,7 @@ static void exit_const(uint16_t target, uint16_t extra) {
         idle_exit(target, extra);
         return;
     }
-    materialize();
+    materialize_need(exit_need(target));
     sub_cycles(cyc + extra);
     // (z80.pc and the link are only needed by the runtime: a linked exit
     // is just SUB + JG + JMP)
@@ -4103,6 +4149,7 @@ static int is_cond_true_flag(uint8_t cc) {
 }
 
 // Fill in the instruction at pc. Returns 0 if the block must end before it.
+static uint8_t decode_look;   // flags_need's: decode() must not record anything
 static void decode(uint16_t pc, ins_t *I) {
     uint8_t op = rd(pc);
     I->pc = pc; I->pre = 0; I->cb = 0; I->d = 0; I->nn = 0;
@@ -4389,7 +4436,7 @@ static void decode(uint16_t pc, ins_t *I) {
         return;
     case 3:
         switch (z) {
-        case 0: I->term = T_END; I->fread = is_cond_true_flag(y >> 1); return;   // RET cc
+        case 0: I->term = T_END; I->fread = is_cond_true_flag(y); return;   // RET cc
         case 1:
             if (y == 1 || y == 5) { I->term = T_END; return; }   // RET, JP (HL)
             if (y == 3) return;                                  // EXX
@@ -4399,7 +4446,7 @@ static void decode(uint16_t pc, ins_t *I) {
             return;
         case 2: case 4:
             I->nn = rd(pc + 1) | (rd(pc + 2) << 8); I->len = 3; I->term = T_END;
-            I->fread = is_cond_true_flag(y >> 1);
+            I->fread = is_cond_true_flag(y);
             return;
         case 3:
             switch (y) {
@@ -4411,7 +4458,7 @@ static void decode(uint16_t pc, ins_t *I) {
 #ifndef GGSWAN_SG1000
                 // (a read of the VDP status: does the game test the
                 // sprite collision flag after it? gg.c)
-                if (y == 3 && (I->nn & 0xC1) == 0x81)
+                if (y == 3 && (I->nn & 0xC1) == 0x81 && !decode_look)
                     gg_status_read_at(pc + 2);
 #endif
                 return;
@@ -4665,7 +4712,7 @@ static int idle_rest(int n) {
 
 // wait loop: end the run (cycles left: none)
 static void idle_exit(uint16_t target, uint16_t extra) {
-    materialize();
+    materialize_need(exit_need(target));
     sub_cycles(cyc + extra);
     if (idle_block == 2) {
         // DI ... EI / JP: an interrupt already waiting is taken right after
@@ -4686,7 +4733,7 @@ static void idle_exit(uint16_t target, uint16_t extra) {
 // the loop turn by turn: new_cycles = ((cycles - 1) % step) + 1 - step.
 static void exact_idle_exit(uint16_t target, uint16_t extra) {
     uint16_t step = (uint16_t) (cyc + extra);
-    materialize();
+    materialize_need(exit_need(target));
     sub_cycles(step);
     uint8_t *done = jcc8(0x7E);                      // jle done (already <= 0)
     B(0x50); B(0x52);                                // push ax; push dx
@@ -4821,7 +4868,7 @@ static void branch_to(uint16_t target, uint16_t extra) {
         return;
     }
     if (target == block_pc) {
-        materialize();
+        materialize_need(exit_need(target));
         sub_cycles(cyc + extra);
         // jg block start, else exit with the cycles already counted
         int16_t rel = (int16_t) (block_start_off - (here() + 2));
@@ -7613,14 +7660,14 @@ unprefixed:;
             exit_const(next, 10);
             land8(j);
             fkind = save_kind;
-            if (!RAM_LINEAR) materialize();
+            if (!RAM_LINEAR) clobber(exit_need(I->nn));
             push_imm(next);
             exit_const(I->nn, 17);
             return 1;
         }
         case 5:
             if (y == 1) {   // CALL nn
-                if (!RAM_LINEAR) materialize();
+                if (!RAM_LINEAR) clobber(exit_need(I->nn));
                 push_imm(next);
                 exit_const(I->nn, 17);
                 return 1;
@@ -11083,10 +11130,291 @@ static int emit_msx_hle(uint16_t pc, uint8_t *out, uint16_t out_off, uint16_t ou
 }
 #endif
 
+/* === The flags the code at an address reads (patch 524; see xn_need) === */
+
+#define NEED_STEPS 12   // instructions looked at from an address, all ways together
+#define NEED_WAYS 3     // ways put aside at conditional jumps
+
+/*
+ * May the code at a be looked at for the block at from: is what is there
+ * now what runs whenever the block's exit is taken? ROM in the block's
+ * own slot (its bank is the block's key) or in the slot that never
+ * changes (ggswan, smsswan: slot 0, and a change of it throws all the
+ * blocks away, main.c gg_platform_bank); cvswan: the BIOS and the
+ * cartridge, but a BIOS routine done here (CV_HLE: its block is not made
+ * from the Z80 code) and the MegaCart's bank from outside it; msxswan: the
+ * block's 8 KiB page, for a block in the cartridge's pages (the BIOS has
+ * loops the runtime does in one go by their address). Never RAM, never
+ * sfswan and zxswan (one memory, all of it RAM).
+ */
+static uint8_t need_at(uint16_t a, uint16_t from) {
+#ifdef GGSWAN_COLECO
+    return ROM_CODE_ADDR(a) && !CV_HLE(a) && !(c_cv_megacart && a >= 0xC000u && from < 0xC000u);
+#elif defined(GGSWAN_MSX)
+    return from >= 0x4000u && a < 0xC000u && !((a ^ from) & 0xE000u)
+        && !MSX_HLE(a) && !MSX_SLICE_BOUNDARY(a);
+#else
+    return ROM_CODE_ADDR(a) && (a < 0x4000u || !((a ^ from) & 0xC000u));
+#endif
+}
+
+// What an instruction reads of the flags. decode()'s fread has more: the
+// flags an instruction only keeps, where the code made for it wants them
+// in AH (ADD HL,rr: S, Z, P/V; INC (HL): C; CPL, SCF, LD A,I...). Kept is
+// not read: the next instruction that reads or writes them says.
+static uint8_t need_fread(const ins_t *S) {
+    uint8_t op = S->op;
+    if (!S->fread)
+        return 0;
+    if (S->pre == 0) {
+        if ((op & 0xCF) == 0x09 || op == 0x34 || op == 0x35 || op == 0x2F || op == 0x37)
+            return 0;                       // ADD HL,rr; INC/DEC (HL); CPL; SCF
+        if (op == 0x3F) return FC;          // CCF
+    } else if ((S->pre == 0xDD || S->pre == 0xFD) && !S->cb) {
+        if ((op & 0xCF) == 0x09 || op == 0x34 || op == 0x35)
+            return 0;                       // ADD IX,rr; INC/DEC (IX+d)
+    } else if (S->pre == 0xED) {
+        if (op == 0x57 || op == 0x5F || op == 0x67 || op == 0x6F || op == 0xA1 || op == 0xA9)
+            return 0;                       // LD A,I; LD A,R; RRD; RLD; CPI; CPD
+    }
+    return S->fread;
+}
+
+/*
+ * The instructions without a prefix as flags_need wants them, by their
+ * first byte: what they do in bits 2-6 (NQ_*), the length in bits 0-1;
+ * 0: decode() has it (DD, ED, FD; LD (nn),A and LD (nn),HL: the mapper;
+ * LD SP,nn; CB is in the code). A table and no call of decode() (a far
+ * call that fills twenty fields): with decode() for every instruction a
+ * block took a tenth longer to make. The same as decode() and need_fread
+ * have them: host/drctest.py --scan asks drc_test_quick for every byte,
+ * and checks what flags_need says with the interpreter.
+ */
+enum {
+    NQ_NONE = 0,   // nothing to the flags: LD, INC rr, EX DE,HL, EXX, NOP, DI, IN A,(n), OUT (n),A
+    NQ_ALL,        // writes them all: ADD, SUB, AND, XOR, OR, CP
+    NQ_ALLC,       // the same and reads C: ADC, SBC
+    NQ_NOC,        // writes all but C: INC r, DEC r
+    NQ_HNC,        // writes H, N, C: ADD HL,rr; RLCA; RRCA; SCF
+    NQ_PUSH, NQ_POP, NQ_POPAF,
+    NQ_HNCC,       // reads C, writes H, N, C: RLA, RRA, CCF
+    NQ_DAA,        // reads C, N, H, writes all
+    NQ_CPL,        // writes H, N
+    NQ_SPX,        // INC SP, DEC SP, EX (SP),HL: the stack is not as a CALL left it
+    NQ_JR, NQ_JRC, NQ_JP, NQ_JPC, NQ_CALL, NQ_CALLC, NQ_RET, NQ_RETC,
+    NQ_READ        // the looking ends here, what is not written yet counts as read:
+                   // PUSH AF, EX AF,AF', EI, HALT, JP (HL), LD SP,HL, RST
+};
+static const uint8_t GGFAR need_q[256] = {
+    0x01, 0x03, 0x01, 0x01, 0x0D, 0x0D, 0x02, 0x11, 0x51, 0x11, 0x01, 0x01, 0x0D, 0x0D, 0x02, 0x11,
+    0x36, 0x03, 0x01, 0x01, 0x0D, 0x0D, 0x02, 0x21, 0x32, 0x11, 0x01, 0x01, 0x0D, 0x0D, 0x02, 0x21,
+    0x36, 0x03, 0x00, 0x01, 0x0D, 0x0D, 0x02, 0x25, 0x36, 0x11, 0x03, 0x01, 0x0D, 0x0D, 0x02, 0x29,
+    0x36, 0x00, 0x00, 0x2D, 0x0D, 0x0D, 0x02, 0x11, 0x36, 0x11, 0x03, 0x2D, 0x0D, 0x0D, 0x02, 0x21,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x51, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09,
+    0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09, 0x09,
+    0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05,
+    0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05, 0x05,
+    0x4D, 0x19, 0x3F, 0x3B, 0x47, 0x15, 0x06, 0x51, 0x4D, 0x49, 0x3F, 0x00, 0x47, 0x43, 0x0A, 0x51,
+    0x4D, 0x19, 0x3F, 0x02, 0x47, 0x15, 0x06, 0x51, 0x4D, 0x01, 0x3F, 0x02, 0x47, 0x00, 0x0A, 0x51,
+    0x4D, 0x19, 0x3F, 0x2D, 0x47, 0x15, 0x06, 0x51, 0x4D, 0x51, 0x3F, 0x01, 0x47, 0x00, 0x06, 0x51,
+    0x4D, 0x1D, 0x3F, 0x01, 0x47, 0x51, 0x06, 0x51, 0x4D, 0x51, 0x3F, 0x51, 0x47, 0x00, 0x06, 0x51,
+};
+
+/*
+ * The flags the code at pc reads before it writes them, for an exit of the
+ * block at from: the instructions from pc on, through JR, JP and CALL, both
+ * ways of a conditional jump, and back from a called routine that leaves
+ * the stack as it found it (PUSH and POP in pairs) - NEED_STEPS
+ * instructions in all. Where the looking ends before every flag has been
+ * written - no steps left, an instruction the interpreter runs, a RET or
+ * JP (HL) to who knows where, a mapper write, an address need_at refuses -
+ * the flags not written yet count as read.
+ */
+static uint8_t flags_need(uint16_t pc, uint16_t from) {
+    static const uint8_t cc_flag[4] = { FZ, FC, FP, FS };
+    ins_t S;
+    uint16_t w_pc[NEED_WAYS], w_ret[NEED_WAYS], ret = 0;
+    uint8_t w_wr[NEED_WAYS];
+    int8_t w_sd[NEED_WAYS], sd = -1;   // sd: words pushed since the CALL (-1: no CALL, or lost)
+    uint8_t ways = 0, steps = NEED_STEPS, need = 0, wr = 0;
+    // (ask: need_at for pc - after a jump, in another 8 KiB than the
+    // instruction before, among cvswan's BIOS entries; not for every
+    // instruction in a row. room: the bytes from pc to the end of its 8 KiB)
+    uint8_t ask = 1;
+    decode_look = 1;
+    for (;;) {
+        if (((need | wr) & FALL) == FALL) {
+            // this way is settled: another one put aside?
+            if (!ways || need == FALL) break;
+            ways--;
+            pc = w_pc[ways]; wr = w_wr[ways]; sd = w_sd[ways]; ret = w_ret[ways];
+            ask = 1;
+            continue;
+        }
+        if (!steps || (ask && !need_at(pc, from))) { need |= FALL & (uint8_t) ~wr; continue; }
+        steps--;
+        uint16_t room = (uint16_t) (~pc & 0x1FFFu);
+        uint8_t b = rd(pc);
+        uint8_t q = need_q[b], kind, len, op = b;
+        uint16_t t = 0;
+        uint8_t sp = 0;   // the stack: 1 a PUSH, 2 a POP, 3 SP moved or its top touched another way
+#ifdef GGSWAN_MSX
+        if (b == 0xD3) q = 0;   // (OUT (A8h),A: the slots - decode() ends the looking there)
+#endif
+        if (q) {
+            kind = q >> 2;
+            len = q & 3;
+        } else if (b == 0xCB) {
+            // RLC ... SRL (SLL: the interpreter's), BIT, RES, SET
+            uint8_t c = rd((uint16_t) (pc + 1));
+            len = 2;
+            kind = c >= 0x80 ? NQ_NONE : c >= 0x40 ? NQ_NOC
+                 : (c & 0xF8) == 0x30 ? NQ_READ : (c & 0xF0) == 0x10 ? NQ_ALLC : NQ_ALL;
+        } else {
+            decode(pc, &S);
+            len = S.len;
+            if (S.step || S.term == T_STOP || S.term == T_END_AFTER || (uint16_t) (len - 1) > room
+#ifdef GGSWAN_MSX
+                || (S.pre == 0xED && (S.op & 0xC7) == 0x41)   // (OUT (C),r: the slots, if C is A8h)
+#endif
+               ) {
+                need |= FALL & (uint8_t) ~wr;
+                continue;
+            }
+            need |= need_fread(&S) & FALL & (uint8_t) ~wr;
+            wr |= S.fwrite;
+            if (S.term != T_NONE) {
+                // (of these only RETI, RETN, JP (IX) and the block
+                // instructions end a block: to anywhere, or the runtime's)
+                need |= FALL & (uint8_t) ~wr;
+                continue;
+            }
+            kind = NQ_NONE;
+            // (PUSH IX and POP IX as PUSH and POP; LD SP,nn; EX (SP),IX. LD SP,HL
+            // and the like ended the looking above.)
+            op = S.op;
+            if (S.pre == 0xDD || S.pre == 0xFD) {
+                if (S.cb) op = 0;
+            } else if (S.pre) {
+                op = 0;
+            }
+            if (op == 0xE5) sp = 1;
+            else if (op == 0xE1) sp = 2;
+            else if (op == 0x31 || op == 0xE3) sp = 3;
+        }
+        // (an instruction over the end of its 8 KiB: not looked at)
+        if ((uint16_t) (len - 1) > room) { need |= FALL & (uint8_t) ~wr; continue; }
+        uint16_t nx = (uint16_t) (pc + len);
+        uint8_t fork = 0;
+        switch (kind) {
+        case NQ_ALLC: need |= FC & (uint8_t) ~wr; wr = FALL; break;
+        case NQ_ALL: wr = FALL; break;
+        case NQ_NOC: wr |= FALL & ~FC; break;
+        case NQ_HNCC: need |= FC & (uint8_t) ~wr; wr |= FH | FN | FC; break;
+        case NQ_HNC: wr |= FH | FN | FC; break;
+        case NQ_DAA: need |= (FC | FN | FH) & (uint8_t) ~wr; wr = FALL; break;
+        case NQ_CPL: wr |= FH | FN; break;
+        case NQ_PUSH: sp = 1; break;
+        case NQ_POPAF: wr = FALL; sp = 2; break;
+        case NQ_POP: sp = 2; break;
+        case NQ_SPX: sp = 3; break;
+        case NQ_READ: need |= FALL & (uint8_t) ~wr; continue;
+        case NQ_JRC:
+            if (op != 0x10) need |= cc_flag[(op >> 4) & 1] & (uint8_t) ~wr;   // (DJNZ: none)
+            fork = 1;
+            // fall through
+        case NQ_JR:
+            t = (uint16_t) (nx + (int8_t) rd((uint16_t) (pc + 1)));
+            break;
+        case NQ_JPC: case NQ_CALLC:
+            need |= cc_flag[(op >> 4) & 3] & (uint8_t) ~wr;
+            fork = 1;
+            // fall through
+        case NQ_JP: case NQ_CALL:
+            t = (uint16_t) (rd((uint16_t) (pc + 1)) | (rd((uint16_t) (pc + 2)) << 8));
+            break;
+        case NQ_RETC:
+            need |= cc_flag[(op >> 4) & 3] & (uint8_t) ~wr;
+            fork = 1;
+            // fall through
+        case NQ_RET:
+            if (sd != 0) { need |= FALL & (uint8_t) ~wr; continue; }
+            t = ret;
+            break;
+        }
+        if (kind >= NQ_JR) {
+            if (fork) {
+                // the other way (the next instruction) for later
+                if (ways == NEED_WAYS) { need |= FALL & (uint8_t) ~wr; continue; }
+                w_pc[ways] = nx; w_wr[ways] = wr; w_sd[ways] = sd; w_ret[ways] = ret;
+                ways++;
+            }
+            if (kind == NQ_CALL || kind == NQ_CALLC) {
+                // into the routine: its RET comes back here, if this is
+                // the first CALL on the way (else: lost)
+                if (sd < 0 && !ret) { sd = 0; ret = nx; }
+                else sd = -1;
+            } else if (kind >= NQ_RET) {
+                sd = -1;   // (returned: no routine any more; ret stays, no second one)
+            }
+            pc = t;
+            ask = 1;
+            continue;
+        }
+        if (sp && sd >= 0) {
+            // the stack since the CALL: PUSH and POP counted, anything
+            // else: lost
+            if (sp == 1) {
+                if (++sd > 100) sd = -1;
+            } else if (sp == 2) {
+                sd--;   // (a POP with nothing pushed takes the return address: -1)
+            } else {
+                sd = -1;
+            }
+        }
+        ask = len > room;
+#ifdef GGSWAN_COLECO
+        if ((nx & 0xFFC0u) == 0x1FC0u) ask = 1;   // (1FC0h-1FFFh: where CV_HLE's are)
+#endif
+        pc = nx;
+    }
+    decode_look = 0;
+    return need;
+}
+
+// xn_need's entry for an address the block's end can go on at. (nc: what
+// flags_need said in this drc_translate - a block with the stack's check
+// is made twice.)
+static uint8_t nc_n;
+static uint16_t nc_pc[2];
+static uint8_t nc_need[2];
+static uint8_t need_add(uint16_t t, uint16_t from) {
+    uint8_t k, v;
+    for (k = 0; k < xn_n; k++)
+        if (xn_pc[k] == t)
+            return xn_need[k];
+    for (k = 0; k < nc_n && nc_pc[k] != t; k++) {}
+    if (k < nc_n) {
+        v = nc_need[k];
+    } else {
+        v = flags_need(t, from);
+        if (nc_n < 2) { nc_pc[nc_n] = t; nc_need[nc_n] = v; nc_n++; }
+    }
+    xn_pc[xn_n] = t;
+    xn_need[xn_n] = v;
+    xn_n++;
+    return v;
+}
+
 static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                        uint16_t out_off, uint16_t out_max, drc_result_t *res) {
     env_cache(e);
     rd_len = 0;   // (the mapping may have changed since the last block)
+    xn_n = 0;     // (no exit's flags known: all of them)
     // code in work RAM (C000-DFFF): short blocks that check their own bytes
     // when entered (see ram_check)
     // (sfswan: all of it is RAM, and none of it is "a block in RAM": no
@@ -11354,11 +11682,47 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
     uint16_t end = p;
     if (ram && !ram_smc(n, pc, end)) return 0;
 
-    // liveness of the flags (all live at the end of the block)
-    uint8_t live = FALL;
+    // liveness of the flags. At the end of the block: what the code it
+    // goes on at reads (xn_need), where that can be told - the last
+    // instruction a JR, JP, DJNZ or CALL, or the block cut short; all of
+    // them otherwise (a RET, a JP (HL): to anywhere), as before patch 524.
+    // A RET cc: all too, but its exit to the next instruction builds
+    // only what is read there.
+    // (Not looked at for a block that writes no flag: they stay in AH
+    // from its start to its exits, and nothing is built whatever is read.)
+    uint8_t live = FALL, writes = 0;
+    for (int i = 0; i < n; i++)
+        writes |= ins[i].fwrite;
+    if (writes && env->flag_need && !env->no_fast && !ram && !FLAT) {
+        const ins_t *L = &ins[n - 1];
+        uint8_t op = L->op;
+        if (L->term == T_NONE) {
+            // (the address as at "fell off the end", below)
+            uint16_t t = L->pc + L->len;
+            if (L->trace == 1) t = op == 0xC3 ? L->nn : (uint16_t) (L->pc + 2 + (int8_t) L->nn);
+            if (L->trace == 3) t = L->nn;
+            live = need_add(t, pc);
+        } else if (L->term == T_END && !L->pre) {
+            uint16_t next = L->pc + L->len;
+            if (op == 0x18) {                                           // JR e
+                live = need_add((uint16_t) (next + (int8_t) L->nn), pc);
+            } else if (op == 0x10 || (op & 0xE7) == 0x20) {             // DJNZ, JR cc
+                live = need_add((uint16_t) (next + (int8_t) L->nn), pc);
+                live |= need_add(next, pc);
+            } else if (op == 0xC3 || op == 0xCD) {                      // JP nn, CALL nn
+                live = need_add(L->nn, pc);
+            } else if ((op & 0xC7) == 0xC2 || (op & 0xC7) == 0xC4) {    // JP cc, CALL cc
+                live = need_add(L->nn, pc);
+                live |= need_add(next, pc);
+            } else if ((op & 0xC7) == 0xC0) {                           // RET cc
+                need_add(next, pc);
+            }
+        }
+    }
+    uint8_t end_live = live;
     for (int i = n - 1; i >= 0; i--) {
         live_out[i] = live;
-        if (ins[i].term == T_END) live = FALL;
+        if (ins[i].term == T_END) live = end_live;
         live = (live & ~ins[i].fwrite) | ins[i].fread;
         if (ins[i].step) live = FALL;
     }
@@ -11728,11 +12092,55 @@ done:
     return 1;
 }
 
+#ifndef __ia16__
+// (the PC tests: flags_need by itself)
+uint8_t drc_test_flags_need(const drc_env_t *e, uint16_t pc, uint16_t from) {
+    env_cache(e);
+    rd_len = 0;
+    return flags_need(pc, from);
+}
+// (need_q's entry for the instruction at pc, and flags_need's lines for CB,
+// against decode() and need_fread: 0 the same, else what differs)
+int drc_test_quick(const drc_env_t *e, uint16_t pc) {
+    ins_t S;
+    env_cache(e);
+    rd_len = 0;
+    uint8_t b = rd(pc), q = need_q[b], kind = q >> 2, len = q & 3;
+    if (b == 0xCB) {
+        uint8_t c = rd((uint16_t) (pc + 1));
+        len = 2;
+        kind = c >= 0x80 ? NQ_NONE : c >= 0x40 ? NQ_NOC
+             : (c & 0xF8) == 0x30 ? NQ_READ : (c & 0xF0) == 0x10 ? NQ_ALLC : NQ_ALL;
+    } else if (!q) {
+        return 0;   // (decode()'s own)
+    }
+    decode_look = 1;
+    decode(pc, &S);
+    decode_look = 0;
+    uint8_t rdf = need_fread(&S), wrf = S.fwrite;
+    static const uint8_t k_rd[] = { 0, 0, FC, 0, 0, 0, 0, 0, FC, FC | FN | FH, 0, 0 };
+    static const uint8_t k_wr[] = { 0, FALL, FALL, FALL & ~FC, FH | FN | FC, 0, 0, FALL, FH | FN | FC, FALL, FH | FN, 0 };
+    if (kind == NQ_READ)   // (all read, or the looking ended)
+        return (rdf == FALL || S.step || S.term == T_STOP || S.term == T_END_AFTER
+                || (S.term == T_END && (S.op == 0xE9 || (S.op & 0xC7) == 0xC7))) ? 0 : 1;
+    if (S.step || S.len != len) return 2;
+    if (kind >= NQ_JR) {
+        static const uint8_t cf[4] = { FZ, FC, FP, FS };
+        uint8_t f = kind == NQ_JRC ? (b == 0x10 ? 0 : cf[(b >> 4) & 1])
+                  : (kind == NQ_JPC || kind == NQ_CALLC || kind == NQ_RETC) ? cf[(b >> 4) & 3] : 0;
+        return (S.term == T_END && !S.pre && rdf == f && !wrf) ? 0 : 3;
+    }
+    if (S.term != T_NONE) return 4;
+    return (rdf == k_rd[kind] && wrf == k_wr[kind]) ? 0 : 5;
+}
+#endif
+
 uint16_t drc_sp_hint;
 
 int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
                   uint16_t out_off, uint16_t out_max, drc_result_t *res) {
     env_cache(e);
+    nc_n = 0;
     // (one stack check a block: see sp_fast)
     uint16_t sp1 = (uint16_t) ((drc_sp_hint ? drc_sp_hint : z80.sp) - 1);
     if (!RAM_LINEAR && !FLAT && !e->no_fast

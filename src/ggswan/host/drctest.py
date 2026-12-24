@@ -6,8 +6,15 @@ runs the generated x86 code in Unicorn (16-bit real mode, the same memory
 layout as on the WonderSwan) and compares the result with the interpreter.
 
 usage: drctest.py libdrctest.so [tests] [seed] [--rom file.gg --trace N]
+  [--need: with the exits that build only the flags read after them
+   (patch 524): F is compared in those flags, and for the others the
+   interpreter is run on from the exit's address twice, with them as they
+   are and all turned over: the two runs must be the same in everything
+   but F, and in F too in the end. The ROM around the blocks is made of
+   instructions then, not of random bytes.]
+  [--scan N: flags_need alone, at N random addresses, checked the same way]
 """
-import ctypes, random, struct, sys
+import collections, ctypes, random, struct, sys
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_CODE, UcError
 from unicorn.x86_const import *
 
@@ -16,6 +23,8 @@ N = int(sys.argv[2]) if len(sys.argv) > 2 else 2000
 SEED = int(sys.argv[3]) if len(sys.argv) > 3 else 1
 VERBOSE = '-v' in sys.argv
 ONLY = int(sys.argv[sys.argv.index('--only') + 1]) if '--only' in sys.argv else None
+NEED = '--need' in sys.argv
+SCAN = int(sys.argv[sys.argv.index('--scan') + 1]) if '--scan' in sys.argv else 0
 
 class Z80(ctypes.Structure):
     _fields_ = [(n, ctypes.c_uint8) for n in
@@ -30,7 +39,8 @@ class St(ctypes.Structure):
                 ("link", ctypes.c_uint16), ("keys", ctypes.c_uint8 * 4), ("table_seg", ctypes.c_uint16),
                 ("nolink", ctypes.c_uint8), ("pad2", ctypes.c_uint8)]
 class Res(ctypes.Structure):
-    _fields_ = [("length", ctypes.c_uint16), ("z80_instr", ctypes.c_uint16), ("z80_end", ctypes.c_uint16)]
+    _fields_ = [("length", ctypes.c_uint16), ("z80_instr", ctypes.c_uint16), ("z80_end", ctypes.c_uint16),
+                ("entry", ctypes.c_uint16)]
 
 lib.t_z80.restype = ctypes.POINTER(Z80)
 lib.t_st.restype = ctypes.POINTER(St)
@@ -133,6 +143,53 @@ out = (ctypes.c_uint8 * 0x4000)()
 res = Res()
 BUDGET = 400
 
+# --need: the flags an exit left as they were are not read
+
+DEAD_STEPS = 64   # (flags_need looks at 12 instructions)
+dead_stats = collections.Counter()
+def regs():
+    return (z.a, z.b, z.c, z.d, z.e, z.h, z.l, z.sp, z.pc, z.ixl, z.ixh, z.iyl, z.iyh,
+            z.a_, z.f_ & 0xD7, z.b_, z.c_, z.d_, z.e_, z.h_, z.l_, z.iff1, z.halted)
+def dead_run(snap, pc, flip):
+    snap.restore()
+    z.pc = pc
+    z.f = (z.f & 0xD7) ^ flip
+    lib.t_out_reset()
+    tr = []
+    for _ in range(DEAD_STEPS):
+        op0 = lib.t_peek(z.pc)
+        lib.t_step()
+        # (bits 3 and 5 of F: 0, as the recompiler leaves them - here
+        # whether the instruction changed F or not, the two runs alike)
+        if op0 not in (0xF1, 0x08):
+            z.f &= 0xD7
+        tr.append(regs())
+    return tr, z.f & 0xD7, bytes(RAM), bytes(CRAM), bytes(MAPPER), lib.t_out_sum()
+def dead_check(pc, need):
+    """The interpreter from pc, from the state the library is in: with F
+    as it is and with the flags not in need turned over. None: the same."""
+    dead = 0xD7 & ~need
+    dead_stats['exits'] += 1
+    dead_stats['flags left of 6'] += bin(dead).count('1')
+    if not dead:
+        return None
+    dead_stats['exits with flags left'] += 1
+    snap = Snapshot()
+    a = dead_run(snap, pc, 0)
+    b = dead_run(snap, pc, dead)
+    snap.restore()
+    if a[4] != snap.mapper:
+        dead_stats['not judged (the mapper was written)'] += 1
+        return None
+    if a == b:
+        return None
+    for i in range(DEAD_STEPS):
+        if a[0][i] != b[0][i]:
+            return "flags %02X not built at %04X, but read: instruction %d after it differs" % (dead, pc, i + 1)
+    if a[1] != b[1]:
+        return "flags %02X not built at %04X: F still differs %d instructions later (%02X/%02X)" % (dead, pc, DEAD_STEPS, a[1], b[1])
+    return "flags %02X not built at %04X, but read: memory or ports differ" % (dead, pc)
+
 def run_case(pc):
     """Returns None if the block was not translated, else a list of diffs."""
     snap = Snapshot()
@@ -177,6 +234,18 @@ def run_case(pc):
             break
     ref = state()
     diffs = []
+    if NEED:
+        # F: the flags the exit taken builds; then, for each address the
+        # block's end knows of, that the others are not read from there
+        need = lib.t_exit_need(drc['pc'])
+        if not (drc['f'] ^ ref['f']) & need:
+            drc['f'] = ref['f']
+        for k in range(2):
+            t = lib.t_exit_pc(k)
+            if t != 0xFFFF:
+                d = dead_check(t, lib.t_exit_need(t))
+                if d:
+                    diffs.append(d)
     for k in drc:
         if drc[k] != ref[k]:
             if k in ('ram', 'cram'):
@@ -187,7 +256,10 @@ def run_case(pc):
             else:
                 diffs.append("%s drc=%s ref=%s" % (k, hex(drc[k]) if isinstance(drc[k], int) else drc[k],
                                                    hex(ref[k]) if isinstance(ref[k], int) else ref[k]))
-    if c != used:
+    # (a wait loop - the block back at its start with nothing changed - ends
+    # the run at once, the cycles all taken: the interpreter's turns end
+    # a few cycles past that)
+    if c != used and not (used == BUDGET and drc['pc'] == pc and 0 < c - used < 60):
         diffs.append("cycles drc=%d ref=%d" % (used, c))
     return diffs, code
 
@@ -279,9 +351,103 @@ def dump(pc, code, x86, diffs):
             print("   %04X  %-24s %s %s" % (ins.address, ins.bytes.hex(), ins.mnemonic, ins.op_str))
     print("diffs:", diffs)
 
+def rnd_soup(n, ld_a_r):
+    """n bytes of instructions (--need, --scan: what the blocks' exits go
+    to is code, with its jumps, calls and returns). ld_a_r: LD A,R among
+    them (not for the blocks: the recompiler's R is not the
+    interpreter's)."""
+    b = bytearray()
+    while len(b) < n:
+        r = random.random()
+        if r < 0.80: b += bytes(rnd_instr1())
+        elif r < 0.83: b += bytes([0xED, random.choice([0x67, 0x6F, 0x5F if ld_a_r else 0x57, 0x57, 0x44, 0xA1, 0xA9])])
+        elif r < 0.86: b += bytes([random.choice([0x27, 0x2F, 0x37, 0x3F, 0x08, 0x07, 0x17, 0xF5, 0xF1, 0xFB])])
+        else: b += bytes(rnd_end())
+    return b[:n]
+
+def rnd_call(pc, put):
+    """At pc: a few instructions that leave the flags alone, then a CALL to
+    a routine in the same slot that moves the stack about and returns -
+    with the stack as it found it or not (flags_need comes back from a
+    routine only in the first case)."""
+    b = lambda: random.randrange(256)
+    quiet = lambda: random.choice([[0x00], [0x78], [0x41], [0x06, b()], [0x3E, b()], [0x03], [0x13], [0x23],
+                                   [0x21, b(), 0xC8], [0xEB], [0xD9], [0x0B]])
+    code = []
+    for _ in range(random.randrange(3)): code += quiet()
+    sub = (pc & 0xC000) + random.randrange(0x400, 0x3F00)
+    code += [random.choice([0xCD, 0xCD, 0xCD, 0xCC, 0xD4]), sub & 255, sub >> 8]
+    put(pc, code)
+    body = []
+    for _ in range(random.randrange(5)):
+        r = random.random()
+        if r < 0.35: body += quiet()
+        elif r < 0.55: body += [random.choice([0xC5, 0xD5, 0xE5, 0xF5]), random.choice([0xC1, 0xD1, 0xE1])]   # PUSH, POP
+        elif r < 0.65: body += [random.choice([0xC5, 0xD5, 0xE5])]            # PUSH alone
+        elif r < 0.78: body += [random.choice([0xC1, 0xD1, 0xE1])]            # POP alone
+        elif r < 0.84: body += [0xE3]                                         # EX (SP),HL
+        elif r < 0.90: body += [random.choice([0x33, 0x3B])]                  # INC SP, DEC SP
+        elif r < 0.95: body += [0xDD, random.choice([0xE5, 0xE1, 0xE3])]      # PUSH IX, POP IX, EX (SP),IX
+        else: body += [random.choice([0xB7, 0x3C, 0x09, 0x37])]               # OR A, INC A, ADD HL,BC, SCF
+    body += [random.choice([0xC9, 0xC9, 0xC9, 0xC8, 0xD0])]                   # RET, RET Z, RET NC
+    put(sub, body)
+
+def scan_main():
+    """flags_need at random addresses of a ROM of instructions; every other
+    time at a CALL written there, to a routine written too (rnd_call)."""
+    # flags_need's table of the instructions it takes without decode():
+    # every first byte, and every byte after CB, against decode()
+    lib.t_init()
+    MAPPER[0] = MAPPER[1] = 0
+    bad = []
+    for b in range(256):
+        for c in (range(256) if b == 0xCB else (0x34,)):
+            ROM[0x1000] = b; ROM[0x1001] = c; ROM[0x1002] = 0x12
+            r = lib.t_quick(0x1000)
+            if r: bad.append('%02X%s: %d' % (b, ' %02X' % c if b == 0xCB else '', r))
+    print("the table of flags_need against decode(): %d bytes differ%s" % (len(bad), ' (' + ', '.join(bad[:12]) + ')' if bad else ''))
+    rom = rnd_soup(len(ROM), 1)
+    ctypes.memmove(ROM, bytes(rom), len(rom))
+    fails = []
+    hist = collections.Counter()
+    for t in range(SCAN):
+        lib.t_init()
+        setup_random()
+        slot = random.randrange(3)
+        MAPPER[0] = 0; RAM[0x1FFC] = 0
+        pc = slot * 0x4000 + random.randrange(0x400, 0x3F00)
+        was = []
+        if t & 1:
+            def put(a, code):
+                base = (MAPPER[1 + slot] if slot else 0) * 0x4000 + (a & 0x3FFF)
+                for i, v in enumerate(code):
+                    was.append((base + i, ROM[base + i]))
+                    ROM[base + i] = v
+            rnd_call(pc, put)
+        need = lib.t_flags_need(pc, pc)
+        hist[need] += 1
+        d = dead_check(pc, need)
+        if d:
+            fails.append((t, d))
+        for a, v in reversed(was):   # (the ROM as it was)
+            ROM[a] = v
+    print("addresses %d, failing %d" % (SCAN, len(fails)))
+    for k, v in sorted(dead_stats.items()):
+        print("  %s: %d" % (k, v))
+    print("  flags read (S Z H P N C):", ', '.join("%s %d" % (''.join(c for c, m in zip("SZHPNC", (0x80, 0x40, 0x10, 0x04, 0x02, 0x01)) if k & m) or 'none', v)
+                                                for k, v in hist.most_common(8)))
+    for t, d in fails[:25]:
+        print("  #%-5d %s" % (t, d))
+
 def main():
     random.seed(SEED)
-    rom = bytearray(random.getrandbits(8 * len(ROM)).to_bytes(len(ROM), 'little'))
+    if SCAN:
+        return scan_main()
+    if NEED:
+        rom = rnd_soup(len(ROM), 0)
+        ctypes.c_int.in_dll(lib, "t_flag_need").value = 1
+    else:
+        rom = bytearray(random.getrandbits(8 * len(ROM)).to_bytes(len(ROM), 'little'))
     ctypes.memmove(ROM, bytes(rom), len(rom))
     fails = {}
     untranslated = 0
@@ -321,6 +487,8 @@ def main():
                 print("FAIL", key, diffs, "pc %04X" % pc)
                 print("   x86:", x86.hex())
     print("tests %d, not translated %d, skipped (stack outside RAM) %d, failing %d" % (N, untranslated, skipped, len(fails)))
+    for k, v in sorted(dead_stats.items()):
+        print("  %s: %d" % (k, v))
     for k, (d, pc, t) in list(fails.items())[:25]:
         print("  #%-5d %-40s %s" % (t, k, '; '.join(d)))
 

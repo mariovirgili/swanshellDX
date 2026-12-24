@@ -13,6 +13,13 @@
 #   make drcsys ROM=x.gg      recompiler: the whole plugin (runtime, block
 #                             cache, links) on a real game, compared frame
 #                             by frame with the interpreter
+#   make needcheck            recompiler: the exits that build only the
+#                             flags read after them (patch 524) - random
+#                             blocks with them on, then flags_need alone
+#                             at random addresses, each checked with the
+#                             interpreter run twice (drctest.py --need,
+#                             --scan). python3 needmut.py: the second on
+#                             copies of drc.c with a mistake put in each
 #   make sms                  ggtest_sms, wssim_sms, libdrcsys_sms.so: the
 #                             same for smsswan (-DGGSWAN_SMS, .sms ROMs)
 #   make sg                   sgtest: the SG-1000 (-DGGSWAN_SG1000, .sg
@@ -51,6 +58,10 @@ libdrcgame.so: drcgame_lib.c ../core/gg.c ../core/z80.c ../drc/drc.c
 
 drctest: libdrctest.so
 	python3 drctest.py ./libdrctest.so 3000
+
+needcheck: libdrctest.so
+	python3 drctest.py ./libdrctest.so 3000 11 --need
+	python3 drctest.py ./libdrctest.so 0 1 --scan 200000
 
 drcgame: libdrcgame.so
 	python3 drcgame.py ./libdrcgame.so "$(ROM)" 1500
@@ -147,7 +158,7 @@ clean:
 	rm -f ggtest wssim libztest.so libdrctest.so libdrcgame.so libdrcsys.so *.ppm
 	rm -f ggtest_sms wssim_sms libdrcsys_sms.so sgtest sgstattest wssim_sg libdrcsys_sg.so sgtest_*.sg cvtest libdrcsys_cv.so sftest wssim_sf libdrcsys_sf.so sf_unit sfcheck_last.ppm msxtest wssim_msx libdrcsys_msx.so msxtest_*.mx1
 
-.PHONY: all sms sg cv msx sgcheck sfcheck ztest drctest drcgame drcsys clean
+.PHONY: all sms sg cv msx sgcheck sfcheck ztest drctest needcheck drcgame drcsys clean
 
 libdrcsys.so: drcsys.c ../ws/main.c ../ws/drc_rt.c ../drc/drc.c ../core/gg.c ../core/z80.c
 	$(CC) $(CFLAGS) -shared -fPIC -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $^

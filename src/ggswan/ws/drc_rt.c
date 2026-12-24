@@ -1346,6 +1346,11 @@ void drc_rt_init(uint16_t bank) {
     drc_st.rec_pad[MSX_RAM_KEY_PAD] = drc_msx_low ? 0xFD : RAM_KEY;   // (DYN: msx_low_set)
 #endif
     env.no_fast = drc_no_fast;
+    // (not with X4, nor without links: the self-check compares F whole)
+    env.flag_need = !drc_no_fast && !drc_no_links;
+#ifdef GGSWAN_HOST
+    if (drc_flags_all) env.flag_need = 0;   // (drcsys.py --flags-all)
+#endif
     env.cram_off = drc_no_fast ? 0 : STUB_CRAM;   // (X4: CRAM through the helper)
     env.cls_off = drc_no_fast ? 0 : STUB_CLS;
     env.psg_queue = !drc_no_fast;
@@ -2399,6 +2404,9 @@ void drc_rt_set_cv_hle(uint8_t on) {
 volatile uint8_t prof_phase;
 uint8_t drc_no_links;
 uint8_t drc_no_fast;
+#ifdef GGSWAN_HOST
+uint8_t drc_flags_all;   // (the PC tests: every exit builds all the flags, as before patch 524)
+#endif
 
 uint32_t drc_stat_helper[5], drc_stat_dispatch, drc_stat_nolink;
 uint32_t drc_stat_quick;   // (dispatches by drc_fast_reentry from L0)

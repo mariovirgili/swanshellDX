@@ -516,6 +516,14 @@ uint32_t sys_digest(void) {
     for (int i = 0; i < 64; i++) h = (h ^ gg_cram[i]) * 16777619u;
     return h;
 }
+// (drcsys.py --flags-left: the digest without the work RAM, and SP)
+uint32_t sys_digest_video(void) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 0x4000; i++) h = (h ^ gg_vram[i]) * 16777619u;
+    for (int i = 0; i < 64; i++) h = (h ^ gg_cram[i]) * 16777619u;
+    return h;
+}
+int sys_sp(void) { return z80.sp; }
 uint8_t *sys_fb(void) { return &fb[0][0][0]; }
 // the view's width (160; smsswan 224)
 int sys_view_w(void) { return GG_VIEW_W; }
@@ -530,4 +538,6 @@ uint32_t sys_stat(int i) { return i == 0 ? drc_stat_blocks : i == 1 ? drc_stat_f
 int sys_pc(void) { return z80.pc; }
 
 void sys_nolinks(int on) { drc_rt_set_no_links(on); }
+// (drcsys.py --flags-all: the exits build all the flags, as before patch 524)
+void sys_flags_all(int on) { drc_flags_all = on; drc_rt_set_no_links(drc_no_links); }
 void sys_options(int no_trace, int no_inline) { drc_rt_options(no_trace, no_inline); }

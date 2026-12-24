@@ -292,6 +292,9 @@ typedef struct {
     uint8_t no_inline;     // diagnostics: do not inline CALLed routines
     uint8_t no_fast;       // diagnostics: no rep movsb runs, all flags built
                            // by rotates and shifts (patches 31-32 off)
+    uint8_t flag_need;     // an exit to a constant address builds only the
+                           // flags the code there reads before it writes
+                           // them (patch 524; 0: all of them, as before)
     uint8_t codemasters;   // smsswan: Codemasters mapper (banks at 0/4000/8000h)
 #ifdef GGSWAN_COLECO
     uint8_t cv_megacart;   // cvswan: MegaCart (> 32 KiB, banked at C000h-FFFFh)

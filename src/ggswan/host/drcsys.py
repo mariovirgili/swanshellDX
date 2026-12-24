@@ -8,6 +8,16 @@ screenshots side by side (interpreter | recompiler) and prints statistics.
 usage: drcsys.py libdrcsys.so rom.gg frames out_prefix [keyscript] [every]
   [--dyn file: its blocks translated first] [--dyn-save file: a .dyn at the end, or its new blocks added]
 keyscript: "frame:hexkeys,..." (GG_KEY_* bits, e.g. 80 = Start)
+  [--flags-left: the recompiler's exits build only the flags read after
+   them (patch 524), and an interrupt's PUSH AF puts the others on the
+   stack as they were left: the work RAM may differ from the
+   interpreter's there. The frames are compared by screen, VRAM and CRAM,
+   and the RAM's bytes that differ are counted: a few, within 64 bytes of
+   SP, or the frame is reported.]
+  [--flags-all: with all the flags built at every exit, as before patch
+   524; --ref-flags-all: the reference is the recompiler too, the same
+   build with its links, and builds all the flags: with --flags-left the
+   two must then differ in nothing but those bytes by SP]
 """
 import ctypes, sys, time
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UcError
@@ -17,6 +27,7 @@ LIB, ROM, FRAMES, PREFIX = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[
 KEYS = sys.argv[5] if len(sys.argv) > 5 else ""
 EVERY = int(sys.argv[6]) if len(sys.argv) > 6 else 60
 CHECK = "--check" in sys.argv
+FLAGS_LEFT = "--flags-left" in sys.argv
 PCS = "--pcs" in sys.argv
 TRACE_AT = int(sys.argv[sys.argv.index("--trace") + 1]) if "--trace" in sys.argv else None
 def parse_key(v):
@@ -43,6 +54,8 @@ def load(path):
         lib.ram = lambda: ctypes.string_at(lib.sys_iram() + 0x8000, 0x2000)
     lib.sys_init.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
     lib.sys_digest.restype = ctypes.c_uint32
+    if hasattr(lib, 'sys_digest_video'):
+        lib.sys_digest_video.restype = ctypes.c_uint32
     lib.sys_stat.restype = ctypes.c_uint32
     lib.sys_code_version.restype = ctypes.c_uint32
     return lib
@@ -164,7 +177,8 @@ def main():
     # reference: interpreter stopping at every line; tested: the recompiler
     # (or with --interp the interpreter) stopping only where timing matters
     every = 1 if "--every-line" in sys.argv else 0
-    ref_drc = "--ref-drc" in sys.argv or REF_LIB is not None
+    REF_ALL = "--ref-flags-all" in sys.argv
+    ref_drc = "--ref-drc" in sys.argv or REF_LIB is not None or REF_ALL
     assert ref.sys_init(ROM.encode(), 1 if ref_drc else 0, 0 if ref_drc else 1)
     assert drc.sys_init(ROM.encode(), 0 if "--interp" in sys.argv else 1, every)
     if "--dyn" in sys.argv:
@@ -175,7 +189,9 @@ def main():
         # (--same-code: with them, as the tested one: at the end the two
         # code caches are compared byte by byte, what the translator wrote
         # for one build against the other's)
-        if "--same-code" not in sys.argv:
+        if REF_ALL:
+            ref.sys_flags_all(1)
+        elif "--same-code" not in sys.argv:
             ref.sys_nolinks(1)
         x86_ref = X86(ref)
     if "--follow" in sys.argv:
@@ -185,6 +201,8 @@ def main():
         drc.sys_check(1)
     if "--nolinks" in sys.argv:
         drc.sys_nolinks(1)
+    if "--flags-all" in sys.argv:
+        drc.sys_flags_all(1)
 
     x86 = X86(drc)
     t0 = time.time()
@@ -238,7 +256,31 @@ def main():
             same_screen += 1
         elif "--show-diff" in sys.argv:
             print("  frame %d: %d pixels differ" % (fr + 1, sum(1 for i in range(0, len(a), 3) if a[i:i + 3] != b[i:i + 3])))
-        if a == b and ref.sys_digest() == drc.sys_digest():
+        if FLAGS_LEFT:
+            ra = ref.ram(); rb = drc.ram()
+            fl = globals().setdefault('fl', [0, 0, 0, 0])   # frames with bytes, most bytes, frames reported, bytes not F's
+            # (a reference library from before patch 524: the screen only, and no SP of its own)
+            old_ref = not hasattr(ref, 'sys_digest_video')
+            ok = a == b and (old_ref or ref.sys_digest_video() == drc.sys_digest_video())
+            ref_sp = drc.sys_sp() if old_ref else ref.sys_sp()
+            if ra != rb:
+                d = [i for i in range(len(ra)) if ra[i] != rb[i]]
+                base = 0xC000 if len(ra) == 0x2000 else 0x6000 if len(ra) == 0x400 else 0
+                sp = drc.sys_sp()
+                mask = len(ra) - 1
+                far = [x for x in d if ((base + x - sp + 64) & mask) >= 128]
+                fl[0] += 1; fl[1] = max(fl[1], len(d))
+                if far or len(d) > 8 or sp != ref_sp:
+                    ok = False
+                    fl[2] += 1; fl[3] += len(far)
+                    if fl[2] <= 12:
+                        print("frame %d: RAM differs at %d bytes, %d of them not by SP (%04X; the reference's %04X): %s" % (fr + 1, len(d), len(far), sp, ref_sp,
+                              ' '.join('%04X:%02X/%02X' % (base + x, ra[x], rb[x]) for x in (far or d)[:8])))
+            if ok:
+                same += 1
+            elif first_diff[0] is None:
+                first_diff[0] = fr + 1
+        elif a == b and ref.sys_digest() == drc.sys_digest():
             same += 1
         elif first_diff[0] is None:
             first_diff[0] = fr + 1
@@ -258,6 +300,10 @@ def main():
     if "--pal" in sys.argv:
         print("palette: %d frames of %d with a color that is not the Game Gear's" % tuple(globals().get('npal', [0, 0])))
     print("sprite collision check used: interpreter %d, recompiler %d" % (ref.sys_stat(3), drc.sys_stat(3)))
+    if FLAGS_LEFT:
+        fl = globals().get('fl', [0, 0, 0, 0])
+        print("flags left: %d frames with RAM bytes that differ by SP (at most %d bytes), %d frames reported"
+              % (fl[0] - fl[2], fl[1], fl[2]))
     print("identical screens: %d of %d; identical screen and RAM/VRAM/CRAM: %d (first different: %s)"
           % (same_screen, FRAMES, same, first_diff[0]))
     sys.stdout.flush()
