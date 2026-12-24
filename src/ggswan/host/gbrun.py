@@ -23,12 +23,15 @@ end)  GBRUN_SHOTS=n,n,...  GBRUN_LINE=instructions a line (default
 80: about 256 cycles; only how fast the plugin seems depends on it)
 GBRUN_CYCLES=1: count V30MZ cycles (Mednafen's costs, as wsrun.py) in
 place of instructions: slow, for measuring.
-GBRUN_HW=1: the cycles as the console takes them (wsrun.py, cost_hw:
-measured on a SwanCrystal; about a third more than Mednafen's), and what
-is to be believed for speed since patch 185; GBRUN_FAST=1 with it: the
-cartridge's ports without their wait. GBRUN_KIND=1 with it: the cycles of
-the translated code and of its routines by what they go on (fetching,
-accesses, jumps, the cycle count, N). GBRUN_WRT=1: the addresses the
+GBRUN_HW=1: the cycles as the console takes them (v30mz_timer.py: the
+fetches, the decoder and the execution a cycle at a time, fitted to
+ggswan's long bench on the console - patch 521; as wsrun.py's WSRUN_HW=1),
+and what is to be believed for speed; GBRUN_HW=old: the estimate before it
+(wsrun.py's cost_hw: a sum by instruction, 6% short on that bench).
+GBRUN_FAST=1 with it: the cartridge's ports without their wait.
+GBRUN_KIND=1 with it: the cycles of the translated code and of its routines
+by what they go on (fetching, accesses, jumps, the cycle count, N) - a
+split of cost_hw's sum: it is counted as GBRUN_HW=old. GBRUN_WRT=1: the addresses the
 routines s_wrt and s_rd are called for. GBRUN_BLKREG=pc (hex): the Game Boy
 registers at each entry of the block translated for that address. GBRUN_REGCMP=1
 (an image, at the end: the segments every region has, each region's against
@@ -57,8 +60,14 @@ FHASH = open(os.environ['GBRUN_FHASH'], 'w') if os.environ.get('GBRUN_FHASH') el
 KEYS = dict((int(k.split(':')[0]), int(k.split(':')[1], 16)) for k in sys.argv[5].split(',')) if len(sys.argv) > 5 and sys.argv[5] else {}
 SHOTS = set(int(x) for x in os.environ.get('GBRUN_SHOTS', str(FRAMES - 1)).split(',') if x)
 LINE_INSNS = int(os.environ.get('GBRUN_LINE', '80'))
-HW = bool(os.environ.get('GBRUN_HW'))     # GBRUN_HW=1: the cycles as the console takes them (wsrun.py's cost_hw), not Mednafen's
-CYCLES = bool(os.environ.get('GBRUN_CYCLES')) or HW
+HW = os.environ.get('GBRUN_HW') or ''     # GBRUN_HW=1: the cycles as the console takes them (v30mz_timer.py), old: wsrun.py's cost_hw; not Mednafen's
+if HW and os.environ.get('GBRUN_KIND'): HW = 'old'     # (the split by kind is cost_hw's)
+TIMER = None
+if HW and HW != 'old':
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import v30mz_timer
+    TIMER = v30mz_timer.V30MZTimer(rom_16bit=True, rom_wait=0, sram_wait=0, io_wait=0)
+CYCLES = bool(os.environ.get('GBRUN_CYCLES')) or bool(HW)
 # GBRUN_HW_FROM=n (with GBRUN_GBTIME and GBRUN_HW or GBRUN_CYCLES): the
 # cycles counted only from Game Boy frame n on, instructions until then -
 # many times faster up to a place far into a game, where the measuring
@@ -648,6 +657,9 @@ if CYCLES:
             print('at %05X size %d cs %04X ip %04X' % (addr, size, uc.reg_read(UC_X86_REG_CS), uc.reg_read(UC_X86_REG_IP)))
             os._exit(1)
     _wrt_off = (syms['s_wrt'] - syms['drc_stubs']) if os.environ.get('GBRUN_WRTHIST') and 'drc_stubs' in syms else -1
+    _TREG = {'AX': UC_X86_REG_AX, 'BX': UC_X86_REG_BX, 'CX': UC_X86_REG_CX, 'DX': UC_X86_REG_DX,
+             'SI': UC_X86_REG_SI, 'DI': UC_X86_REG_DI, 'BP': UC_X86_REG_BP, 'SP': UC_X86_REG_SP}
+    _treg = lambda r: uc.reg_read(_TREG[r])     # (a register for the model: the words at odd addresses)
     def h_cyc2(uc, addr, size):
         if _wrt_off >= 0 and 0x50000 <= addr < 0xD0000 and (addr & 0xFFFF) == _wrt_off and st.get('prof_on', True):
             _si = uc.reg_read(UC_X86_REG_SI); wrthist[_si if (_si >> 8) in (0xFF, 0x00, 0x40, 0x20, 0x21) else (_si >> 8) << 8] += 1
@@ -657,6 +669,11 @@ if CYCLES:
             k = cost_hw(code, uc.reg_read(UC_X86_REG_CX), jst[2] != addr) if HW else cost_m(code, uc.reg_read(UC_X86_REG_CX), jst[2] != addr) + (0,)
             if code[0] not in (0xF2, 0xF3): ccache[code] = k
         c, ex, fl = k
+        if TIMER is not None:
+            # (the cycles: the model's, a cycle at a time; cost_hw's ex and fl only say what kind the instruction is)
+            c = TIMER.cost_m(code, uc.reg_read(UC_X86_REG_CX), jst[2] != addr, addr=addr, cs=uc.reg_read(UC_X86_REG_CS),
+                             ds=uc.reg_read(UC_X86_REG_DS), es=uc.reg_read(UC_X86_REG_ES), ss=uc.reg_read(UC_X86_REG_SS),
+                             regs=_treg)[0]
         if addr != jst[1]:
             if LAND is not None and (jst[0] or jst[3]):
                 # GBRUN_LAND=file: every place a jump, a call or a return lands on outside the translated code, with how often
@@ -665,8 +682,9 @@ if CYCLES:
                     if (addr & 0xFFFF) < stubs_n: LAND['R', addr & 0xFFFF] += 1
                     else: LAND['T', addr & 1] += 1
                 else: LAND['F', addr] += 1
-            if jst[0]: c += jst[0]
-            if HW and (jst[0] or jst[3]) and addr & 1: c += 1
+            if TIMER is None:
+                if jst[0]: c += jst[0]
+                if HW and (jst[0] or jst[3]) and addr & 1: c += 1
         if KIND is not None:
             # GBRUN_KIND=1 (with GBRUN_HW): the cycles of the translated code and of its routines by what they are spent on
             w = where(addr)

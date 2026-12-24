@@ -1,16 +1,43 @@
-"""Cycle model of the WonderSwan's V30MZ for wsrun.py (WSRUN_HW=1).
+"""Cycle model of the WonderSwan's V30MZ for wsrun.py (WSRUN_HW=1), gbrun.py
+(GBRUN_HW=1) and benchmodel.py.
 
-Two clocks: the bus unit (biu_t) and the execution unit (eu_t), with a
-prefetch queue of 8 bytes. Code and data share one 16-bit bus: a word of
-code is fetched in 1 cycle (an odd address: 1 byte), a data access takes
-1 bus cycle (8 bits per cycle through the RAM window at 1000h, plus its
-wait with port 60h bit 1), a read-modify-write 2. A taken jump empties the
-queue. Execution cycles: Mednafen's table, with a taken jump's first fetch
-left to the bus unit.
+Three stages, a cycle at a time:
+  - the bus unit: code and data share one 16-bit bus. A word of code is
+    fetched in 1 cycle (to an odd address after a jump: 1 byte) while the
+    queue of 8 bytes has room; a data access takes 1 bus cycle (a word at an
+    odd address 2; 8 bits a cycle through the RAM window at 1000h, plus its
+    wait with port 60h bit 1) and goes before the fetches;
+  - the decoder: 2 bytes of an instruction a cycle, and it holds one decoded
+    instruction: it starts the next one when the execution unit takes that;
+  - the execution unit: Mednafen's table (decode_v30mz), a jump's fetches left
+    to the bus unit.
 
-Checked against BUSTEST 3 on a WonderSwan Color with nileswan (port A0h
-87h, port 60h 00h and 0Ah): every case within 2%, but code run from the
-RAM window (not used by the plugins).
+Fitted to ggswan's long bench on a WonderSwan Color with nileswan, 2026-12-24
+(/NILESWAN/BENCH.TXT, patch 520: 107 loops; host/benchmodel.py compares):
+103 of them within 0.2 cycles a body, the four REP ones within 0.7 in
+58-122. What the bench showed, against the model there was (two clocks, a
+queue: everything fetched was decoded at once):
+  - an instruction of 3 bytes on registers takes 2 cycles in a row of them
+    (mov r16, imm16; add r16, imm8; lea r, [bx + d8]): the decoder's 2 bytes
+    a cycle. After a slower instruction it takes 1: it was decoded meanwhile;
+  - a conditional jump not taken costs 2 fetches: the bus unit stops for 2
+    cycles when one is decoded (sub [m], n; jle: 11.4 cycles, not 9.5);
+  - a jump taken, conditional or not, executes for 2 cycles, then the fetch
+    and the decoding of what it lands on: 4 in all to an even address, 5 for
+    a jmp near (its third byte). To an odd address the first fetch brings
+    one byte and the decoder waits for two: 1 more;
+  - an address with two registers ([bx + si]) takes 2 cycles more;
+  - REP MOVS 2 + 7 a turn, REP STOS 2 + 6 a turn (the table: 5 + 4, 5 + 3);
+    MOVS, STOS, LODS alone a cycle less than the table; RET 4, RETF 5;
+  - after a jump, a first instruction of the "slow" kinds (nop, cbw, lahf,
+    sahf, shifts, xchg, mov and push/pop of segment registers, pushf/popf,
+    pusha/popa, in/out, the string ones, ret) takes a cycle more.
+Not explained: jmp near +0 to a nop at an odd address (a cycle less than
+here), and a cycle or two a turn of some loops.
+
+The model runs behind the caller by what is decoded and not yet executed:
+cost_m() returns the cycles gone by since its last call, which are those of
+the instruction before, more or less. The sums are right.
 """
 SEG_PREFIX = {0x26: "ES", 0x2E: "CS", 0x36: "SS", 0x3E: "DS"}
 
@@ -217,22 +244,118 @@ def decode_v30mz(code, cx=1, first=True):
     return i, eu, taken_eu, dops, branch, is_io, io_port
 
 
+_MODRM_OPS = frozenset([0x62, 0x63, 0x69, 0x6B, 0xC0, 0xC1, 0xC4, 0xC5, 0xC6, 0xC7, 0xD0, 0xD1, 0xD2, 0xD3,
+                        0xF6, 0xF7, 0xFE, 0xFF] + list(range(0x80, 0x90)) + list(range(0xD8, 0xE0))
+                       + [o for o in range(0x40) if (o & 7) < 4])
+_EA_REGS = (("BX", "SI"), ("BX", "DI"), ("BP", "SI"), ("BP", "DI"), ("SI",), ("DI",), ("BP",), ("BX",))
+_STR = {0xA4: ("SI", "DI"), 0xA5: ("SI", "DI"), 0xA6: ("SI", "DI"), 0xA7: ("SI", "DI"), 0xAA: ("DI",), 0xAB: ("DI",),
+        0xAC: ("SI",), 0xAD: ("SI",), 0xAE: ("DI",), 0xAF: ("DI",)}
+# (the kinds that take a cycle more when they are the first after a jump)
+_SLOW_FIRST = frozenset([0x90, 0x98, 0x99, 0x9E, 0x9F, 0xD7, 0xF5, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0x86, 0x87,
+                         0xD0, 0xD1, 0xD2, 0xD3, 0xC0, 0xC1, 0xF6, 0xF7, 0x8E, 0x8C, 0x06, 0x07, 0x0E, 0x16, 0x17,
+                         0x1E, 0x1F, 0xC4, 0xC5, 0x60, 0x61, 0x9C, 0x9D, 0xE4, 0xE5, 0xE6, 0xE7, 0xC3, 0xCB]
+                        + list(range(0xA4, 0xA8)) + list(range(0xAA, 0xB0)))
+# execute cycles of a REP's turn, of its start, and of the string instructions alone
+_REP_TURN = {0xA4: 7, 0xA5: 7, 0xAA: 6, 0xAB: 6, 0xAC: 6, 0xAD: 6, 0xA6: 9, 0xA7: 9, 0xAE: 7, 0xAF: 7}
+_REP_START = 2
+
+def decode_pipe(code):
+    """What the model needs of an instruction: (n, execute cycles, taken's cycles more, data accesses, branch, is_io,
+    io_port, opcode, rep, slow_first). A data access: (kind, size, segment's role, address) with address None (the
+    stack, a byte's does not matter), (registers, displacement) or a register's name (the string instructions)."""
+    n, eu, taken_eu, dops, branch, is_io, io_port = decode_v30mz(code, 1, True)
+    k = 0
+    rep = False
+    while code[k] in (0x26, 0x2E, 0x36, 0x3E, 0xF2, 0xF3, 0xF0):
+        if code[k] in (0xF2, 0xF3): rep = True
+        k += 1
+    op = code[k]
+    # (not in Mednafen's table as decode_v30mz has it: the interrupts' own. Not measured: Mednafen's 10, as RETF's)
+    if op == 0xCF: dops = [("R", 2, "SS")] * 3; eu = 10; branch = "always"
+    elif op in (0xCC, 0xCD, 0xCE): dops = [("W", 2, "SS")] * 3; eu = 10; branch = "always"
+    ea = None
+    two = False
+    reg = 0
+    if op in _MODRM_OPS and len(code) > k + 1:
+        m = code[k + 1]
+        mod, reg, rm = m >> 6, (m >> 3) & 7, m & 7
+        if mod != 3:
+            if mod == 0 and rm == 6: ea = ((), code[k + 2] | code[k + 3] << 8)
+            else:
+                d = 0
+                if mod == 1: d = code[k + 2] - 256 if code[k + 2] & 0x80 else code[k + 2]
+                elif mod == 2: d = code[k + 2] | code[k + 3] << 8
+                ea = (_EA_REGS[rm], d)
+                two = rm < 4
+    elif 0xA0 <= op <= 0xA3:
+        ea = ((), code[k + 1] | code[k + 2] << 8)
+    out = []
+    si = 0
+    for kind, sz, role in dops:
+        where = None
+        if sz == 2:
+            if op in _STR:
+                where = _STR[op][min(si, len(_STR[op]) - 1)]; si += 1
+            elif ea is not None:
+                # (the stack's accesses of pop m, call m, push m are not the operand's)
+                if op == 0x8F: where = ea if kind == "W" else None
+                elif op == 0xFF and reg in (2, 3, 6): where = ea if kind == "R" else None
+                else: where = ea
+        out.append((kind, sz, role, where))
+    e = eu
+    te = 0
+    is_string = op in _STR
+    if op in (0xEB, 0xE9): e = 2
+    elif branch == "cond": te = 1
+    elif op == 0xE8: e = 4
+    elif op in (0xC2, 0xC3): e = 4
+    elif op in (0xCA, 0xCB): e = 5
+    elif op == 0xCF: e = 7
+    elif branch == "always": e = max(2, eu - 2)
+    elif is_string:
+        if rep: e = _REP_START + _REP_TURN[op]
+        elif op in (0xA4, 0xA5, 0xAA, 0xAB, 0xAC, 0xAD): e = eu - 1
+    if two: e += 2
+    return (len(code), e, te, tuple(out), branch, is_io, io_port, op, rep and is_string, op in _SLOW_FIRST)
+
+
+# an instruction on its way: [bytes, execute cycles, bus cycles of its data, jumps away, conditional, slow first,
+# executed]
+_N, _E, _DATA, _REDIR, _COND, _SLOW, _DONE = range(7)
+
 class V30MZTimer:
-    """Stateful drop-in cycle model for wsrun.py (default: A0h=87h, 60h=00h)."""
+    """Stateful cycle model (default: A0h=87h, 60h=00h). cost_m() for each instruction as it is run."""
     def __init__(self, rom_16bit=True, rom_wait=0, sram_wait=0, io_wait=0, q_size=8):
         self.rom_16bit = rom_16bit
         self.rom_wait = rom_wait
         self.sram_wait = sram_wait
         self.io_wait = io_wait
         self.q_size = q_size
+        self.dec = {}
         self.reset()
 
     def reset(self):
-        self.biu_t = self.eu_t = self.q = self.fetch_ip = 0
+        self.t = 0                 # cycles so far
+        self.t_ret = 0             # ... at the last return of cost_m
+        self.q = 0                 # bytes in the queue
+        self.fnext = 2             # bytes the next fetch brings
+        self.delay = 0             # cycles the bus unit stays off the fetches
+        self.bus_left = 0          # cycles left of the bus's access
+        self.bus_bytes = 0         # ... a fetch of that many bytes, 0: data
+        self.data_req = 0          # bus cycles the instruction executing still asks for
+        self.cur = None            # the instruction in the decoder
+        self.drem = 0
+        self.first_dec = True      # nothing decoded yet since the last jump
+        self.slot = None           # the decoded instruction
+        self.ex = None             # the instruction executing
+        self.erem = 0
+        self.edata = False         # its data not all done
+        self.after_jump = True
+        self.last = None           # the last instruction given
         self.expected_addr = None
-        self.pending_taken_eu = 0
         self.last_addr = None
-        self.dec = {}
+        self.rep_free = False      # a REP's turns went by: the next instruction was decoded meanwhile
+        self.cw, self.cwait = 2, 0
 
     def set_ports(self, port_a0=None, port_60=None):
         if port_a0 is not None:
@@ -248,84 +371,138 @@ class V30MZTimer:
         if top == 1: return 1, self.sram_wait
         return (2 if self.rom_16bit else 1), self.rom_wait
 
-    def _fetch_one(self, cw, cwait):
-        got = (1 if (self.fetch_ip & 1) else 2) if cw == 2 else 1
-        self.biu_t += 1 + cwait
-        self.q += got
-        self.fetch_ip = (self.fetch_ip + got) & 0xFFFF
-
-    def _fill_until(self, t, cw, cwait):
-        thresh = self.q_size - cw
-        while self.biu_t < t and self.q <= thresh:
-            self._fetch_one(cw, cwait)
-
     def _data_cycles(self, sz, seg, odd):
         dw, dwait = self._bus(seg)
         n = sz if dw == 1 else (2 if (sz == 2 and odd) else 1)
         return n * (1 + dwait)
 
+    def _run(self, until=None):
+        """Cycles until the decoder is free for the next instruction or, with one given, until that one has executed."""
+        t = self.t; q = self.q; fnext = self.fnext; delay = self.delay
+        bus_left = self.bus_left; bus_bytes = self.bus_bytes; data_req = self.data_req
+        cur = self.cur; drem = self.drem; first_dec = self.first_dec; slot = self.slot
+        ex = self.ex; erem = self.erem; edata = self.edata; after_jump = self.after_jump
+        cap = self.q_size; cw = self.cw; cwait = self.cwait
+        done = False
+        while True:
+            if until is None:
+                if cur is None and (slot is None or ex is None): break
+            elif done: break
+            # the execution unit takes the decoded instruction
+            if ex is None and slot is not None:
+                ex = slot; slot = None
+                erem = ex[_E]; data_req = ex[_DATA]; edata = data_req > 0
+                if after_jump:
+                    if ex[_SLOW]: erem += 1
+                    after_jump = False
+            # the bus: data first, then a fetch if the queue has room
+            if bus_left == 0:
+                if data_req:
+                    bus_left = data_req; bus_bytes = 0; data_req = 0
+                elif delay: delay -= 1
+                elif q + fnext <= cap:
+                    bus_left = 1 + cwait; bus_bytes = fnext if cw == 2 else 1; fnext = 2
+            # the decoder: 2 bytes a cycle, the first time after a jump only with 2 there
+            dec_done = False
+            if cur is not None and slot is None:
+                need = 2 if drem > 2 else drem
+                if q >= (2 if first_dec and cw == 2 else need):
+                    q -= need; drem -= need; first_dec = False
+                    dec_done = drem == 0
+            # the cycle's end
+            t += 1
+            if bus_left:
+                bus_left -= 1
+                if bus_left == 0:
+                    if bus_bytes: q += bus_bytes
+                    else: edata = False
+            if dec_done:
+                slot = cur; cur = None
+                if slot[_COND] and delay < 2: delay = 2
+            if ex is not None:
+                erem -= 1
+                if erem <= 0 and not edata and not data_req:
+                    if ex[_REDIR]:
+                        # (the jump: the queue emptied, a fetch on its way dropped)
+                        q = 0; slot = None; cur = None; first_dec = True; after_jump = True
+                        if bus_bytes: bus_left = 0
+                        fnext = 1 if (ex[_REDIR] & 1) else 2
+                        delay = 0
+                    if ex is until: done = True
+                    ex[_DONE] = True
+                    ex = None
+        self.t = t; self.q = q; self.fnext = fnext; self.delay = delay
+        self.bus_left = bus_left; self.bus_bytes = bus_bytes; self.data_req = data_req
+        self.cur = cur; self.drem = drem; self.first_dec = first_dec; self.slot = slot
+        self.ex = ex; self.erem = erem; self.edata = edata; self.after_jump = after_jump
+
     def cost_m(self, code, cx=1, first=True, addr=None, cs=0x4000,
-               ds=0x0000, es=0x0000, ss=0x0000, data_odd=False):
-        rep_more = addr is not None and addr == self.last_addr and not first
-        self.last_addr = addr
-        if rep_more:
-            # (another turn of a REP: nothing fetched, the queue goes on)
-            ip = self.fetch_ip
-        elif addr is not None:
-            ip = (addr - (cs << 4)) & 0xFFFF
-            if self.expected_addr is None or addr != self.expected_addr:
-                self.eu_t += self.pending_taken_eu
-                if self.biu_t > self.eu_t: self.eu_t = self.biu_t
-                else: self.biu_t = self.eu_t
-                self.q = 0
-                self.fetch_ip = ip
-        else:
-            ip = self.fetch_ip
-
-        self.pending_taken_eu = 0
-        t_before = self.eu_t
-        cw, cwait = self._bus(cs)
-        key = (code, first, cx == 0)
-        d = self.dec.get(key)
+               ds=0x0000, es=0x0000, ss=0x0000, data_odd=False, regs=None):
+        """The cycles gone by with this instruction given. regs(name): a register's value, for the words at odd
+        addresses (without it: data_odd for the operand's)."""
+        d = self.dec.get(code)
         if d is None:
-            d = self.dec[key] = decode_v30mz(code, cx, first)
-        ilen, eu_c, taken_eu, dops, branch, is_io, io_port = d
-
-        self._fill_until(self.eu_t, cw, cwait)
-        while self.q < ilen:
-            if self.biu_t < self.eu_t: self.biu_t = self.eu_t
-            self._fetch_one(cw, cwait)
-        self.q -= ilen
-        if self.biu_t > self.eu_t:
-            self.eu_t = self.biu_t
-
-        segs = {"DS": ds, "ES": es, "SS": ss, "CS": cs}
+            d = self.dec[code] = decode_pipe(code)
+        n, e, te, dops, branch, is_io, io_port, op, rep, slow = d
+        segs = None
+        data = 0
+        if dops:
+            for kind, sz, role, where in dops:
+                odd = False
+                if sz == 2 and where is not None:
+                    if regs is None: odd = data_odd
+                    elif where.__class__ is str: odd = regs(where) & 1
+                    else:
+                        a = where[1]
+                        for r in where[0]: a += regs(r)
+                        odd = a & 1
+                seg = ds if role == "DS" else (es if role == "ES" else (ss if role == "SS" else cs))
+                dc = self._data_cycles(sz, seg, odd)
+                data += dc + dc if kind == "RMW" else dc
         if is_io:
-            iw = self.io_wait if (io_port is None or io_port >= 0xC0) else 0
-            self._fill_until(self.eu_t, cw, cwait)
-            if self.biu_t < self.eu_t: self.biu_t = self.eu_t
-            self.biu_t += 1 + iw
-            self.eu_t = max(self.eu_t + eu_c + iw, self.biu_t)
-        elif dops:
-            self._fill_until(self.eu_t, cw, cwait)
-            if self.biu_t < self.eu_t: self.biu_t = self.eu_t
-            for kind, sz, srole in dops:
-                odd = data_odd if (sz == 2 and srole != "SS") else False
-                dc = self._data_cycles(sz, segs[srole], odd)
-                self.biu_t += (dc + dc) if kind == "RMW" else dc
-            self.eu_t = max(self.eu_t + eu_c, self.biu_t)
+            data += 1 + (self.io_wait if (io_port is None or io_port >= 0xC0) else 0)
+        last = self.last
+        if rep and last is not None and addr is not None and addr == self.last_addr and not first:
+            # another turn of a REP (with CX = 0: the way out, nothing): the turns after the first go by at once
+            if cx:
+                if not last[_DONE]: self._run(last)
+                self.t += _REP_TURN[op] if data <= _REP_TURN[op] else data
+                # (the bus is free for most of a turn: the queue fills)
+                room = self.q_size - self.q
+                if room >= 2: self.q += room & ~1
+                self.rep_free = True
+            c = self.t - self.t_ret; self.t_ret = self.t
+            return c, 0
+        if rep and cx == 0:
+            e = 5; data = 0        # REP with CX = 0: nothing done
+        if addr is not None:
+            jumped = self.expected_addr is None or addr != self.expected_addr
+            self.cw, self.cwait = self._bus(cs)
         else:
-            self.eu_t += eu_c
-
-        if branch == "always":
-            self.expected_addr = None
-            extra = 0
-        elif branch == "cond":
-            self.expected_addr = (addr + ilen) if addr is not None else None
-            self.pending_taken_eu = taken_eu
-            extra = taken_eu
+            jumped = False
+        if jumped and last is not None:
+            # the instruction before went somewhere else: a jump taken (or an interrupt)
+            if last[_COND]: last[_E] += last[_COND] - 1
+            last[_REDIR] = 2 | (addr & 1)
+            if not last[_DONE]:
+                self._run(last)
+            else:
+                # (already executed - after a REP's turns: the jump's effect now)
+                self.q = 0; self.slot = None; self.cur = None; self.first_dec = True; self.after_jump = True
+                self.fnext = 1 if (addr & 1) else 2; self.delay = 0
+                if self.bus_bytes: self.bus_left = 0
+            self.rep_free = False
+        rec = [n, e, data, 0, (1 + te) if branch == "cond" else 0, slow, False]
+        if self.rep_free and not jumped and self.q >= n and self.slot is None and self.cur is None:
+            # (decoded while the REP went on)
+            self.q -= n; self.slot = rec; self.first_dec = False
+            if rec[_COND] and self.delay < 2: self.delay = 2
         else:
-            self.expected_addr = (addr + len(code)) if addr is not None else None
-            extra = 0
-
-        return (self.eu_t - t_before), extra
+            self.cur = rec; self.drem = n
+        self.rep_free = False
+        self.last = rec
+        self.last_addr = addr
+        self.expected_addr = None if (addr is None or branch == "always") else addr + n
+        self._run()
+        c = self.t - self.t_ret; self.t_ret = self.t
+        return c, 0

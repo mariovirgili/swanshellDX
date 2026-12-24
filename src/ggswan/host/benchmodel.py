@@ -6,27 +6,26 @@ two ways of counting cycles give it, next to what the console took.
 The tests are read from ws/drc_rt.c (the lines T("NAME", es, copies, bytes))
 and each loop is built as drc_rt_bench_full builds it and run by Unicorn,
 every instruction given to
-  - v30mz_timer.py (wsrun.py with WSRUN_HW=1): the prefetch queue and the
-    bus shared by code and data, and
-  - cost_hw (wsrun.py with WSRUN_HW=old, gbrun.py with GBRUN_HW=1)
+  - v30mz_timer.py (wsrun.py with WSRUN_HW=1, gbrun.py with GBRUN_HW=1): the
+    fetches, the decoder and the execution a cycle at a time, and
+  - cost_hw (WSRUN_HW=old, GBRUN_HW=old): a sum by instruction
 as wsrun.py gives it to them. Both tell a jump taken by the address the next
 instruction is at, and the bench's jumps go to the next instruction: here
 the flags say whether one was taken.
 
 Printed: for each test the cycles of one body - (the loop's cycles a turn
 less the loop's own, the test EMPTY) / copies - by the console, by each
-model, and the model's as a share of the console's.
+model, and the model's as a share of the console's. host/BENCH-520.TXT is
+the console's file of 2026-12-24 (a WonderSwan Color with nileswan), which
+v30mz_timer.py was fitted to: benchmodel.py host/BENCH-520.TXT is its check.
 
-usage: benchmodel.py [BENCH.TXT] [-t turns] [-o]
+usage: benchmodel.py [BENCH.TXT] [-t turns]
        -t: turns of each loop run here (40; MIX, whose way depends on what
            it counts, is run for all of the console's turns)
-       -o: tell v30mz_timer.py which words are at odd addresses (wsrun.py
-           does not: it cannot from the instruction alone)
 """
 import os, re, struct, sys
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_CODE
 from unicorn.x86_const import *
-import capstone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -41,12 +40,10 @@ cost_hw = _ns['cost_hw']
 
 args = [a for a in sys.argv[1:]]
 TURNS = 40
-ODD = False
 FILE = None
 while args:
     a = args.pop(0)
     if a == '-t': TURNS = int(args.pop(0))
-    elif a == '-o': ODD = True
     else: FILE = a
 
 def tests():
@@ -81,28 +78,8 @@ def jcc_taken(op, fl, cx):
     t = (of, cf, zf, cf | zf, sf, pf, sf ^ of, zf | (sf ^ of))[(op >> 1) & 7]
     return bool(t) != bool(op & 1)
 
-_md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_16)
-_md.detail = True
-_owd = {}
-def odd_word(uc, code):
-    """does the instruction read or write a word at an odd address (its operands'; not the stack's own)"""
-    d = _owd.get(code)
-    if d is None:
-        d = []
-        if code[0] != 0x8D:
-            for ins in _md.disasm(code, 0):
-                for o in ins.operands:
-                    if o.type == capstone.x86.X86_OP_MEM and o.size == 2:
-                        d.append((ins.reg_name(o.mem.base) if o.mem.base else None,
-                                  ins.reg_name(o.mem.index) if o.mem.index else None, o.mem.disp))
-                break
-        _owd[code] = d
-    for b, x, disp in d:
-        ea = disp
-        if b: ea += uc.reg_read(globals()['UC_X86_REG_' + b.upper()])
-        if x: ea += uc.reg_read(globals()['UC_X86_REG_' + x.upper()])
-        if ea & 1: return True
-    return False
+_REG = {'AX': UC_X86_REG_AX, 'BX': UC_X86_REG_BX, 'CX': UC_X86_REG_CX, 'DX': UC_X86_REG_DX,
+        'SI': UC_X86_REG_SI, 'DI': UC_X86_REG_DI, 'BP': UC_X86_REG_BP, 'SP': UC_X86_REG_SP}
 
 def run(es_seg, copies, body, n):
     """the loop's cycles a turn by each model: (timer, cost_hw), from the start of the ninth turn to the start of the last"""
@@ -118,6 +95,7 @@ def run(es_seg, copies, body, n):
     T = v30mz_timer.V30MZTimer(rom_16bit=True, rom_wait=0, sram_wait=0, io_wait=0)
     st = {'t': 0.0, 'h': 0.0, 'jst': [0, 0, 0, 0], 'last': None, 'taken': False, 'turn': 0, 'mark': None, 'end': None}
     skip = min(8, max(1, n // 4))
+    regs = lambda r: uc.reg_read(_REG[r])
     def h(uc, addr, size, ud):
         if addr == 0x100:
             uc.emu_stop(); return
@@ -131,10 +109,8 @@ def run(es_seg, copies, body, n):
         jst = st['jst']
         # (v30mz_timer.py)
         if st['taken']: T.expected_addr = None
-        kw = {}
-        if ODD and odd_word(uc, codeb): kw['data_odd'] = True
         c, ex = T.cost_m(codeb, cx, first, addr=addr, cs=0, ds=uc.reg_read(UC_X86_REG_DS),
-                         es=uc.reg_read(UC_X86_REG_ES), ss=uc.reg_read(UC_X86_REG_SS), **kw)
+                         es=uc.reg_read(UC_X86_REG_ES), ss=uc.reg_read(UC_X86_REG_SS), regs=regs)
         st['t'] += c
         # (cost_hw, as wsrun.py's h_code uses it)
         c, ex, fl = cost_hw(codeb, cx, first)

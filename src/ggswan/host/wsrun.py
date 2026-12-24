@@ -603,13 +603,18 @@ KEYOFF = 0x74 if 'act_sq' in syms else 0x6C
 trail = collections.deque(maxlen=40)
 jst = [0, 0, 0, 0]   # taken-jump extra, the address after it, the last address, a jump
 # WSRUN_HW=1: the cycles as the console takes them (v30mz_timer.py: the
-# prefetch queue and the bus shared by code and data, checked on the
-# console with BUSTEST); WSRUN_HW=old: the estimate before it (cost_hw)
+# fetches, the decoder and the execution a cycle at a time, fitted to
+# ggswan's long bench on the console - patch 521; benchmodel.py is its
+# check); WSRUN_HW=old: the estimate before it (cost_hw: a sum by
+# instruction, 6% short on that bench)
 HW = os.environ.get('WSRUN_HW')
 if HW and HW != 'old':
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import v30mz_timer
     TIMER = v30mz_timer.V30MZTimer(rom_16bit=True, rom_wait=0, sram_wait=1 if os.environ.get('WSRUN_SLOWSRAM') else 0, io_wait=0)   # (WSRUN_SLOWSRAM=1: port 60h 0Ah)
+    _TREG = {'AX': UC_X86_REG_AX, 'BX': UC_X86_REG_BX, 'CX': UC_X86_REG_CX, 'DX': UC_X86_REG_DX,
+             'SI': UC_X86_REG_SI, 'DI': UC_X86_REG_DI, 'BP': UC_X86_REG_BP, 'SP': UC_X86_REG_SP}
+    _treg = lambda r: uc.reg_read(_TREG[r])     # (a register for the model: the words at odd addresses)
 WATCH = dict((syms[n], n) for n in os.environ.get('WSRUN_WATCH', '').split(',') if n and n in syms)
 long_n = collections.Counter(); long_max = collections.Counter(); rep_run = [0, 0]
 LONGX = os.environ.get('WSRUN_LONGX'); long_hist = collections.Counter()   # (WSRUN_LONGX=1: those REPs by length and frame)
@@ -763,7 +768,7 @@ def h_code(uc, addr, size, ud):
     elif HW and HW != 'old':
         c, ex = TIMER.cost_m(bytes(uc.mem_read(addr, size)), uc.reg_read(UC_X86_REG_CX), jst[2] != addr, addr=addr,
                              cs=uc.reg_read(UC_X86_REG_CS), ds=uc.reg_read(UC_X86_REG_DS),
-                             es=uc.reg_read(UC_X86_REG_ES), ss=uc.reg_read(UC_X86_REG_SS))
+                             es=uc.reg_read(UC_X86_REG_ES), ss=uc.reg_read(UC_X86_REG_SS), regs=_treg)
         jst[2] = addr
     elif HW:
         c, ex, fl = cost_hw(bytes(uc.mem_read(addr, size)), uc.reg_read(UC_X86_REG_CX), jst[2] != addr)
