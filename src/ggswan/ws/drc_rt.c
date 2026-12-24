@@ -2925,6 +2925,219 @@ void drc_rt_bench(uint16_t *out) {
     for (uint8_t i = 0; i < 6; i++)
         r[2 + i] = out[i];
 }
+
+#ifdef DRC_BENCH_FULL
+// The long bench (ggswan, X3 held at the start; patch 520): what the
+// instructions of today's translated code cost on the console, to set the
+// simulator's cycles by (host/v30mz_timer.py, wsrun.py's cost_hw).
+// host/benchmodel.py reads this table, builds the same loops and gives what
+// each of the two says, next to the console's lines.
+//
+// A test is a body copied `copies` times in a loop that runs DRC_BENCH_N
+// times with the interrupts off, in the internal RAM, timed in lines by the
+// HBlank timer as bench_time does: lines * 256 / DRC_BENCH_N = copies * the
+// body's cycles + the loop's own (dec cx; jz; jmp near - the test EMPTY).
+// The loop starts at an even address (E422h). In it: BX = SI = BP = E7E0h
+// and DI = E7C0h - the scratch, IRAM E7C0h-E7FFh, cleared before each test -
+// AX = DX = 0, DS = SS = the internal RAM, ES by the test (0: the internal
+// RAM, 1: the cartridge's RAM window, 1000h, 2: its ROM window 0, 2000h,
+// 3: the linear area, DRC_CODE_SEG; read only). A body leaves the stack, CX
+// and the direction flag as it found them, and writes to the scratch alone.
+#define BENCH_BODY 24
+#define BENCH_SCRATCH 0xE7C0u
+typedef struct {
+    char name[DRC_BENCH_NAME];
+    uint8_t es, copies, len;
+    uint8_t body[BENCH_BODY];
+} bench_test_t;
+#define T(nm, es, copies, ...) { nm, es, copies, sizeof((uint8_t[]) { __VA_ARGS__ }), { __VA_ARGS__ } },
+static const bench_test_t __far bench_tests[] = {
+    T("EMPTY",  0,   0, 0x90)                                   // the loop alone
+    // registers
+    T("NOP",    0, 128, 0x90)
+    T("MOVRR",  0,  64, 0x89, 0xD8)                             // mov ax, bx
+    T("MOVR8",  0,  64, 0x88, 0xC4)                             // mov ah, al
+    T("MOVI8",  0,  64, 0xB0, 0x12)                             // mov al, 12h
+    T("MOVI16", 0,  64, 0xB8, 0x34, 0x12)                       // mov ax, 1234h
+    T("ADDRR",  0,  64, 0x01, 0xD8)                             // add ax, bx
+    T("ADDRI8", 0,  64, 0x83, 0xC0, 0x01)                       // add ax, 1
+    T("CMPRI8", 0,  64, 0x3C, 0x05)                             // cmp al, 5
+    T("CMPR16", 0,  64, 0x81, 0xFF, 0x00, 0x20)                 // cmp di, 2000h
+    T("ANDR16", 0,  64, 0x81, 0xE7, 0xFF, 0x03)                 // and di, 3FFh
+    T("ANDRI8", 0,  64, 0x80, 0xE4, 0xC5)                       // and ah, C5h
+    T("INCR16", 0, 128, 0x40)                                   // inc ax
+    T("INCR8",  0,  64, 0xFE, 0xC0)                             // inc al
+    T("XCHG8",  0,  64, 0x86, 0xE0)                             // xchg ah, al
+    T("CBW",    0, 128, 0x98)
+    T("LAHF",   0, 128, 0x9F)
+    T("SAHF",   0, 128, 0x9E)
+    T("SHL1",   0,  64, 0xD1, 0xE0)                             // shl ax, 1
+    T("SHL4",   0,  64, 0xC1, 0xE0, 0x04)                       // shl ax, 4
+    T("ROL4",   0,  64, 0xC1, 0xC6, 0x04)                       // rol si, 4
+    T("ROL7",   0,  64, 0xC1, 0xC7, 0x07)                       // rol di, 7
+    T("MUL8",   0,  64, 0xF6, 0xE3)                             // mul bl
+    T("LEA8",   0,  64, 0x8D, 0x47, 0x01)                       // lea ax, [bx + 1]
+    T("LEA16",  0,  64, 0x8D, 0xBC, 0x00, 0x20)                 // lea di, [si + 2000h]
+    T("LEABP",  0,  32, 0x8D, 0x6E, 0xFE, 0x8D, 0x6E, 0x02)     // lea bp, [bp - 2]; lea bp, [bp + 2]
+    // a byte or a word read
+    T("RDB",    0,  64, 0x8A, 0x07)                             // mov al, [bx]
+    T("RDBD8",  0,  64, 0x8A, 0x47, 0x01)                       // mov al, [bx + 1]
+    T("RDBD16", 0,  64, 0x8A, 0x85, 0x00, 0x00)                 // mov al, [di + 0000h]
+    T("RDBX",   0,  64, 0x8A, 0x00)                             // mov al, [bx + si]
+    T("RDBSS",  0,  64, 0x8A, 0x46, 0x00)                       // mov al, [bp + 0]
+    T("RDBM",   0,  64, 0xA0, 0xE0, 0xE7)                       // mov al, [E7E0h]
+    T("XLAT",   0, 128, 0xD7)                                   // xlat
+    T("RDW",    0,  64, 0x8B, 0x07)                             // mov ax, [bx]
+    T("RDWO",   0,  64, 0x8B, 0x47, 0x01)                       // mov ax, [bx + 1]: the word at an odd address
+    T("RDWM",   0,  64, 0x8B, 0x36, 0xE0, 0xE7)                 // mov si, [E7E0h]
+    T("RDWMO",  0,  64, 0x8B, 0x36, 0xE1, 0xE7)                 // mov si, [E7E1h]
+    T("RDWBP",  0,  64, 0x8B, 0xB6, 0x00, 0x00)                 // mov si, [bp + 0000h]
+    T("RDWBPO", 0,  64, 0x8B, 0xB6, 0x01, 0x00)                 // mov si, [bp + 0001h]
+    // written
+    T("WRB",    0,  64, 0x88, 0x07)                             // mov [bx], al
+    T("WRBM",   0,  64, 0xA2, 0xE0, 0xE7)                       // mov [E7E0h], al
+    T("WRW",    0,  64, 0x89, 0x07)                             // mov [bx], ax
+    T("WRWO",   0,  64, 0x89, 0x47, 0x01)                       // mov [bx + 1], ax
+    T("WRWM",   0,  64, 0xA3, 0xE0, 0xE7)                       // mov [E7E0h], ax
+    T("WRWBP",  0,  64, 0x89, 0x86, 0x00, 0x00)                 // mov [bp + 0000h], ax
+    T("WRWBPO", 0,  64, 0x89, 0x86, 0x01, 0x00)                 // mov [bp + 0001h], ax
+    T("WRIB",   0,  32, 0xC6, 0x06, 0xE0, 0xE7, 0x01)           // mov byte [E7E0h], 1
+    T("WRIW",   0,  32, 0xC7, 0x06, 0xE0, 0xE7, 0x34, 0x12)     // mov word [E7E0h], 1234h
+    T("WRIWBP", 0,  32, 0xC7, 0x86, 0x00, 0x00, 0x89, 0x99)     // mov word [bp + 0000h], 9989h
+    T("WRIWBO", 0,  32, 0xC7, 0x86, 0x01, 0x00, 0x89, 0x99)     // mov word [bp + 0001h], 9989h
+    // read and used, read and written
+    T("ADDRM",  0,  64, 0x02, 0x07)                             // add al, [bx]
+    T("CMPRM",  0,  64, 0x3B, 0x36, 0xE0, 0xE7)                 // cmp si, [E7E0h]
+    T("CMPMIB", 0,  32, 0x80, 0x3E, 0xE0, 0xE7, 0x03)           // cmp byte [E7E0h], 3
+    T("CMPMIW", 0,  32, 0x81, 0x3E, 0xE0, 0xE7, 0x34, 0x12)     // cmp word [E7E0h], 1234h
+    T("TSTMIB", 0,  32, 0xF6, 0x06, 0xE0, 0xE7, 0x0B)           // test byte [E7E0h], 0Bh
+    T("ADDMR",  0,  64, 0x00, 0x07)                             // add [bx], al
+    T("ADDMRW", 0,  64, 0x01, 0x07)                             // add [bx], ax
+    T("ADDMW",  0,  64, 0x01, 0x0E, 0xE2, 0xE7)                 // add [E7E2h], cx
+    T("INCMB",  0,  64, 0xFE, 0x06, 0xE0, 0xE7)                 // inc byte [E7E0h]
+    T("INCMW",  0,  64, 0xFF, 0x06, 0xE0, 0xE7)                 // inc word [E7E0h]
+    T("SUBMIW", 0,  32, 0x83, 0x2E, 0xE2, 0xE7, 0x05)           // sub word [E7E2h], 5
+    T("ORMIB",  0,  32, 0x80, 0x0E, 0xE0, 0xE7, 0x01)           // or byte [E7E0h], 1
+    // the segment registers, and what is read through ES
+    T("MOVESR", 0,  64, 0x8E, 0xC0)                             // mov es, ax
+    T("MOVESM", 0,  64, 0x8E, 0x06, 0xE4, 0xE7)                 // mov es, [E7E4h]
+    T("PSHPES", 0,  64, 0x06, 0x07)                             // push es; pop es
+    T("LESBP",  0,  64, 0xC4, 0x5E, 0x00)                       // les bx, [bp + 0]
+    T("SSRDB",  0,  64, 0x36, 0x8A, 0x07)                       // mov al, ss:[bx]
+    T("ESRDB0", 0,  64, 0x26, 0x8A, 0x07)                       // mov al, es:[bx]: the internal RAM
+    T("ESRDB1", 1,  64, 0x26, 0x8A, 0x07)                       // the cartridge's RAM window
+    T("ESRDB2", 2,  64, 0x26, 0x8A, 0x07)                       // its ROM window 0
+    T("ESRDB3", 3,  64, 0x26, 0x8A, 0x07)                       // the linear area
+    T("ESRDW2", 2,  64, 0x26, 0x8B, 0x07)                       // mov ax, es:[bx]: the ROM window 0
+    T("ESRDW3", 3,  64, 0x26, 0x8B, 0x07)                       // the linear area
+    T("ESWRB0", 0,  64, 0x26, 0x88, 0x07)                       // mov es:[bx], al: the internal RAM
+    // the stack
+    T("PSHPOP", 0,  64, 0x50, 0x58)                             // push ax; pop ax
+    T("PUSHA",  0,  64, 0x60, 0x61)                             // pusha; popa
+    T("PUSHF",  0,  64, 0x9C, 0x9D)                             // pushf; popf
+    T("FRAME",  0,  64, 0x55, 0x89, 0xE5, 0x5D)                 // push bp; mov bp, sp; pop bp
+    T("CALLR",  0,  32, 0xE8, 0x02, 0x00, 0xEB, 0x01, 0xC3)     // call f; jmp over; f: ret
+    T("CALLF",  0,  32, 0x0E, 0xE8, 0x02, 0x00, 0xEB, 0x01, 0xCB)   // push cs; call f; jmp over; f: retf
+    // jumps (bodies of four bytes: where each lands is the same in every copy)
+    T("CLC",    0, 128, 0xF8)
+    T("JNT",    0,  64, 0x90, 0xF8, 0x72, 0x00)                 // nop; clc; jc: not taken
+    T("JTE",    0,  64, 0x90, 0xF9, 0x72, 0x00)                 // nop; stc; jc: taken, to an even address
+    T("JTO",    0,  64, 0xF9, 0x72, 0x00, 0x90)                 // stc; jc: taken, to an odd address; nop
+    T("JMP8E",  0,  64, 0xEB, 0x02, 0x90, 0x90)                 // jmp short to an even address
+    T("JMP8O",  0,  64, 0xEB, 0x01, 0x90, 0x90)                 // jmp short to an odd address; nop
+    T("JMP16E", 0,  64, 0xE9, 0x01, 0x00, 0x90)                 // jmp near to an even address
+    T("JMP16O", 0,  64, 0xE9, 0x00, 0x00, 0x90)                 // jmp near to an odd address; nop
+    // the string instructions (STR0, STR1: what is around them)
+    T("STR0",   0,  16, 0x51, 0xB9, 0x10, 0x00, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0x59)               // push cx; mov cx, 16; mov si, E7E0h; mov di, E7C0h; pop cx
+    T("MOVSB",  0,  16, 0x51, 0xB9, 0x10, 0x00, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0xF3, 0xA4, 0x59)   // ... rep movsb before the pop: 16 bytes
+    T("MOVSW",  0,  16, 0x51, 0xB9, 0x08, 0x00, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0xF3, 0xA5, 0x59)   // rep movsw: 8 words
+    T("STOSB",  0,  16, 0x51, 0xB9, 0x10, 0x00, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0xF3, 0xAA, 0x59)   // rep stosb: 16 bytes
+    T("STOSW",  0,  16, 0x51, 0xB9, 0x08, 0x00, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0xF3, 0xAB, 0x59)   // rep stosw: 8 words
+    T("STR1",   0,  32, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0x90)   // mov si, E7E0h; mov di, E7C0h; nop
+    T("MOVSB1", 0,  32, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0xA4)   // ... movsb
+    T("LODSB1", 0,  32, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0xAC)   // ... lodsb
+    T("STOSB1", 0,  32, 0xBE, 0xE0, 0xE7, 0xBF, 0xC0, 0xE7, 0xAA)   // ... stosb
+    // a port
+    T("INLINE", 0,  64, 0xE4, 0x02)                             // in al, 02h
+    // as the translator writes them. MIX: patch 162's (add bx, dx; mov al,
+    // [bx]; mov [E7F0h], al; sub word [E7F2h], 5; jle; mov ah, al). ORLAHF:
+    // the flags of a byte (or al, al; lahf; and ah, C5h). ZRD: a byte of the
+    // Z80's memory by the table of its pages (mov si, bx; rol si, 4; and si,
+    // 0Eh; mov es, [si + table]; mov al, es:[bx]). ZRDF: one of its RAM (lea
+    // di, [si + 2000h]; cmp di, 2000h; jae; and di, 3FFh; mov al, [di +
+    // E400h]). ZRDS: the way round that one (push es; mov di, si; rol di, 7;
+    // and di, 7Eh; mov es, [di + table]; mov al, es:[si]; pop es). ZPUSH: a
+    // PUSH (lea bp, [bp - 2]; mov [bp + 0000h], ax; lea bp, [bp + 2] to come
+    // back), ZPUSHO: at an odd address, as the ColecoVision's stack is.
+    // ZCALL: a CALL and its RET (lea bp, [bp - 2]; mov word [bp + 0000h],
+    // 9989h; mov si, [bp + 0000h]; lea bp, [bp + 2]; cmp si, 9989h; je),
+    // ZCALLO: at an odd address. CYCLE: the cycles counted at a block's end
+    // (mov word [E7E2h], 4000h for it not to run out; sub word [E7E2h], 7Bh;
+    // jle).
+    T("MIX",    0,  16, 0x01, 0xD3, 0x8A, 0x07, 0xA2, 0xF0, 0xE7, 0x83, 0x2E, 0xF2, 0xE7, 0x05, 0x7E, 0x00, 0x88, 0xC4)
+    T("ORLAHF", 0,  32, 0x08, 0xC0, 0x9F, 0x80, 0xE4, 0xC5)
+    T("ZRD",    0,  16, 0x89, 0xDE, 0xC1, 0xC6, 0x04, 0x83, 0xE6, 0x0E, 0x8E, 0x84, 0xD6, 0xE7, 0x26, 0x8A, 0x07)
+    T("ZRDF",   0,  16, 0x8D, 0xBC, 0x00, 0x20, 0x81, 0xFF, 0x00, 0x20, 0x73, 0x00, 0x81, 0xE7, 0xFF, 0x03, 0x8A, 0x85, 0x00, 0xE4)
+    T("ZRDS",   0,  16, 0x06, 0x89, 0xF7, 0xC1, 0xC7, 0x07, 0x83, 0xE7, 0x7E, 0x8E, 0x85, 0x72, 0xE7, 0x26, 0x8A, 0x04, 0x07)
+    T("ZPUSH",  0,  16, 0x8D, 0x6E, 0xFE, 0x89, 0x86, 0x00, 0x00, 0x8D, 0x6E, 0x02)
+    T("ZPUSHO", 0,  16, 0x8D, 0x6E, 0xFE, 0x89, 0x86, 0x01, 0x00, 0x8D, 0x6E, 0x02)
+    T("ZCALL",  0,  16, 0x8D, 0x6E, 0xFE, 0xC7, 0x86, 0x00, 0x00, 0x89, 0x99, 0x8B, 0xB6, 0x00, 0x00, 0x8D, 0x6E, 0x02, 0x81, 0xFE, 0x89, 0x99, 0x74, 0x00)
+    T("ZCALLO", 0,  16, 0x8D, 0x6E, 0xFE, 0xC7, 0x86, 0x01, 0x00, 0x89, 0x99, 0x8B, 0xB6, 0x01, 0x00, 0x8D, 0x6E, 0x02, 0x81, 0xFE, 0x89, 0x99, 0x74, 0x00)
+    T("CYCLE",  0,  16, 0xC7, 0x06, 0xE2, 0xE7, 0x00, 0x40, 0x83, 0x2E, 0xE2, 0xE7, 0x7B, 0x7E, 0x00)
+};
+#undef T
+#define BENCH_TESTS (sizeof(bench_tests) / sizeof(bench_tests[0]))
+_Static_assert(BENCH_TESTS <= DRC_BENCH_MAX, "DRC_BENCH_MAX is too small");
+
+void drc_rt_bench_test(uint8_t i, char *name, uint8_t *es, uint8_t *copies, uint8_t *len) {
+    const bench_test_t __far *t = &bench_tests[i];
+    for (uint8_t k = 0; k < DRC_BENCH_NAME; k++)
+        name[k] = t->name[k];
+    *es = t->es;
+    *copies = t->copies;
+    *len = t->len;
+}
+
+uint8_t drc_rt_bench_full(uint16_t *out) {
+    static const uint16_t es_seg[4] = { 0x0000, 0x1000, 0x2000, DRC_CODE_SEG };
+    for (uint8_t i = 0; i < BENCH_TESTS; i++) {
+        const bench_test_t __far *t = &bench_tests[i];
+        uint8_t *p = (uint8_t*) BENCH_IRAM;
+        uint16_t seg = es_seg[t->es & 3];
+        out[i] = 0;
+        // (the bodies and the loop's end stay under the scratch)
+        if ((uint16_t) t->copies * t->len > BENCH_SCRATCH - BENCH_IRAM - 34 - 15)
+            continue;
+        *p++ = 0x50; *p++ = 0x53; *p++ = 0x51; *p++ = 0x52;   // push ax, bx, cx, dx
+        *p++ = 0x56; *p++ = 0x57; *p++ = 0x55; *p++ = 0x06;   // push si, di, bp, es
+        *p++ = 0xB8; *p++ = (uint8_t) seg; *p++ = seg >> 8;   // mov ax, the test's ES
+        *p++ = 0x8E; *p++ = 0xC0;                             // mov es, ax
+        *p++ = 0xBB; *p++ = 0xE0; *p++ = 0xE7;                // mov bx, E7E0h
+        *p++ = 0xBE; *p++ = 0xE0; *p++ = 0xE7;                // mov si, E7E0h
+        *p++ = 0xBF; *p++ = 0xC0; *p++ = 0xE7;                // mov di, E7C0h
+        *p++ = 0xBD; *p++ = 0xE0; *p++ = 0xE7;                // mov bp, E7E0h
+        *p++ = 0x31; *p++ = 0xC0;                             // xor ax, ax
+        *p++ = 0x31; *p++ = 0xD2;                             // xor dx, dx
+        *p++ = 0xFC;                                          // cld
+        *p++ = 0x90;                                          // (the loop at an even address)
+        *p++ = 0xB9; *p++ = (uint8_t) DRC_BENCH_N; *p++ = DRC_BENCH_N >> 8;   // mov cx, the turns
+        uint8_t *loop = p;
+        for (uint8_t c = 0; c < t->copies; c++)
+            for (uint8_t j = 0; j < t->len; j++)
+                *p++ = t->body[j];
+        *p++ = 0x49;                                          // dec cx
+        *p++ = 0x74; *p++ = 3;                                // jz done
+        uint16_t rel = (uint16_t) (loop - (p + 3));
+        *p++ = 0xE9; *p++ = (uint8_t) rel; *p++ = rel >> 8;   // jmp loop
+        *p++ = 0x07; *p++ = 0x5D; *p++ = 0x5F; *p++ = 0x5E;   // done: pop es, bp, di, si
+        *p++ = 0x5A; *p++ = 0x59; *p++ = 0x5B; *p++ = 0x58;   // pop dx, cx, bx, ax
+        *p++ = 0xCB;                                          // retf
+        memset((uint8_t*) BENCH_SCRATCH, 0, 64);
+        out[i] = bench_time(0x0000, BENCH_IRAM);
+    }
+    return BENCH_TESTS;
+}
+#endif
 #endif
 
 /* === Self-check (diagnostics): every block is also run by the interpreter === */

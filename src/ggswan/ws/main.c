@@ -6257,6 +6257,83 @@ static void pf_write(void) {
     put_value(3, 0, ok ? 'P' : 'E', k);
 }
 
+#ifdef DRC_BENCH_FULL
+static void bench_wait_a(void) {
+    while (ws_keypad_scan() & WS_KEY_A) {}
+    while (!(ws_keypad_scan() & WS_KEY_A)) {}
+}
+
+// X3 (X down) held at the start, ggswan: the long bench (drc_rt.c), about
+// twenty seconds. Its lines go to /NILESWAN/BENCH.TXT - "patch N", "bench
+// turns N", then "name es copies bytes lines" for each test - and, when the
+// file could not be written, to the screen, fourteen tests at a time.
+static void bench_full(void) {
+    static const char path[] = "/NILESWAN/BENCH.TXT";
+    uint16_t r[DRC_BENCH_MAX];
+    memset(map2, 0, MAP_SIZE);
+    text_y = 1;
+    text_print("BENCH: 20 SECONDS");
+    uint8_t n = drc_rt_bench_full(r);
+    cfg_io_begin();
+    uint8_t ok = f_open(&cfg_fp, path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
+    if (ok) {
+        // (i: -2 the patch, -1 the turns, then the tests)
+        for (int16_t i = -2; i < n; i++) {
+            char line[40];
+            uint8_t len = 0;
+            uint16_t v[4];
+            uint8_t nv = 1;
+            if (i < 0) {
+                const char *t = i == -2 ? "patch" : "bench turns";
+                while (*t) line[len++] = *t++;
+                v[0] = i == -2 ? GGSWAN_PATCH : DRC_BENCH_N;
+            } else {
+                char name[DRC_BENCH_NAME];
+                uint8_t es, copies, bytes;
+                drc_rt_bench_test((uint8_t) i, name, &es, &copies, &bytes);
+                for (uint8_t k = 0; k < DRC_BENCH_NAME && name[k]; k++) line[len++] = name[k];
+                v[0] = es; v[1] = copies; v[2] = bytes; v[3] = r[i];
+                nv = 4;
+            }
+            for (uint8_t k = 0; k < nv; k++) {
+                char d[6];
+                uint8_t c = 0;
+                uint16_t x = v[k];
+                line[len++] = ' ';
+                do { d[c++] = (char) ('0' + x % 10); x /= 10; } while (x);
+                while (c) line[len++] = d[--c];
+            }
+            line[len++] = '\r';
+            line[len++] = '\n';
+            UINT bw;
+            if (f_write(&cfg_fp, line, len, &bw) != FR_OK || bw != len)
+                ok = 0;
+        }
+        if (f_close(&cfg_fp) != FR_OK) ok = 0;
+    }
+    cfg_io_end();
+    memset(map2, 0, MAP_SIZE);
+    text_y = 1;
+    text_hex("BENCH TESTS", n);
+    text_print(ok ? "/NILESWAN/BENCH.TXT" : "BENCH.TXT NOT WRITTEN");
+    text_print(ok ? "WRITTEN" : "A: THE LINES HERE");
+    text_print("PRESS A");
+    bench_wait_a();
+    for (uint8_t i = 0; !ok && i < n; ) {
+        memset(map2, 0, MAP_SIZE);
+        text_y = 1;
+        for (uint8_t k = 0; k < 14 && i < n; k++, i++) {
+            char name[DRC_BENCH_NAME];
+            uint8_t es, copies, bytes;
+            drc_rt_bench_test(i, name, &es, &copies, &bytes);
+            text_hex(name, r[i]);
+        }
+        text_print("PRESS A");
+        bench_wait_a();
+    }
+}
+#endif
+
 int main(void) {
     // The bootstub hides the nileswan registers and powers the TF card off
     // before starting a plugin: turn them back on. Bank masks: keep the ROM
@@ -6479,6 +6556,11 @@ int main(void) {
         if (bad)
             fail("BANK TEST", bad);
         // X3 (X down) held: time the same code in IRAM and in PSRAM
+        // (ggswan: the long bench, written to the card)
+#ifdef DRC_BENCH_FULL
+        if (ws_keypad_scan() & WS_KEY_X3)
+            bench_full();
+#else
         if (ws_keypad_scan() & WS_KEY_X3) {
             uint16_t r[6];
             drc_rt_bench(r);
@@ -6494,6 +6576,7 @@ int main(void) {
             text_print("PRESS A");
             while (!(ws_keypad_scan() & WS_KEY_A)) {}
         }
+#endif
 #ifndef GGSWAN_SF_INTERP   // (sfswan, a test build: the interpreter only)
         gg_cpu_run = drc_z80_run;
         gg_cpu_left = drc_cycles_left;

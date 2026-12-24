@@ -283,6 +283,12 @@ PCSYM = syms['z80'] + 22   # z80.pc
 # X1-X4, 100-800 Y1-Y4): what main.c's read_keys does with them (sfswan's
 # keyboard on the screen)
 WS_KEYS = dict((int(x.split(':')[0]), int(x.split(':')[1], 16)) for x in os.environ.get('WSRUN_WSKEYS', '').split(',') if x)
+# WSRUN_STARTKEYS="reads:hex,reads:hex": the keys while the plugin starts
+# (frame 0, where no frame goes by to change them), from that many reads of
+# the keypad's port on - three a scan: "0:040,60:004" is X3 held, then A
+# (ggswan's long bench and the A it waits for after it)
+START_KEYS = sorted((int(x.split(':')[0]), int(x.split(':')[1], 16)) for x in os.environ.get('WSRUN_STARTKEYS', '').split(',') if x)
+kp_reads = [0]
 fail_in = [0]
 ws_keys = [WS_KEYS.get(0, 0)]   # (frame 0: held while the plugin starts)
 def h_in(uc, port, size, ud):
@@ -290,17 +296,35 @@ def h_in(uc, port, size, ud):
     if port == 0xB5:
         # the keypad, a group at a time (ws_keypad_scan): WSRUN_WSKEYS
         k, g = ws_keys[0], ports[0xB5]
+        if START_KEYS and st['frame'] == 0:
+            for n0, v0 in START_KEYS:
+                if kp_reads[0] >= n0: k = v0
+            kp_reads[0] += 1
         if fail_in[0]:
             # (WSRUN_FAILGO: no key for 30 reads, then A)
             fail_in[0] += 1; k = 0x004 if fail_in[0] > 90 else 0
         return (g & 0xF0) | ((k >> 8) & 15 if g & 0x10 else 0) | ((k >> 4) & 15 if g & 0x20 else 0) | (k & 15 if g & 0x40 else 0)
+    if port == 0xA8:
+        # (the HBlank timer's counter, a line of 256 cycles each: what
+        # drc_rt.c's bench counts its lines with. Stopped, it keeps its
+        # value - the bench reads it after stopping it, the compiler's
+        # order)
+        v = max(0, hbl_t[1] - (int(st['cyc'] // 256) - hbl_t[0])) if ports[0xA2] & 1 else hbl_t[2]
+        return v & 0xFF if size == 1 else v
     if port == 0xE4: return 0xFFFF
     if port == 0xA0: return 0x86   # (Color)   # (nileswan: segment mask)
     return ports[port] if size == 1 else ports[port] | ports[port + 1] << 8
 BANKPORT = {0xC1: 'ram', 0xC2: 'rom0', 0xC3: 'rom1', 0xD0: 'ram', 0xD2: 'rom0', 0xD4: 'rom1'}
+hbl_t = [0, 0, 0]
 def h_out(uc, port, size, value, ud):
     for i in range(size):
         p = (port + i) & 255; v = (value >> (8 * i)) & 255
+        if p == 0xA2:
+            # (the HBlank timer started, from its reload value, or stopped)
+            if v & 1 and not ports[p] & 1:
+                hbl_t[0] = int(st['cyc'] // 256); hbl_t[1] = ports[0xA4] | ports[0xA5] << 8
+            elif ports[p] & 1 and not v & 1:
+                hbl_t[2] = max(0, hbl_t[1] - (int(st['cyc'] // 256) - hbl_t[0]))
         ports[p] = v
         if p == 0xB6: ports[0xB4] &= ~v & 255
         if p in (0xC1, 0xC2, 0xC3, 0xD0, 0xD2, 0xD4):
@@ -362,6 +386,11 @@ def sd(name):
         if len(path) > 4 and path.upper()[-4:-1] == b'.PF':
             # (PROFILER SAVE: kept here, printed at the end)
             pf_file[0] = bytearray(); cur[0] = None; wr_to[0] = pf_file
+            uc.reg_write(UC_X86_REG_AX, 0); retf(); return
+        if path.upper().endswith(b'BENCH.TXT'):
+            # (the long bench's lines, ggswan with X3 held at the start -
+            # keys "0:040,1:044,2:0": kept here, printed at the end)
+            bench_file[0] = bytearray(); cur[0] = None; wr_to[0] = bench_file
             uc.reg_write(UC_X86_REG_AX, 0); retf(); return
         if path.upper().endswith(b'.DYN'):
             # (FA_CREATE_ALWAYS: empty; FA_OPEN_ALWAYS: made if not there.
@@ -438,6 +467,7 @@ def sd(name):
         uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
     uc.reg_write(UC_X86_REG_AX, 0); retf()
 pf_file = [None]
+bench_file = [None]
 SD = {syms[n]: n for n in ('f_mount', 'f_open', 'f_read', 'f_close', 'f_write', 'f_stat') if n in syms}
 FAIL, FRAME, TRANS = syms['fail'], syms['gg_run_frame'], syms['drc_translate']
 # WSRUN_FAILGO=1: fail() not stopped at: its wait for A runs (WSRUN_WSKEYS),
@@ -1114,3 +1144,5 @@ if os.environ.get('WSRUN_DUMPRAM'):
     open(os.environ['WSRUN_DUMPRAM'] + '.wsd', 'wb').write(bytes(uc.mem_read(0, 0x10000)) + bytes(ports))
 if pf_file[0] is not None:
     print('profile file:'); print(pf_file[0].decode('latin-1'))
+if bench_file[0] is not None:
+    print('bench file:'); print(bench_file[0].decode('latin-1'))

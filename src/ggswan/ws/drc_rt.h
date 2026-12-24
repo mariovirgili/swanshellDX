@@ -144,6 +144,20 @@ uint16_t drc_code_bank(void);
 uint8_t drc_rt_test_banks(void);
 /// Diagnostics: the same code timed in IRAM and in PSRAM (see drc_rt.c)
 void drc_rt_bench(uint16_t *out);
+#if !defined(GGSWAN_SMS) && !defined(GGSWAN_SG1000)
+/// ggswan alone (the others have no room to spare): the long bench, what
+/// the instructions of the translated code cost on the console (drc_rt.c)
+#define DRC_BENCH_FULL 1
+#define DRC_BENCH_MAX 112      // tests at most
+#define DRC_BENCH_NAME 7       // a test's name, with its end
+#define DRC_BENCH_N 2000       // turns of each test's loop
+/// Runs every test; out[i]: the lines (256 cycles each) test i took.
+/// Returns how many tests. Call before translating anything.
+uint8_t drc_rt_bench_full(uint16_t *out);
+/// Test i: its name (DRC_BENCH_NAME bytes at `name`), what its ES is, its
+/// body's copies and bytes
+void drc_rt_bench_test(uint8_t i, char *name, uint8_t *es, uint8_t *copies, uint8_t *len);
+#endif
 /// cycles left in the current run (for gg_cpu_left)
 int32_t drc_cycles_left(void);
 /// drc_enter: after the code returns, a line event handled at once (see
