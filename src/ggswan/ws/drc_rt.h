@@ -148,7 +148,7 @@ void drc_rt_bench(uint16_t *out);
 /// ggswan alone (the others have no room to spare): the long bench, what
 /// the instructions of the translated code cost on the console (drc_rt.c)
 #define DRC_BENCH_FULL 1
-#define DRC_BENCH_MAX 112      // tests at most
+#define DRC_BENCH_MAX 192      // tests at most
 #define DRC_BENCH_NAME 7       // a test's name, with its end
 #define DRC_BENCH_N 2000       // turns of each test's loop
 /// Runs every test; out[i]: the lines (256 cycles each) test i took.

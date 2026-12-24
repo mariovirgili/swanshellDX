@@ -88,6 +88,7 @@ def run(es_seg, copies, body, n):
     uc.mem_map(0, 0x100000)
     uc.mem_write(BASE, code)
     uc.mem_write(0x100, b'\xF4')
+    uc.mem_write(0xE7FE, b'\xCB')      # (the retf LCALL and LCALLM call: BENCH_RETF)
     for r in (UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS):
         uc.reg_write(r, 0)
     uc.reg_write(UC_X86_REG_SP, 0x3000 - 4)

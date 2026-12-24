@@ -6264,7 +6264,7 @@ static void bench_wait_a(void) {
 }
 
 // X3 (X down) held at the start, ggswan: the long bench (drc_rt.c), about
-// twenty seconds. Its lines go to /NILESWAN/BENCH.TXT - "patch N", "bench
+// forty seconds. Its lines go to /NILESWAN/BENCH.TXT - "patch N", "bench
 // turns N", then "name es copies bytes lines" for each test - and, when the
 // file could not be written, to the screen, fourteen tests at a time.
 static void bench_full(void) {
@@ -6272,7 +6272,7 @@ static void bench_full(void) {
     uint16_t r[DRC_BENCH_MAX];
     memset(map2, 0, MAP_SIZE);
     text_y = 1;
-    text_print("BENCH: 20 SECONDS");
+    text_print("BENCH: 40 SECONDS");
     uint8_t n = drc_rt_bench_full(r);
     cfg_io_begin();
     uint8_t ok = f_open(&cfg_fp, path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
