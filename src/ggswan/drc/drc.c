@@ -9867,6 +9867,147 @@ static void emit_sg_vram_loop(int n) {
 #endif
 #ifdef GGSWAN_COLECO
 
+// For what is told by the bytes of a routine and done by bytes kept as
+// they are (emit_cv_text_run): the plugins have little room left, and rd()
+// and B() in line are thirty and eight bytes each time.
+static __attribute__((noinline)) uint8_t rd_n(uint16_t a) { return rd(a); }
+static __attribute__((noinline)) uint16_t rd_w(uint16_t a) {
+    return (uint16_t) (rd_n(a) | (rd_n((uint16_t) (a + 1)) << 8));
+}
+// (are the bytes at a those of s: n of them in a row, or, pairs, n times an
+// offset and the byte there)
+static __attribute__((noinline)) uint8_t sig_is(uint16_t a, const uint8_t GGFAR *s, uint8_t n, uint8_t pairs) {
+    for (uint8_t k = 0; k < n; k++) {
+        uint8_t off = pairs ? *s++ : k;
+        if (rd_n((uint16_t) (a + off)) != *s++)
+            return 0;
+    }
+    return 1;
+}
+static __attribute__((noinline)) void tr_put(const uint8_t GGFAR *s, uint8_t n) {
+    while (n--)
+        B(*s++);
+}
+static __attribute__((noinline)) void tr_w(uint8_t *p, uint16_t x) {
+    p[0] = (uint8_t) x;
+    p[1] = (uint8_t) (x >> 8);
+}
+
+/*
+ * Cabbage Patch Kids' text: a loop that sends the VRAM one byte a turn
+ * through a routine that sets the address, sends the byte, reads the
+ * status, with DI and EI around it (patch 527; A126h and 8054h; 278
+ * cycles of the Z80 a byte, eight blocks, 40% of the frame while the game
+ * is played):
+ *   P:    LD A,(HL) / INC HL / LD B,A / INC B / JR Z,end      FFh: the end
+ *         INC B / JR NZ,+8 ... INC B / JR NZ,+4 ... INC B / JR NZ,+4 ...
+ *                                              FEh, FDh, FCh: other codes
+ *         CALL T / INC DE / JR P
+ *   T:    DI / PUSH AF / SET 6,D / CALL U / JR V
+ *   U:    LD A,E / OUT (BFh),A / LD A,D / OUT (BFh),A / RET
+ *   V:    RES 6,D / POP AF / OUT (BEh),A / PUSH AF / IN A,(BFh) / POP AF /
+ *         EI / RET
+ * Before the block at P: of the bytes below FCh in a row at (HL), all but
+ * the last - and no more than the cycles left, the VRAM's end and the
+ * source's page allow - go to the VRAM at DE through sg_out_run_off, and
+ * HL, DE and the cycles go on by as many turns. The last one takes the
+ * loop as it is: the address, the status, the interrupts, the bytes the
+ * routine leaves under the stack and the registers are what its turn
+ * leaves, as after every turn. Not with a byte of the control port
+ * waiting (latch_full), DE at 4000h or more, or an interrupt asked for.
+ */
+static void emit_cv_text_run(uint16_t pc) {
+    // (an offset and the byte there: the loop at P, the routine at T; U
+    // and V whole)
+    static const uint8_t GGFAR sig_p[26] = { 6, 0x04, 7, 0x20, 8, 0x08, 17, 0x04, 18, 0x20, 19, 0x04,
+                                             24, 0x04, 25, 0x20, 26, 0x04, 31, 0xCD, 34, 0x13, 35, 0x18, 36, 0xDB };
+    static const uint8_t GGFAR sig_t[12] = { 0, 0xF3, 1, 0xF5, 2, 0xCB, 3, 0xF2, 4, 0xCD, 7, 0x18 };
+    static const uint8_t GGFAR sig_uv[18] = { 0x7B, 0xD3, 0xBF, 0x7A, 0xD3, 0xBF, 0xC9,
+                                              0xCB, 0xB2, 0xF1, 0xD3, 0xBE, 0xF5, 0xDB, 0xBF, 0xF1, 0xFB, 0xC9 };
+    /*
+     * What is done before the block, as bytes (the plugin has 6 KiB left of
+     * its 256, and a B() for each byte is eight of them), the addresses
+     * put in after:
+     *     cmp byte [latch_full], 0 / jne done
+     *     test dh, C0h / jnz done                  (DE below 4000h)
+     *     cmp byte [z80.irq], 0 / jne done
+     *     mov di, [cycles] / cmp di, 278 / jle done
+     *     mov si, bx / rol si, 7 or 4 / and si, 7Eh or 0Eh
+     *     mov es, [si + segtab]            (the source's segment)
+     *     cmp byte es:[bx], FCh / jae done
+     *     cmp byte es:[bx + 1], FCh / jae done
+     *                                      (two bytes at least, or it is
+     *                                      not worth the division: the runs
+     *                                      are short, most turns end here)
+     *     push ax / push dx
+     *     lea ax, [di - 1] / xor dx, dx / mov si, 278 / div si / pop dx
+     *                                      (ax: the turns the cycles allow)
+     *     mov si, 4000h / sub si, dx / cmp ax, si / jbe +2 / mov ax, si
+     *                                      (and the VRAM's end)
+     *     mov si, bx / and si, smask / neg si / add si, smask + 1 / dec si
+     *     cmp ax, si / jbe +2 / mov ax, si (and the source's page, less the
+     *                                      byte after the run, read too)
+     *     test ax, ax / jz none
+     *     mov di, bx / mov si, ax / inc si
+     *   scan: cmp byte es:[di], FCh / jae stop / inc di / dec si / jnz scan
+     *   stop: sub di, bx / dec di / jle none  (the bytes in a row that are
+     *                                      not codes, but the last)
+     *     mov [addr], dx / push di
+     *     call sg_out_run_off              (HL on by as many; CF: not done)
+     *     pop di / jc none
+     *     add dx, di / imul di, di, 278 / sub [cycles], di
+     *   none: pop ax
+     *   done:
+     */
+    static const uint8_t GGFAR tr_a[131] = {
+        0x80, 0x3E, 0x00, 0x00, 0x00, 0x75, 0x31, 0xF6, 0xC6, 0xC0, 0x75, 0x2C, 0x80, 0x3E, 0x00, 0x00,
+        0x00, 0x75, 0x25, 0x8B, 0x3E, 0x00, 0x00, 0x81, 0xFF, 0x16, 0x01, 0x7E, 0x1B, 0x89, 0xDE, 0xC1,
+        0xC6, 0x00, 0x83, 0xE6, 0x00, 0x8E, 0x84, 0x00, 0x00, 0x26, 0x80, 0x3F, 0xFC, 0x73, 0x09, 0x26,
+        0x80, 0x7F, 0x01, 0xFC, 0x73, 0x02, 0xEB, 0x03, 0xE9, 0x00, 0x00, 0x50, 0x52, 0x8D, 0x45, 0xFF,
+        0x31, 0xD2, 0xBE, 0x16, 0x01, 0xF7, 0xF6, 0x5A, 0xBE, 0x00, 0x40, 0x29, 0xD6, 0x39, 0xF0, 0x76,
+        0x02, 0x89, 0xF0, 0x89, 0xDE, 0x81, 0xE6, 0x00, 0x00, 0xF7, 0xDE, 0x81, 0xC6, 0x00, 0x00, 0x4E,
+        0x39, 0xF0, 0x76, 0x02, 0x89, 0xF0, 0x85, 0xC0, 0x74, 0x29, 0x89, 0xDF, 0x89, 0xC6, 0x46, 0x26,
+        0x80, 0x3D, 0xFC, 0x73, 0x04, 0x47, 0x4E, 0x75, 0xF6, 0x29, 0xDF, 0x4F, 0x7E, 0x15, 0x89, 0x16,
+        0x00, 0x00, 0x57 };
+    static const uint8_t GGFAR tr_b[14] = {
+        0x5F, 0x72, 0x0A, 0x01, 0xFA, 0x69, 0xFF, 0x16, 0x01, 0x29, 0x3E, 0x00, 0x00, 0x58 };
+    if (FLAT || env->no_fast || !env->sg_out_run_off || idle_block || c_cv_megacart || o_limit - o < 200)
+        return;
+    for (uint8_t k = 0; k < 5; k++)
+        if (ins[k].step || ins[k].dyn || ins[k].trace)
+            return;
+    // (all of it in the ROM below C000h)
+    if (pc < 0x8000u || pc > 0xBF00u || !sig_is(pc, sig_p, 13, 1))
+        return;
+    uint16_t t = rd_w((uint16_t) (pc + 32));
+    if (t < 0x8000u || t > 0xBF00u || !sig_is(t, sig_t, 6, 1))
+        return;
+    uint16_t u = rd_w((uint16_t) (t + 5));
+    uint16_t v = (uint16_t) (t + 9 + (int8_t) rd_n((uint16_t) (t + 8)));
+    if (u < 0x8000u || u > 0xBF00u || v < 0x8000u || v > 0xBF00u
+        || !sig_is(u, sig_uv, 7, 0) || !sig_is(v, sig_uv + 7, 11, 0))
+        return;
+
+    uint16_t smask = ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu;
+    uint8_t *p = o;
+    tr_put(tr_a, 131);
+    tr_w(p + 2, VS(latch_full));
+    tr_w(p + 14, ZA(irq));
+    tr_w(p + 21, SA(cycles));
+    p[33] = ENV_SEGTAB_1K ? 0x07 : 0x04;
+    p[36] = ENV_SEGTAB_1K ? 0x7E : 0x0E;
+    tr_w(p + 39, ENV_SEGTAB);
+    tr_w(p + 57, 89);                                    // (jmp done: to the end of the second part)
+    tr_w(p + 87, smask);
+    tr_w(p + 93, (uint16_t) (smask + 1u));
+    tr_w(p + 128, VS(addr));
+    call_near(env->sg_out_run_off);
+    p = o;
+    tr_put(tr_b, 14);
+    tr_w(p + 11, SA(cycles));
+    hl_es = 0;
+}
+
 /*
  * ColecoVision BIOS / game table-search loops (e.g. OS7 10D6 + 10DA):
  *   BIT b,(HL) / (JR|JP) (NZ|Z),exit   [block 1, n = 2]
@@ -11983,6 +12124,11 @@ retry_gen:
         && !ins[1].pre && (ins[1].op == 0x20 || ins[1].op == 0x28
                            || ins[1].op == 0xC2 || ins[1].op == 0xCA))
         emit_cv_bit_search(pc, end);
+    // LD A,(HL) / INC HL / LD B,A / INC B / JR Z: Cabbage Patch Kids' text
+    if (n == 5 && !ins[0].pre && ins[0].op == 0x7E && !ins[1].pre && ins[1].op == 0x23
+        && !ins[2].pre && ins[2].op == 0x47 && !ins[3].pre && ins[3].op == 0x04
+        && !ins[4].pre && ins[4].op == 0x28)
+        emit_cv_text_run(pc);
 #endif
     if (sonic_tile)
         emit_sonic_tile(st_tot, st_bmp, st_dic, st_lsb);
