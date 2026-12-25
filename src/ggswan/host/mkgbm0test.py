@@ -23,7 +23,10 @@ interrupt moves them); then
   frames 90-109   the stack in the high RAM (SP = FFFEh)
   frames 110-129  SP = C004h (the lowest the two pushes fit in the work
                   RAM), then 130-139 SP = C003h (they do not)
-  frames 140-149  the LCD off, the interrupt asked for by writing IF
+  frames 140-149  the LCD off, the interrupt asked for by writing IF; then
+                  STAT's, the timer's, the serial port's and the keys'
+                  asked for together 64 times, then the last two, then
+                  the last (their counts at C0F8h and C0F9h: 41h, 42h)
   frames 150 on   the wait again
 Two builds are compared by the state's hashes at every frame (the work
 RAM has the bytes under the stack, the logs and the counts):
@@ -73,6 +76,10 @@ t = Asm(0x1C0)
 t.e(0xF5, 0xFA, 0xF7, 0xC0, 0x3C, 0xEA, 0xF7, 0xC0, 0xF1, 0xD9)    # push af; ld a, (C0F7h); inc a; ld (C0F7h), a; pop af; reti
 t.put()
 rom[0x50:0x53] = bytes([0xC3, 0xC0, 0x01])
+# the serial port's (0058h -> 01D0h) and the keys' (0060h -> 01E0h): their counts at C0F8h and C0F9h
+for vec, at, cnt in ((0x58, 0x1D0, 0xF8), (0x60, 0x1E0, 0xF9)):
+    rom[at:at + 10] = bytes([0xF5, 0xFA, cnt, 0xC0, 0x3C, 0xEA, cnt, 0xC0, 0xF1, 0xD9])
+    rom[vec:vec + 3] = bytes([0xC3, at & 0xFF, at >> 8])
 
 # the STAT interrupt's routine
 s = Asm(0x200)
@@ -193,6 +200,18 @@ m.lab('off')
 e(0x3E, 0x02, 0xE0, 0x0F)               # ld a, 02h; ldh (0Fh), a
 e(0x00, 0x00, 0x2B, 0x7C, 0xB5)         # nop; nop; dec hl; ld a, h; or l
 m.jr(0x20, 'off')
+# four of them asked for at once through IF, the LCD off still: taken in
+# their order, STAT's, the timer's, the serial port's, the keys' (patch
+# 542: the vector is found another way); then the last two, then the last
+e(0x3E, 0x1F, 0xE0, 0xFF)               # ld a, 1Fh; ldh (FFh), a
+e(0x21, 0x40, 0x00)                     # ld hl, 0040h
+m.lab('all')
+e(0x3E, 0x1E, 0xE0, 0x0F)               # ld a, 1Eh; ldh (0Fh), a
+e(0x00, 0x00, 0x2B, 0x7C, 0xB5)         # nop; nop; dec hl; ld a, h; or l
+m.jr(0x20, 'all')
+e(0x3E, 0x18, 0xE0, 0x0F, 0x00, 0x00)   # ld a, 18h; ldh (0Fh), a; nop; nop
+e(0x3E, 0x10, 0xE0, 0x0F, 0x00, 0x00)   # ld a, 10h; ldh (0Fh), a; nop; nop
+e(0x3E, 0x03, 0xE0, 0xFF)               # ld a, 03h; ldh (FFh), a
 e(0x3E, 0x91, 0xE0, 0x40)               # on again
 e(0x78, 0xEA, 0xE0, 0xC0, 0x79, 0xEA, 0xE1, 0xC0)   # B, C, D, E to C0E0h
 e(0x7A, 0xEA, 0xE2, 0xC0, 0x7B, 0xEA, 0xE3, 0xC0)

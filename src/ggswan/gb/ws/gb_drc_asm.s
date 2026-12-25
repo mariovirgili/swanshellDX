@@ -500,16 +500,27 @@ s_exit_irq:
     mov [bp - 0x6002], si
     sub bp, 2
     mov byte ptr [gb + GB_IME], 0
+    // (the vertical blank's and STAT's without the loop that looks for
+    // the lowest bit: patch 542 - G-ZERO takes STAT's 49 times a frame)
     mov si, 0x40
-    mov ah, 1
+    mov ah, 0xFE
+    test al, 1
+    jnz 3f
+    mov si, 0x48
+    mov ah, 0xFD
+    test al, 2
+    jnz 3f
+    mov si, 0x50
+    mov ah, 4
 2:
     test al, ah
-    jnz 3f
+    jnz 4f
     shl ah, 1
     add si, 8
     jmp 2b
-3:
+4:
     not ah
+3:
     and [0x9F0F], ah
     mov [gb + GB_PC], si
     mov ax, di
@@ -561,6 +572,27 @@ s_exit_slow:
 // stack, the same two words. So it stays halted, and the lines after
 // this one where the same holds are passed over with it, each a mode 0
 // event as .Ls_exit_m0 does them.
+// what the interrupt and the routine's PUSH AF leave: IF's bit off, the
+// address and AF under the stack (F from AH and drc_n, as PUSH AF's code:
+// gb_drc.c); AX = A and the flags again (they are in DI), SI = gb.pc.
+// (Twice below, halted or not: patch 542 - one test of gb.halted for a
+// line, not two)
+.macro M0H_PUT
+    and byte ptr [0x9F0F], 0xFD
+    mov si, [gb + GB_PC]
+    mov [bp - 0x6002], si
+    mov ax, di
+    xchg al, ah
+    shl al, 1
+    and al, 0xA0
+    test di, 0x0100
+    jz 77f
+    or al, 0x10
+77:
+    or al, [drc_n]
+    mov [bp - 0x6004], ax
+    mov ax, di
+.endm
 m0h_try:
     mov di, ax
     mov ax, [gbf_stat_done]
@@ -591,36 +623,30 @@ m0h_try:
     ja 8f
     mov si, [gbf_cyc]
     cmp byte ptr [gb + GB_HALTED], 0
-    je 2f
-    dec si                      // (the cycle the interrupt wakes it in)
-2:
+    jne 2f
     cmp si, [m0h_min]
     jl 8f
     sub si, ax
     mov es, si                  // (the cycles left after the routine)
-    and byte ptr [0x9F0F], 0xFD
-    mov si, [gb + GB_PC]
-    mov [bp - 0x6002], si
-    mov ax, di
-    xchg al, ah                 // (F from AH and drc_n, as PUSH AF's code: gb_drc.c)
-    shl al, 1
-    and al, 0xA0
-    test di, 0x0100
-    jz 3f
-    or al, 0x10
-3:
-    or al, [drc_n]
-    mov [bp - 0x6004], ax
-    mov ax, di
-    cmp byte ptr [gb + GB_HALTED], 0
-    je 5f
+    M0H_PUT
+    // (on to the program's block: SI is gb.pc, and the cycles go in DI,
+    // where translated code has them - s_lookup stores them if it has to
+    // go further. Patch 542: was through gbf_cyc and .Ls_exit_noirq)
+    mov di, es
+    jmp s_lookup
+2:
+    dec si                      // (halted: the cycle the interrupt wakes it in)
+    cmp si, [m0h_min]
+    jl 8f
+    sub si, ax
+    mov es, si
+    M0H_PUT
     cmp si, [drc_hwpc]
     je 6f
     mov byte ptr [gb + GB_HALTED], 0
     mov word ptr [drc_hwpc], 0
-5:
-    mov [gbf_cyc], es
-    jmp .Ls_exit_noirq
+    mov di, es
+    jmp s_lookup
 6:
     push bx
     mov bl, [gbf_lc_line]
