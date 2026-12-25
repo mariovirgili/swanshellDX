@@ -39,6 +39,9 @@ void gbv_solid_all(void);           // the solid layer's plane 3 for every patte
 void gbv_resync(void);
 extern uint8_t gbv_pat_dirty;       // gb_video.c: a pattern written since the sprites' copies were compared
 void gbv_refresh(void);
+void gbv_line_set(void);            // (gb_drc.c, dynamic regions: the line interrupt's routine for drc_reg_multi)
+void gb_line_entry_r(void);
+void gb_line_entry_ips_r(void);
 void gb_line_entry_ips(void);
 uint16_t gbv_now_lines(void);
 void gb_sound_init(void);       // gb_sound.c
@@ -54,7 +57,7 @@ void gb_sound_resync(void);     // after a state is loaded: the ports written ag
 // PROFILER SAVE: the last second's numbers (gb_video.c), in this order
 enum { GBV_PF_SECOND, GBV_PF_FPS, GBV_PF_SKIP, GBV_PF_SAMPLES, GBV_PF_PHASE,
        GBV_PF_BLOCKS = GBV_PF_PHASE + GB_PHASES, GBV_PF_FLUSHES, GBV_PF_REFRESH,
-       GBV_PF_FRAMESKIP, GBV_PF_N };
+       GBV_PF_FRAMESKIP, GBV_PF_REGIONS, GBV_PF_N };
 extern uint16_t gbv_pf[GBV_PF_N];
 extern volatile uint8_t gb_phase;
 extern uint16_t drc_blocks, drc_flushes;

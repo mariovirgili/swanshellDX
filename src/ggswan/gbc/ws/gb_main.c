@@ -245,6 +245,7 @@ static void dyn_save(void);
 static void dyn_read(uint8_t again);
 // back to the menu, as the other plugins
 static void leave(void) {
+    gbd_reg_home();     // (patch 543, dynamic regions: the linear area as the menu left it)
     dyn_save();         // (the blocks translated since, for the next start: patch 382)
     ia16_disable_irq();
     outportb(WS_INT_ENABLE_PORT, 0);
@@ -817,6 +818,9 @@ static void state_load_x(uint8_t aot) {
     // block goes)
     uint8_t keep_pos = !aot && drc_aot;
     uint16_t pos_seg, pos_top;
+    // (patch 543: before where the next block goes is taken - with
+    // dynamic regions that is the region in view's)
+    gbd_reg_home();     // (an image's regions: the plugin's own region in view)
     gbd_code_pos(&pos_seg, &pos_top, 0);
     // (the plugin: a state it kept itself, with nothing thrown away since
     // - the count of flushes in the state is the one now: the blocks
@@ -832,7 +836,12 @@ static void state_load_x(uint8_t aot) {
     // an image's start, when the state brings the builder's)
     uint8_t rpos[24];
     memcpy(rpos, AOT_RPOS, 24);
-    gbd_reg_home();     // (an image's regions: the plugin's own region in view)
+    // (patch 543, the plugin's dynamic regions: which there are, where
+    // each one's blocks end and the banks' regions are the console's
+    // too - the state may be another run's)
+    uint8_t dk[GBD_DREG_KEEP];
+    uint8_t dk_on = !aot && !drc_aot;
+    if (dk_on) gbd_dreg_keep(dk, 0);
     uint8_t c0_now = drc_reg_c0;    // (the region in view: the console's, not the state's)
     ia16_disable_irq();
     // (FatFs's volume is the card's as it is now, not as it was)
@@ -877,6 +886,7 @@ static void state_load_x(uint8_t aot) {
     }
     drc_lz = lz;
     drc_reg_c0 = c0_now;
+    if (dk_on) gbd_dreg_keep(dk, 1);
     if (same && drc_flushes != kv[3]) same = 0;
     if (same) gbd_keep(kv, 1);
     gbf_plat_map();
@@ -1625,7 +1635,7 @@ static void menu_run(void) {
    the left border (gbv_note): PFn, or PFE when not written */
 static void pf_write(void) {
     static const char __far names[] =
-        "second fps skip_max samples RUN DSP TRN VID IDL blocks flushes refresh_hz frameskip ";
+        "second fps skip_max samples RUN DSP TRN VID IDL blocks flushes refresh_hz frameskip regions ";
     cfg_ext(1);                         // (the dot found; the extension set below)
     if (!cfg_dot) return;
     uint8_t snd = inportb(WS_SOUND_CH_CTRL_PORT);

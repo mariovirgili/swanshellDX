@@ -230,17 +230,26 @@ s_lookup:
     // first the two small tables in the internal RAM (512 places each,
     // by the address' low bits; filled below): the first ROM area's has
     // no bank to compare (it is emptied if that bank ever changes)
+    // (patch 543, dynamic regions - gb_drc.c: with more regions than
+    // one each has its share of the two small tables, a half or a
+    // quarter, and its copies of these routines have that share's mask
+    // and place in the instructions marked here - the word that ends
+    // each one, drc_rc_sites below; gb_drc.c, rc_patch. With one region
+    // they are as written)
     mov es, di
     cmp si, 0x4000
     jae 4f
     mov di, si
     shl di, 3
     and di, GB_RC_MASK
+.Lrc_m0:
     cmp [di + DRC_RC0], si
+.Lrc_d0:
     jne 5f
     mov si, di
     mov di, es
     jmp far ptr [si + DRC_RC0 + 4]
+.Lrc_d1:
     AT_EVEN
 4:
     test si, si
@@ -248,15 +257,20 @@ s_lookup:
     mov di, si
     shl di, 3
     and di, GB_RC_MASK
+.Lrc_m1:
     cmp [di + DRC_RCX], si
+.Lrc_d2:
     jne 5f
     mov si, [di + DRC_RCX + 2]
+.Lrc_d3:
     cmp si, [drc_keyx]
     mov si, [di + DRC_RCX]
+.Lrc_d4:
     jne 5f
     mov si, di
     mov di, es
     jmp far ptr [si + DRC_RCX + 4]
+.Lrc_d5:
     AT_EVEN
 6:
     mov [gbf_cyc], es
@@ -284,7 +298,9 @@ s_lookup:
     mov bx, si
     shl bx, 3
     and bx, GB_RC_MASK
+.Lrc_m2:
     add bx, DRC_RCX
+.Lrc_d6:
     jmp 2f
     AT_EVEN
 1:
@@ -301,7 +317,9 @@ s_lookup:
     mov bx, si
     shl bx, 3
     and bx, GB_RC_MASK
+.Lrc_m3:
     add bx, DRC_RC0
+.Lrc_d7:
 2:
     // found: into the small table, and there
     mov [bx], si
@@ -3939,6 +3957,23 @@ drc_stubs_size:
     .word drc_stubs_end - drc_stubs
 // where each routine is in the copy, in the table's order: the translator
 // calls them there (through the table's jump each call was 4 cycles more)
+// (patch 543: where, in the copy, the words are that say which part of
+// the two small tables s_lookup uses - the last word of the instruction
+// before each mark; bit 15: the mask, else a table's address)
+    .global drc_rc_sites
+drc_rc_sites:
+    .word .Lrc_m0 - drc_stubs - 2 + 0x8000
+    .word .Lrc_m1 - drc_stubs - 2 + 0x8000
+    .word .Lrc_m2 - drc_stubs - 2 + 0x8000
+    .word .Lrc_m3 - drc_stubs - 2 + 0x8000
+    .word .Lrc_d0 - drc_stubs - 2
+    .word .Lrc_d1 - drc_stubs - 2
+    .word .Lrc_d2 - drc_stubs - 2
+    .word .Lrc_d3 - drc_stubs - 2
+    .word .Lrc_d4 - drc_stubs - 2
+    .word .Lrc_d5 - drc_stubs - 2
+    .word .Lrc_d6 - drc_stubs - 2
+    .word .Lrc_d7 - drc_stubs - 2
     .global drc_stub_offs
 drc_stub_offs:
     .word s_exit - drc_stubs

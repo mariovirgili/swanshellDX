@@ -42,6 +42,7 @@ void gbd_flush(void);           // everything translated forgotten
 #define DYN_LOG_OFF 0x2000u
 #define DYN_LOG_MAX 8192
 #define DYN_SEEN2_OFF 0xA000u
+#define DYN_CNT_OFF 0xC000u             /* (patch 543) there too: the .dyn's blocks counted by bank of the second ROM area, a word each - what a bank will want of its region (gb_drc.c, dreg_bank) */
 extern uint16_t gbd_dyn_n;
 void gbd_dyn_clear(void);
 void gbd_dyn_seed(uint16_t pc, uint16_t key);
@@ -114,6 +115,12 @@ struct drc_lz_t {
 #define drc_ps_x (*(uint8_t*) 0xFDAE)       // gbd_ps_open: the state's banks, 40h-43h, are those xor this (C0h: 80h-83h)
 void gbd_aot_need(void);
 void gbd_keep(uint16_t *v, uint8_t set);
+// (patch 543, dynamic regions: gb_drc.c)
+#define GBD_DREG_KEEP 0x130
+void gbd_dreg_keep(uint8_t *v, uint8_t set);    // a state's load: the regions stay the console's
+extern uint8_t drc_reg_multi, drc_home_c0;
+uint8_t gbd_dreg_n(void);           // how many regions have blocks (1: the plugin's own only)
+extern uint16_t drc_reg_moves, drc_reg_flushes;
 extern uint8_t drc_spd_fixed, drc_cartp;
 extern uint16_t drc_kodd;            // 4000h while the Color runs at the speed the blocks are not for: in every key
 void gbd_speed_fix(void);            // the blocks counted for the double speed from now on (a list says so)
@@ -135,6 +142,8 @@ void gbd_write(uint16_t a, uint8_t v);
 extern const uint8_t __far drc_stubs[];
 extern const uint16_t __far drc_stubs_size;
 extern const uint16_t __far drc_stub_offs[];
+extern const uint16_t __far drc_rc_sites[];     // (patch 543: gb_drc.c, rc_patch)
+#define DRC_RC_SITES 12
 #endif
 
 /* where the routines are in a bank of code: a jump each, 3 bytes apart */

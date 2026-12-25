@@ -68,10 +68,57 @@ gb_vblank_entry:
     push ss
     pop ds
     cld
+    // (patch 543, gb_drc.c's dynamic regions: the lists are in the
+    // plugin's own region - in view for this routine's time)
+    cmp byte ptr [drc_reg_multi], 0
+    je 1f
+    mov al, [drc_home_c0]
+    out 0xC0, al
+1:
     IA16_CALL gb_vblank_irq
+    cmp byte ptr [drc_reg_multi], 0
+    je 1f
+    mov al, [drc_reg_c0]
+    out 0xC0, al
+1:
     pop es
     pop ds
     popa
+    iret
+
+/*
+ * The line interrupt with more regions than the plugin's own (patch 543,
+ * gb_drc.c's dynamic regions; gb_video.c, gbv_line_set): the lists are in
+ * the plugin's own region, which is put in view for the routine's time,
+ * and the one that was (drc_reg_c0, written before the port is) after.
+ */
+    AT_EVEN
+    .global gb_line_entry_r
+gb_line_entry_r:
+    push ax
+    mov al, ss:[drc_home_c0]
+    out 0xC0, al
+    pop ax
+    pushf
+    IA16_CALL gb_line_entry
+    push ax
+    mov al, ss:[drc_reg_c0]
+    out 0xC0, al
+    pop ax
+    iret
+    AT_EVEN
+    .global gb_line_entry_ips_r
+gb_line_entry_ips_r:
+    push ax
+    mov al, ss:[drc_home_c0]
+    out 0xC0, al
+    pop ax
+    pushf
+    IA16_CALL gb_line_entry_ips
+    push ax
+    mov al, ss:[drc_reg_c0]
+    out 0xC0, al
+    pop ax
     iret
 
 /*

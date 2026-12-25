@@ -1563,6 +1563,7 @@ static void stats_show(void) {
     gbv_pf[GBV_PF_FLUSHES] = drc_flushes;
     gbv_pf[GBV_PF_REFRESH] = refresh_hz[refresh_mode];
     gbv_pf[GBV_PF_FRAMESKIP] = gbv_fs_mode;
+    gbv_pf[GBV_PF_REGIONS] = gbd_dreg_n();      // (patch 543: the regions with translated code, gb_drc.c)
     stats_frames = 0;
     if (!stats_on) {
         fs_max = 0;
@@ -1625,6 +1626,17 @@ static uint8_t fs_skip(void) {
 // REFRESH or SCREEN changed (gb_main.c, after refresh_apply; the menu, to
 // have one run while it is up): the ports and the line interrupt for the
 // frame as it is now, the list shown no longer followed
+// (patch 543: with more regions than the plugin's own, gb_drc.c, the
+// routine that puts the plugin's own in view first - the lists are there)
+static ia16_int_handler_t line_handler(void) {
+    if (drc_reg_multi) return (ia16_int_handler_t) (refresh_split ? gb_line_entry_ips_r : gb_line_entry_r);
+    return (ia16_int_handler_t) (refresh_split ? gb_line_entry_ips : gb_line_entry);
+}
+void gbv_line_set(void) {
+    ia16_disable_irq();
+    ws_int_set_handler(WS_INT_LINE_MATCH, line_handler());
+    ia16_enable_irq();
+}
 void gbv_refresh(void) {
     ia16_disable_irq();
     outportb(WS_LCD_VTOTAL_PORT, refresh_split ? 158 : refresh_lines - 1);
@@ -1632,7 +1644,7 @@ void gbv_refresh(void) {
     outportb(WS_SPR_WIN_X2_PORT, GB_X0 + 159);
     outportb(WS_DISPLAY_LINE_IRQ_PORT, 0xFF);
     gbv_ips_step = 0;
-    ws_int_set_handler(WS_INT_LINE_MATCH, (ia16_int_handler_t) (refresh_split ? gb_line_entry_ips : gb_line_entry));
+    ws_int_set_handler(WS_INT_LINE_MATCH, line_handler());
     ia16_enable_irq();
 }
 
@@ -1788,7 +1800,7 @@ void gbv_reset(void) {
     list_ready = 1;
     next_at = gbv_now_lines();
     ws_int_set_handler(WS_INT_VBLANK, (ia16_int_handler_t) gb_vblank_entry);
-    ws_int_set_handler(WS_INT_LINE_MATCH, (ia16_int_handler_t) (refresh_split ? gb_line_entry_ips : gb_line_entry));
+    ws_int_set_handler(WS_INT_LINE_MATCH, line_handler());
     outportb(WS_DISPLAY_LINE_IRQ_PORT, 0xFF);
     ws_int_enable(WS_INT_ENABLE_VBLANK | WS_INT_ENABLE_LINE_MATCH);
     ia16_enable_irq();

@@ -919,6 +919,148 @@ again, brings it back at START + B (the memory as it was kept); the
 second with the same file does not (the memory as it is, the game goes
 on).
 
+## The plugin with no image: regions made as the game runs (patch 543, gbcswan)
+
+The plugin's own translation had the eight segments of its own region
+(5000h-C000h: some 426 KiB, the routines at each segment's start left
+out) and one table. A game with more code than that never settled: when
+the last segment was full everything was thrown away and translated
+again as it came. Mario Tennis: 3,536 blocks in Gio's `.dyn`, 272 bytes
+each on average - 960 KiB; the console's profile of patch 541 had 5
+flushes in its first 58 seconds and a fifth of the time in the
+translator.
+
+Now the plugin uses, as it needs them, three more of the linear area's
+views: port C0h 4, 5 and 6, the PSRAM banks 44h-6Fh, which nothing else
+has while the mask is 7Fh (the ROM is below 40h, the state's banks are
+40h-43h). Not as an image's regions are - parts of one translation, the
+first area's blocks at the same place in all - but each a translation of
+its own, as the one there was:
+
+- **A region** has its table (segment 4000h), its eight segments of
+  code and a copy of the plugin's code (D000:8000h-FFFFh, copied the
+  first time the region is used: `dreg_new`). Where its next block goes
+  is kept for each (`dreg`, `gb_drc.c`).
+- **A bank of the second ROM area** has its blocks in one region
+  (`AOT_REG`, which only an image used: the region's number + 1). It
+  is given its region when its first block is translated
+  (`dreg_bank`): the one in view if that has room for what the bank
+  will want, else the one with the most room not spoken for, a new one
+  when none has enough. What a bank will want is known when there is a
+  `.dyn`: its blocks are counted by bank as the list is read
+  (`gbd_dynq_add`; `DYN_CNT_OFF` in the PSRAM bank of the list's
+  bits) and reckoned at what a block has taken on average so far in
+  the run, between 128 and 256 bytes (`dreg_units`: Mario Tennis's
+  first 256 blocks are 528 bytes each, all of them 270). The first area's count is the plugin's own
+  region's from the start; another region keeps half of it spare, for
+  the first area's code its banks call; every region keeps a segment
+  spare. A bank the list has not takes what it finds.
+- **A block of the first area or of the Game Boy's RAM** is translated
+  in every region it is met in: the same code again, at another place.
+  That is the price - in Mario Tennis a fifth of the blocks are the
+  first area's - and what makes a region whole in itself.
+- **The view changes in the dispatcher only**, before a block of the
+  second area is looked for (with one region in use it is not even
+  asked). Code that changes the bank goes on in the region it is in
+  (the bank's bytes are read through the ROM window, whatever the
+  view); when it jumps to an address of the second area it finds a
+  block only if this region has one - the big table is the region's
+  own, and a joined exit was joined to a block of this region.
+  Otherwise it comes to the dispatcher, which puts the bank's region in
+  view. An exit waiting to be joined is dropped at a change of view.
+- **The two small tables** (256 places each, in the console's own RAM)
+  are shared out: all of them to one region, a half each to two, a
+  quarter each to three or four. A region's share - the mask of a
+  place and where the share starts - is written into that region's
+  own copies of `s_lookup`, in the routines at the start of each of
+  its segments: twelve words (`drc_rc_sites`, `rc_patch`; again in
+  every copy, and the tables emptied, when the shares change). So the
+  routine is as long and as fast as it was, and with one region it is
+  the same bytes.
+- **Nothing in a region jumps into another.** So a region with no room
+  for a block (`dreg_full`) can send it to another region - with its
+  bank, if it is the second area's: what the bank has in the old region
+  stays good for the code there that still reaches it - and a region
+  can be emptied alone: when no other has room, or when it has sent 48
+  blocks away (code of the first area met in a full region goes through
+  the dispatcher to another region and back every time). Its banks are
+  then given regions anew as they are met. Only a change of mode (the
+  cartridge's RAM, the work RAM's banks, the speed) and a state of
+  another run still throw everything away, and leave the plugin's own
+  region alone in use.
+- **The frame's lists** are in the plugin's own region (segment D000h's
+  lower half) and are read by the line interrupt and at the vertical
+  blank. With more than one region in use (`drc_reg_multi`) the line
+  interrupt's routine is one that puts the plugin's own region in view
+  first and the one that was back after (`gb_asm.s`,
+  `gb_line_entry_r`; `drc_reg_c0` is written before the port, so the
+  routine puts back what the program meant); the vertical blank's does
+  the same. With one region the routines are the ones there were.
+- **The `.dyn`'s blocks** are translated in their bank's region
+  (`gbd_dyn_pre`: the view put back after, a block may be running); one
+  whose region has less than two segments left is passed over, as the
+  list stopped before when the one region had.
+- **A state** is kept and brought back with the plugin's own region in
+  view; the regions' record stays the console's when a state is brought
+  back (`gbd_dreg_keep`: the state may be another run's, with regions
+  this run has not made). START + Y1 leaves with the plugin's own
+  region in view.
+- **The profile** (`.pfN`) has one more line, `regions`.
+
+An image is as it was (`drc_aot`): its regions are the builder's. So is
+the plugin started with 8 MiB in view (the mask FFh).
+
+Measured (simulator: the plugin from power on with Gio's `.dyn` beside
+the game, against the plugin of patch 542; the Game Boy's memory hashed
+at every one of its frames - video, work RAM and its banks, sprites,
+high RAM, the palettes, the registers - `GBRUN_FHASH`):
+
+- **Pokemon Crystal** (1,381 blocks in its `.dyn`; fits one region):
+  one region, 900 frames the same at every frame. Cycles a Game Boy
+  frame, frames 600-900 by the cycle model: 108,741 -> 108,867 (+0.1%).
+- **Mario Tennis** (3,535 blocks), 1,600 frames: three regions (8, 4
+  and 4 banks), 4,544 changes of view, nothing thrown away; the last
+  picture and the memory at the end the same (the frames between
+  differ in places, see below). Cycles, frames 900-1200: 76,571 ->
+  79,528 (+3.9%), with 5.3 changes of view a frame - each one a turn
+  through the dispatcher.
+- **Mario Tennis, DYN LOAD: AT START**, 400 frames: 3,256 blocks
+  translated in three regions (14, 4 and 5 banks); the plugin of 542
+  stops at 1,062, with two segments left.
+- **Regions made small** (a test build, `GBX=-DDREG_TEST_SEGS=n`:
+  regions of n segments), Pokemon Crystal, 900 frames. Two segments:
+  four regions, 1,913 changes of view. One segment: four regions, 499
+  changes, a region emptied alone 7 times, 2,862 translations. The two
+  the same as each other at every frame; the one-segment build the
+  same again with noise in the banks 44h-6Fh (`GBRUN_NOISE`).
+- **A state** kept at frame 500 and brought back at 700 (`GBRUN_STREQ`,
+  `GBRUN_STBACK`), the two-segment build with four regions: frames
+  1-700 as without, the translation kept at the load.
+- **Mario Tennis with regions of two segments**, 1,600 frames: a
+  region emptied alone 12 times, 5,275 blocks translated; the last
+  picture the same.
+
+Two runs whose blocks are not cut at the same places do not always
+have the same memory at a frame's end: an interrupt is taken where a
+block ends. Pokemon Crystal's vertical blank adds DIV into two bytes of
+the high RAM, and with the regions made small (the routine that
+unpacks its pictures is translated a second time, in another region,
+from its middle) one of them, FFE2h, is 1 off the reference from frame
+185 on; the work RAM differs at 69 frames of 900, the video memory,
+the sprites, the palettes and the registers at none, and the last
+picture is the same. Mario Tennis differs so between two runs of patch
+542's own plugin, with its `.dyn` and without (91 frames of 300).
+Before the `.dyn`'s counts chose the banks' regions the same test
+builds had another layout, and were the same as the reference at every
+frame of 900 (three regions and 1,104 changes of view; four regions and
+6 emptied alone; the state kept and brought back, also where the load
+finds a flush since and throws everything away).
+
+Not done: gbswan. Not run on the console. The stop when a region is
+made (192 KiB copied, a table emptied) is not measured: reckoned half
+a second. A change of view goes through the dispatcher; one done in
+the routines, as an image's is, would cost a tenth.
+
 ## Milestones
 
 1. DMG on the nileswan, one region, nothing written to code memory:

@@ -108,9 +108,91 @@ uint8_t drc_rx_seg;     // (the first segment of a region's own blocks >> 12; 0:
 uint8_t drc_reg_c0;     // (the region in view)
 uint8_t drc_reg_n;
 // (drc_reg_list: all of them, the plugin's own last; a fixed place, gb_drc.h)
+
+/* Dynamic regions (patch 543). The plugin with no image: what it
+ * translates may be in up to four of the linear area's views - its own,
+ * and port C0h 4, 5 and 6 (the PSRAM banks 44h-6Fh, which nothing else
+ * uses while the mask is 7Fh: the ROM is below 40h, the state's banks are
+ * 40h-43h). Each is a translation of its own, as the one there was: a
+ * table (4000h), the code's eight segments, and a copy of the plugin's
+ * code. A bank of the second ROM area has its blocks in one of them
+ * (AOT_REG, not an image's here: the region's number + 1; 0 none yet),
+ * given when its first block is translated: one with room for all the
+ * blocks the .dyn has of that bank (dreg_bank). A block of the first
+ * area or of the Game Boy's RAM is translated in every region it is met
+ * in.
+ * The view changes only in the dispatcher, before a block of the second
+ * area is looked for (dreg_bank): code that changes the bank goes on in
+ * the region it is in, and comes to the dispatcher when it goes to an
+ * address of the second area that this region has no block for - the
+ * big table is the region's own, and each region has its share of the
+ * two small ones (rc_patch: gb_drc_asm.s, s_lookup).
+ * So nothing in a region jumps into another: a bank whose region has no
+ * room left goes on in another, its blocks in the old one staying good
+ * for the code that still reaches them, and a region can be emptied
+ * alone (dreg_full).
+ * The frame's lists (segment D000h) are the plugin's own region's: the
+ * interrupts that read them put it in view for their time (gb_asm.s,
+ * gb_line_entry_r; drc_reg_multi). */
+#define DREG_MAX 4
+#ifdef DREG_TEST_SEGS
+#define DREG_SEGS DREG_TEST_SEGS    /* (a test build: regions of that many segments) */
+#else
+#define DREG_SEGS DRC_CODE_SEGS
+#endif
+#define DREG_LAST (DRC_CODE_SEG + (DREG_SEGS - 1) * 0x1000u)
+#define DREG_ON (!drc_aot && drc_lin_mask == 0x7F)
+static struct {
+    uint8_t n;                  // regions with blocks (the plugin's own is the first)
+    uint8_t cur;                // the one in view
+    uint8_t made;               // a bit each: the plugin's code is there
+    uint8_t use[DREG_MAX];
+    uint8_t seg[DREG_MAX];      // where its next block goes, while it is not in view
+    uint8_t full[DREG_MAX];     // blocks of its code sent elsewhere for the room
+    uint16_t top[DREG_MAX];
+    uint16_t want[DREG_MAX];    // what its banks are to take: the .dyn's count of their blocks
+} dreg;
+// (the region in view's share of the two small tables: all of them with
+// one region, a half each with two, a quarter with more - the mask of a
+// place in it and where it starts)
+static uint16_t rc_mask = GB_RC_MASK, rc_off;
+uint8_t drc_reg_multi;          // (more than the plugin's own: the interrupts' routines, gb_asm.s)
+uint8_t drc_home_c0;
+uint16_t drc_reg_moves, drc_reg_flushes;
+_Static_assert(sizeof(dreg) + 0x101 <= GBD_DREG_KEEP, "gbd_dreg_keep's room");
+#define DREG_FULL_MAX 48
+// (room in units of 256 bytes: a segment has CFh of them after the routines)
+#define DREG_CAP (DREG_SEGS * 0xCFu)        /* a region's */
+#define DREG_ROOM_MIN (DREG_SEGS * 26)      /* (of eight segments: one) */
+#define DREG_SPARE (DREG_SEGS * 26)         /* (one) left when a bank is given its region, for what the .dyn has not; and half the first area's code besides, in a region that is not the plugin's own - what its banks call is translated there again */
+#define DREG_WANT_MIN 16                    /* a bank the .dyn has little or nothing of */
+static void dreg_view(uint8_t i);
+static void dreg_bank(void);
+static void rc_set(void) {
+    uint8_t sh = dreg.n > 2 ? 2 : dreg.n > 1;
+    rc_mask = (GB_RC_MASK >> sh) & ~7u;
+    rc_off = (uint16_t) dreg.cur * (0x800u >> sh);
+}
+// region r's copy of the routines at a segment's start: its share of the
+// small tables in the instructions of s_lookup that use them
+// (drc_rc_sites, gb_drc_asm.s)
+static void lin_open_hi(uint16_t hi, uint16_t seg);
+static void rc_patch(uint8_t r, uint16_t seg) {
+    uint8_t sh = dreg.n > 2 ? 2 : dreg.n > 1;
+    uint16_t mask = (GB_RC_MASK >> sh) & ~7u, off = (uint16_t) r * (0x800u >> sh);
+    lin_open_hi(r ? (uint16_t) (3 + r) << 4 : drc_lin_hi, seg);
+    for (uint8_t i = 0; i < DRC_RC_SITES; i++) {
+        uint16_t s = drc_rc_sites[i];
+        if (s & 0x8000) *(volatile uint16_t __far*) MK_FP(0x1000, s & 0x7FFF) = mask;
+        else *(volatile uint16_t __far*) MK_FP(0x1000, s) = *(const uint16_t __far*) (drc_stubs + s) + off;
+    }
+    gbd_lin_close();
+}
 static uint8_t seg_own(uint16_t seg) {
     uint8_t s = seg >> 12;
-    return drc_rx_seg && (s == 4 || (s >= drc_rx_seg && s < 0xC));
+    // (dynamic regions: the table and the code are the region in view's)
+    if (!drc_rx_seg) return dreg.cur && s >= 4 && s <= 0xC;
+    return s == 4 || (s >= drc_rx_seg && s < 0xC);
 }
 static uint8_t seg_shared(uint16_t seg) {
     uint8_t s = seg >> 12;
@@ -121,6 +203,7 @@ static void lin_open_hi(uint16_t hi, uint16_t seg);
 // the plugin's own region in view (gb_main.c: the state is read there
 // through its segment D000h)
 void gbd_reg_home(void) {
+    if (dreg.cur) { dreg_view(0); return; }
     uint8_t home = drc_lin_hi >> 4;
     if (!drc_rx_seg || drc_reg_c0 == home) return;
     drc_reg_c0 = home;
@@ -195,6 +278,47 @@ void gbd_reg_sync(void) {
     }
 }
 
+// dynamic regions: region i in view. Where the next block goes is each
+// region's; an exit waiting to be joined is the region left's, and is
+// not (it comes to the dispatcher again the next time).
+static void dreg_view(uint8_t i) {
+    if (i == dreg.cur) return;
+    dreg.seg[dreg.cur] = code_seg >> 12;
+    dreg.top[dreg.cur] = code_top;
+    code_seg = (uint16_t) dreg.seg[i] << 12;
+    code_top = dreg.top[i];
+    dreg.cur = i;
+    rc_set();
+    drc_link = 0;
+    drc_dlink = 0;
+    // (the variable first: an interrupt puts the view back from it)
+    drc_reg_c0 = i ? 3 + i : (uint8_t) (drc_lin_hi >> 4);
+    outportb(0xC0, drc_reg_c0);
+    drc_reg_moves++;
+}
+// the room a region has left, in units of 256 bytes
+static uint16_t dreg_room(uint8_t i) {
+    uint16_t seg = i == dreg.cur ? code_seg : (uint16_t) dreg.seg[i] << 12;
+    uint16_t top = i == dreg.cur ? code_top : dreg.top[i];
+    return ((DREG_LAST - seg) >> 12) * 0xCFu + (top < CODE_LIMIT ? (CODE_LIMIT - top) >> 8 : 0);
+}
+// everything forgotten (flush): the plugin's own region alone again. The
+// others keep their copy of the plugin's code (dreg.made).
+static void dreg_reset(void) {
+    dreg_view(0);
+    for (uint8_t i = 1; i < DREG_MAX; i++) dreg.use[i] = 0;
+    memset(dreg.want, 0, sizeof(dreg.want));
+    dreg.use[0] = 1;
+    dreg.full[0] = 0;
+    dreg.n = 1;
+    rc_set();
+    memset(AOT_REG, 0, 0x100);
+    if (drc_reg_multi) {
+        drc_reg_multi = 0;
+        gbv_line_set();
+    }
+}
+
 // (the state's banks, gb_map.h GB_ST_BANK: nothing else comes here)
 void gbd_ps_open(uint8_t bank) {
     lin_prev = inportw(WS_CART_EXTBANK_RAM_PORT);
@@ -239,9 +363,35 @@ void gbd_keep(uint16_t *v, uint8_t set) {
         v[0] = code_seg; v[1] = code_top; v[2] = drc_blocks; v[3] = drc_flushes; v[4] = drc_cart_assumed;
     }
 }
+uint8_t gbd_dreg_n(void) {
+    return dreg.n;
+}
+// (dynamic regions, a state's load: the regions are the console's as they
+// are now, not the state's - which may be another run's, with regions
+// this one has not made)
+void gbd_dreg_keep(uint8_t *v, uint8_t set) {
+    if (set) {
+        memcpy(&dreg, v, sizeof(dreg));
+        memcpy(AOT_REG, v + sizeof(dreg), 0x100);
+        rc_set();
+        // (the small tables are the state's: their places were filled
+        // for the shares there were then)
+        if (dreg.n > 1) {
+            memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
+            memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
+        }
+        drc_reg_multi = v[sizeof(dreg) + 0x100];
+        drc_home_c0 = drc_lin_hi >> 4;
+    } else {
+        memcpy(v, &dreg, sizeof(dreg));
+        memcpy(v + sizeof(dreg), AOT_REG, 0x100);
+        v[sizeof(dreg) + 0x100] = drc_reg_multi;
+    }
+}
 static void code_bank(uint16_t seg) {
     code_seg = seg;
     gbd_lin_put(seg, 0, drc_stubs, drc_stubs_size);
+    if (dreg.n > 1) rc_patch(dreg.cur, seg);    // (dynamic regions: its share of the small tables)
     code_top = drc_stubs_size;
 }
 
@@ -259,8 +409,8 @@ static void code_bank(uint16_t seg) {
 #define HAS_AT(h) DRC_HAS[((h) & (HAS_N - 1)) >> 3]
 static const uint8_t bit_of[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
 
-static void flush(void) {
-    memset(DRC_HAS, 0, HAS_N / 8);
+// the region in view emptied (the only one, but with dynamic regions)
+static void flush1(void) {
     memset((uint8_t*) DRC_RC0, 0xFF, 0x800);        // (no address is FFFFh: both small tables empty)
     memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
     gbd_lin_open(DRC_TABLE_SEG);
@@ -271,6 +421,11 @@ static void flush(void) {
     drc_link = 0;
     drc_dlink = 0;
     drc_flushes++;
+}
+static void flush(void) {
+    if (DREG_ON) dreg_reset();
+    memset(DRC_HAS, 0, HAS_N / 8);
+    flush1();
 }
 
 // (gb_main.c: a state brought back - nothing translated is its)
@@ -3584,12 +3739,15 @@ static uint8_t dyn_seen(uint16_t pc, uint16_t key) {
     gbd_lin_close();
     return (a & m) && (b & n);
 }
+static uint16_t dyn_cnt0;       // (patch 543: the first area's blocks in the .dyn - the plugin's own region's, dreg_free)
 void gbd_dyn_clear(void) {
     gbd_dynq_n = gbd_dynq_i = 0;
     gbd_lin_open(DYN_LSEG);
     _fmemset(MK_FP(0x1000, DYN_SEEN_OFF), 0, 0x2000);
     _fmemset(MK_FP(0x1000, DYN_SEEN2_OFF), 0, 0x2000);
+    _fmemset(MK_FP(0x1000, DYN_CNT_OFF), 0, 0x200);     // (patch 543: the blocks by bank, dreg_bank)
     gbd_lin_close();
+    dyn_cnt0 = 0;
     gbd_dyn_n = 0;
 }
 void gbd_dyn_seed(uint16_t pc, uint16_t key) {
@@ -3622,6 +3780,9 @@ void gbd_dynq_add(const uint8_t *b, uint8_t k) {
         uint16_t h = dyn_hash(pc, key), h2 = (uint16_t) (pc + key * 0x9E37u);     // (both maps: dyn_seen)
         *(uint8_t __far*) MK_FP(0x1000, DYN_SEEN_OFF + (h >> 3)) |= bit_of[h & 7];
         *(uint8_t __far*) MK_FP(0x1000, DYN_SEEN2_OFF + (h2 >> 3)) |= bit_of[h2 & 7];
+        // (patch 543: counted, by bank - what each will want of its region)
+        if (pc < 0x4000) dyn_cnt0++;
+        else if (pc < 0x8000 && key && key <= 0x100) (*(uint16_t __far*) MK_FP(0x1000, DYN_CNT_OFF + (key - 1) * 2))++;
     }
     gbd_lin_close();
     if (k > DYN_Q_MAX - gbd_dynq_n) k = DYN_Q_MAX - gbd_dynq_n;
@@ -3767,7 +3928,7 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         }
         if (drc_rx_seg && pc < 0x4000) { drc_aot_drop++; return 1; }    // (the first area's blocks come first)
         if (drc_rx_seg && pc >= 0x4000 && (key & ~KEY_ODD) - 1 < 0x100) AOT_REG[(key & ~KEY_ODD) - 1] = drc_reg_c0;
-    } else if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
+    } else if (!DREG_ON && code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 2) * 0x1000u) return 0;
     if (pc >= 0x8000 || !key || key >= 0x8000) return 1;
     // (the builder: a block the tool's run saw at the speed the image is
     // not for - a game's menus at the normal speed, its play at the double
@@ -3787,7 +3948,17 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         gbf_plat_map();
         moved = 1;
     }
-    if (!find_done(pc, key)) {
+    // (dynamic regions: the block's region in view for the time, and the
+    // one that was after - a block may be running in it, gbv_wait. A
+    // region with less than two segments left is left to the game, as
+    // the one region was: the block is passed over, the list goes on)
+    uint8_t dv = dreg.cur, skip = 0;
+    uint16_t dl = drc_link, ddl = drc_dlink;
+    if (DREG_ON) {
+        if (pc >= 0x4000) dreg_bank();
+        skip = dreg_room(dreg.cur) < 2 * DREG_ROOM_MIN;
+    }
+    if (!skip && !find_done(pc, key)) {
         uint16_t h = hash(pc, key);
         uint8_t i;
         for (i = 0; i < PROBES; i++)
@@ -3809,6 +3980,11 @@ uint8_t gbd_dyn_pre(uint16_t pc, uint16_t key) {
         }
         aot_want_n = 0;
         aot_draining = 0;
+    }
+    if (dreg.cur != dv) {
+        dreg_view(dv);
+        drc_link = dl;
+        drc_dlink = ddl;
     }
     if (moved) {
         gb.romx_bank = old;
@@ -4125,16 +4301,182 @@ static void aot_rt_flush(void) {
     drc_flushes++;      // (gbd_run_frame: the exit just taken is gone)
     drc_rt_flushes++;
 }
+/* ---- dynamic regions (the head of this file) ---- */
+// one more region: its copy of the plugin's code the first time (the
+// lists' segment, whose upper half is code, and the two after), its
+// table emptied, the routines at its first segment's start. 0xFF: all
+// four have blocks.
+static uint8_t dreg_new(void) {
+    uint8_t i;
+    for (i = 1; i < DREG_MAX && dreg.use[i]; i++) { }
+    if (i == DREG_MAX) return 0xFF;
+    uint8_t c0 = 3 + i;
+    if (!(dreg.made & bit_of[i])) {
+        seg_copy(GB_LIST_SEG >> 12, c0);
+        seg_copy(0xE, c0);
+        seg_copy(0xF, c0);
+        dreg.made |= bit_of[i];
+    }
+    lin_open_hi((uint16_t) c0 << 4, DRC_TABLE_SEG);
+    _fmemset(MK_FP(0x1000, 0), 0, 0x8000);
+    _fmemset(MK_FP(0x1000, 0x8000), 0, 0x8000);
+    gbd_lin_close();
+    lin_open_hi((uint16_t) c0 << 4, DRC_CODE_SEG);
+    _fmemcpy(MK_FP(0x1000, 0), drc_stubs, drc_stubs_size);
+    gbd_lin_close();
+    dreg.seg[i] = DRC_CODE_SEG >> 12;
+    dreg.top[i] = drc_stubs_size;
+    dreg.use[i] = 1;
+    dreg.full[i] = 0;
+    dreg.want[i] = 0;
+    dreg.n++;
+    rc_set();
+    if (dreg.n <= 3) {
+        // (the shares of the small tables are smaller now: every copy
+        // of the routines there is, and the tables emptied)
+        for (uint8_t r = 0; r < DREG_MAX; r++) {
+            if (!dreg.use[r] || r == i) continue;
+            uint16_t last = r == dreg.cur ? code_seg : (uint16_t) dreg.seg[r] << 12;
+            for (uint16_t sg = DRC_CODE_SEG; sg <= last; sg += 0x1000) rc_patch(r, sg);
+        }
+        memset((uint8_t*) DRC_RC0, 0xFF, 0x800);
+        memset((uint8_t*) DRC_RCX, 0xFF, 0x800);
+    }
+    rc_patch(i, DRC_CODE_SEG);
+    if (!drc_reg_multi) {
+        // (the interrupts' routines from now on put the plugin's own
+        // region in view for their time, and this one back after)
+        drc_home_c0 = drc_reg_c0 = drc_lin_hi >> 4;
+        drc_reg_multi = 1;
+        gbv_line_set();
+    }
+    return i;
+}
+// a region for a block the one in view has no room for: of the others
+// with blocks the one with the most room, if that is a segment at
+// least; else a new one; else none (0xFF)
+static uint8_t dreg_best(void) {
+    uint8_t best = 0xFF;
+    uint16_t room = 0;
+    for (uint8_t i = 0; i < DREG_MAX; i++) {
+        if (i == dreg.cur || !dreg.use[i]) continue;
+        uint16_t r = dreg_room(i);
+        if (r > room) { room = r; best = i; }
+    }
+    return room >= DREG_ROOM_MIN ? best : dreg_new();
+}
+// blocks into units of 256 bytes, by what a block has taken so far in
+// this run (translate1), between half a unit and one: Pokemon Crystal's
+// are 171 bytes from the start, Mario Tennis's 270 in the end but 390
+// over its first 64 and 528 over its first 256 - the average is not to
+// be believed when it says more than a unit
+static uint16_t tr_units, tr_acc;
+static uint16_t dreg_units(uint16_t n) {
+    if (drc_blocks < 64) return n;
+    uint32_t v = (uint32_t) n * tr_units / drc_blocks;
+    return v < n / 2 ? n / 2 : v > n ? n : (uint16_t) v;
+}
+// what a bank will want of its region, in blocks: those the .dyn has of
+// it (gbd_dynq_add counted them), DREG_WANT_MIN at least
+static uint16_t dreg_want(uint8_t bank) {
+    // (volatile: read while the window is open - the compiler, which
+    // knows nothing of the ports, read it after gbd_lin_close)
+    gbd_lin_open(DYN_LSEG);
+    uint16_t n = *(volatile const uint16_t __far*) MK_FP(0x1000, DYN_CNT_OFF + bank * 2);
+    gbd_lin_close();
+    return n < DREG_WANT_MIN ? DREG_WANT_MIN : n;
+}
+// the room of region r that is not spoken for: by what it holds, or by
+// what its banks are to take if that is more (the plugin's own: and the
+// first area's blocks the .dyn has), less what is left spare
+static uint16_t dreg_free(uint8_t r) {
+    uint16_t room = dreg_room(r), held = room < DREG_CAP ? DREG_CAP - room : 0;
+    uint16_t first = dreg_units(dyn_cnt0);
+    uint16_t want = dreg_units(dreg.want[r]) + (r ? 0 : first);
+    if (want < held) want = held;
+    want += DREG_SPARE + (r ? first / 2 : 0);
+    return want < DREG_CAP ? DREG_CAP - want : 0;
+}
+// The dispatcher, before a block of the second ROM area is looked for:
+// its bank's region in view. A bank met for the first time is given its
+// region: the one in view, if that has room for what the bank will
+// want; else the one with the most room not spoken for, a new one when
+// none has enough.
+static void dreg_bank(void) {
+    uint8_t bk = (uint8_t) gb.romx_bank, r = AOT_REG[bk];
+    if (!r) {
+        uint16_t want = dreg_want(bk), need = dreg_units(want);
+        uint8_t to = dreg.cur;
+        if (dreg_free(to) < need) {
+            uint16_t most = 0;
+            for (uint8_t i = 0; i < DREG_MAX; i++) {
+                if (!dreg.use[i]) continue;
+                uint16_t f = dreg_free(i);
+                if (f > most) { most = f; to = i; }
+            }
+            if (most < need) {
+                uint8_t n = dreg_new();
+                if (n != 0xFF) to = n;
+            }
+        }
+        AOT_REG[bk] = r = to + 1;
+        dreg.want[to] += want;
+    }
+    if ((uint8_t) (r - 1) != dreg.cur) dreg_view(r - 1);
+}
+// The region in view has no room for a block: its code's segments are
+// full, or the table's places for this one are taken. Another region
+// takes the block - and its bank with it, if it is the second area's:
+// what the bank has here stays, for the code here that still reaches
+// it. This region is emptied instead, alone, when no other has room, or
+// when it has sent DREG_FULL_MAX blocks away (code of the first area
+// met here then goes through the dispatcher to the other region and
+// back every time: better translated again, its banks given regions
+// anew as they are met). Returns the block, if the region it went to
+// has it already.
+static blk_t __far *dreg_full(uint16_t pc, uint16_t key) {
+    if (!DREG_ON) { flush(); return 0; }
+    uint8_t x = pc >= 0x4000 && pc < 0x8000;
+    uint8_t to = ++dreg.full[dreg.cur] > DREG_FULL_MAX ? 0xFF : dreg_best();
+    if (to == 0xFF) {
+        uint8_t r = dreg.cur + 1;
+        for (uint16_t b = 0; b < 0x100; b++)
+            if (AOT_REG[b] == r) AOT_REG[b] = 0;
+        dreg.full[dreg.cur] = 0;
+        dreg.want[dreg.cur] = 0;
+        drc_reg_flushes++;
+        flush1();
+        if (x) {
+            AOT_REG[(uint8_t) gb.romx_bank] = r;
+            dreg.want[dreg.cur] = dreg_want((uint8_t) gb.romx_bank);
+        }
+        return 0;
+    }
+    if (x) {
+        AOT_REG[(uint8_t) gb.romx_bank] = to + 1;
+        dreg.want[to] += dreg_want((uint8_t) gb.romx_bank);
+    }
+    dreg_view(to);
+    blk_t __far *e = find(pc, key);
+    if (e && key >= 0x8000 && !ram_same(e, pc)) e = 0;
+    return e;
+}
+
 static uint8_t tmpl_forms;      // (the count of forms a block of code in RAM starts with)
 __attribute__((noinline)) static blk_t __far *translate1(uint16_t pc, uint16_t key) {
     for (;;) {
         if (code_top > CODE_LIMIT) {
             // (an image: its translation is never thrown away - no room,
             // the interpreter instead)
-            if (code_seg >= DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u) {
+            if (code_seg >= (drc_aot ? DRC_CODE_SEG + (DRC_CODE_SEGS - 1) * 0x1000u : DREG_LAST)) {
                 if (drc_aot == 1) aot_rt_flush();
-                else if (drc_aot) return 0;
-                else flush();
+                else if (drc_aot || pre_run) return 0;
+                else {
+                    // (dynamic regions: another region, or this one emptied)
+                    blk_t __far *e = dreg_full(pc, key);
+                    if (e) return e;
+                    continue;
+                }
             } else code_bank(code_seg + 0x1000);
         }
         uint16_t h = hash(pc, key);
@@ -4144,8 +4486,9 @@ __attribute__((noinline)) static blk_t __far *translate1(uint16_t pc, uint16_t k
             if (!t->key || (t->pc == pc && t->key == key) || TOMB(t)) b = t;
         }
         if (!b) {
-            if (drc_aot) return 0;
-            flush();
+            if (drc_aot || pre_run) return 0;
+            b = dreg_full(pc, key);
+            if (b) return b;
             continue;
         }
         blk_pc = pc;
@@ -4229,6 +4572,10 @@ __attribute__((noinline)) static blk_t __far *translate1(uint16_t pc, uint16_t k
         }
         gbd_lin_put(code_seg, first, (const uint8_t*) DRC_EBUF, code_top - first);
         drc_blocks++;
+        // (what a block takes on average: dreg_units)
+        tr_acc += code_top - first;
+        tr_units += tr_acc >> 8;
+        tr_acc &= 0xFF;
         if (!in_ram && !tr_odd) dyn_note(pc, key);
         return b;
     }
@@ -4251,6 +4598,9 @@ static uint8_t *rpos_room(uint8_t r) {
 }
 __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t key) {
     uint8_t *rp = 0;
+    // (dynamic regions, one so far: a bank's first block gives the bank
+    // its region - and may be what makes a second one)
+    if (!drc_reg_multi && pc >= 0x4000 && key < 0x8000 && DREG_ON && !AOT_REG[(uint8_t) gb.romx_bank]) dreg_bank();
     uint16_t seg0 = code_seg, top0 = code_top;
     if (drc_aot == 1 && drc_rx_seg && pc >= 0x4000 && key < 0x8000) {
         uint8_t bk = (uint8_t) gb.romx_bank, c0 = drc_reg_c0;
@@ -4418,6 +4768,9 @@ void gbd_run_frame(void) {
             // by the routine, gb_drc_asm.s, s_lookup_ram)
             uint16_t kram = KEY_RAM ^ drc_kodd;
             uint16_t key = pc < 0x4000 ? (gb.rom0_bank + 1) | drc_kodd : pc < 0x8000 ? (gb.romx_bank + 1) | drc_kodd : kram;
+            // (dynamic regions, more than one: the second area's code is
+            // in its bank's)
+            if (drc_reg_multi && pc >= 0x4000 && pc < 0x8000) dreg_bank();
             blk_t __far *b = find(pc, key);
             if (b && key == kram && !ram_same(b, pc)) {
                 // Code in RAM that is no longer the bytes translated. A
@@ -4541,7 +4894,8 @@ void gbd_run_frame(void) {
                 // s_exit_dyn_f, which fills it only from a block at its
                 // first place in the big one: a return to any other came
                 // through here every time)
-                uint16_t *rc = (uint16_t*) ((pc < 0x4000 ? DRC_RC0 : DRC_RCX) + ((pc << 3) & GB_RC_MASK));
+                // (dynamic regions: in the region in view's share)
+                uint16_t *rc = (uint16_t*) ((pc < 0x4000 ? DRC_RC0 : DRC_RCX) + ((pc << 3) & rc_mask) + rc_off);
                 rc[0] = pc;
                 rc[1] = key;
                 rc[2] = b->off;

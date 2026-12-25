@@ -86,6 +86,12 @@ prof_gb0 = [0]
 f = ELFFile(open(ELF, 'rb'))
 uc = Uc(UC_ARCH_X86, UC_MODE_16)
 psram = [ctypes.create_string_buffer(0x10000) for _ in range(256)]   # (16 MiB; 8 until patch 494: an image for a game of 4 MiB has the ROM banks' mask FFh)
+# GBRUN_NOISE=seed: the PSRAM banks 44h-6Fh hold noise at the start, as the
+# console's may (gbcswan's dynamic regions take them, patch 543)
+if os.environ.get('GBRUN_NOISE'):
+    import random as _rnd
+    _r = _rnd.Random(int(os.environ['GBRUN_NOISE']))
+    for _b in range(0x44, 0x70): psram[_b].raw = bytes(_r.getrandbits(8) for _ in range(0x10000))
 sram = [ctypes.create_string_buffer(0x10000) for _ in range(8)]
 iram = ctypes.create_string_buffer(0x10000)
 uc.mem_map_ptr(0, 0x10000, 7, ctypes.addressof(iram))
@@ -461,6 +467,9 @@ def h_sd(uc, addr, size, name):
             # 0: before the game's first instruction (gb_emulate: tools/gb2wsc.py)
             if os.environ.get('GBRUN_STREQ') and g == int(os.environ['GBRUN_STREQ']) and g:
                 uc.mem_write(syms['st_req'], b'\x01')
+            # GBRUN_STBACK=frame: the state brought back at that frame (as START + B)
+            if os.environ.get('GBRUN_STBACK') and g == int(os.environ['GBRUN_STBACK']):
+                uc.mem_write(syms['st_req'], b'\x02')
             if CYCLES and g == PROF_FROM:
                 prof.clear(); hot.clear(); (CALLS.clear() if CALLS is not None else None); fhot.clear(); fcnt.clear(); prof_gb0[0] = g
                 if LJ is not None: LJ.clear()
@@ -1462,6 +1471,21 @@ if os.environ.get('GBRUN_PEEK'):
     # GBRUN_PEEK=addr,addr,...: bytes of the internal RAM at the end (hex)
     mem = bytes(iram.raw)
     print(' '.join('%s=%02X' % (a, mem[int(a, 16)]) for a in os.environ['GBRUN_PEEK'].split(',')))
+if 'dreg' in syms:
+    # (gbcswan's dynamic regions, patch 543 - gbc/ws/gb_drc.c: how many
+    # have blocks, the one in view, where each one's next block goes, the
+    # moves and the regions emptied alone, the banks each one has)
+    _m = bytes(iram.raw); _d = syms['dreg'] & 0xFFFF
+    def _w(n_): return _m[syms[n_] & 0xFFFF] | _m[(syms[n_] & 0xFFFF) + 1] << 8
+    _reg = _m[0xB700:0xB800]
+    print('dreg: n %d cur %d made %02X use %s seg %s full %s top %s; moves %d, region flushes %d, flushes %d, blocks %d, port C0h moves %d; banks by region %s' % (
+        _m[_d], _m[_d + 1], _m[_d + 2], _m[_d + 3:_d + 7].hex(), _m[_d + 7:_d + 11].hex(), _m[_d + 11:_d + 15].hex(), _m[_d + 15:_d + 24].hex(),
+        _w('drc_reg_moves'), _w('drc_reg_flushes'), _w('drc_flushes'), _w('drc_blocks'), st.get('c0_moves', 0),
+        ' '.join('%d:%d' % (r_, sum(1 for x in _reg if x == r_)) for r_ in range(1, 5))))
+    _c = psram[(0x73 ^ (0xC0 if _m[0xFDAE] else 0)) & 0xFF].raw[0xC000:0xC200]
+    print('dreg: its banks to take %s units; the .dyn has %d blocks of the first area, by bank %s' % (
+        ' '.join('%d' % (_m[_d + 24 + 2 * i_] | _m[_d + 25 + 2 * i_] << 8) for i_ in range(4)), _w('dyn_cnt0'),
+        ' '.join('%02X:%d' % (b_, _c[2 * b_] | _c[2 * b_ + 1] << 8) for b_ in range(256) if _c[2 * b_] | _c[2 * b_ + 1])))
 if GBTIME:
     # (the Game Boy's memory when its last frame ended: the same for two
     # builds that ran the same game, whatever the picture's frame of delay)
