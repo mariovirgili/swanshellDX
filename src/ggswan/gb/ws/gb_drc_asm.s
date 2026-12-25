@@ -433,6 +433,9 @@ s_exit_top:
     mov [gbf_cyc], si
     mov word ptr [drc_link], 0
     jle s_exit_top
+    cmp byte ptr [m0h_on], 0
+    je .Ls_exit_halt
+    jmp m0h_try                 // (the interrupt's routine may do nothing at this line: patch 540)
 .Ls_exit_halt:
     cmp byte ptr [gb + GB_HALTED], 0
     je s_exit_irq
@@ -475,6 +478,7 @@ s_exit_evdone:
     jmp s_exit_slow
 1:
     mov byte ptr [gb + GB_HALTED], 0
+    mov word ptr [drc_hwpc], 0
     dec word ptr [gbf_cyc]
 s_exit_irq:
     cmp byte ptr [gb + GB_IME], 0
@@ -484,6 +488,7 @@ s_exit_irq:
     and al, [0x9F0F]
     and al, 0x1F
     jz s_exit_none
+    mov word ptr [drc_hwpc], 0
     cmp bp, 0xC002
     jb s_exit_c
     cmp bp, 0xE000
@@ -512,6 +517,7 @@ s_exit_irq:
     jle s_exit_slow
     mov di, [gbf_cyc]
     jmp s_lookup
+    nop                         // (never run: s_exit_none and the routines after this at the addresses' parity they had)
 s_exit_none:
     mov ax, di
 .Ls_exit_noirq:
@@ -527,7 +533,121 @@ s_exit_slow:
     mov [gb + GB_DE], dx
     mov [gb + GB_HL], bx
     mov [gb + GB_SP], bp
+    mov word ptr [drc_hwpc], 0
     IA16_JMP gbd_leave
+    nop                         // (never run: m0h_try at an even address, the routines after it at the addresses' parity they had)
+
+// Mode 0's interrupt at a line where its routine is known to do nothing
+// (patch 540; from .Ls_exit_m0, the event done, time left; gb_drc.c,
+// m0h_walk: the routine in the first ROM area is PUSH AF, a read of LY,
+// tests of A against constants, POP AF, RETI on the way that line takes,
+// and M0H_TAB has its cycles by line). With the interrupts on, this one
+// the only one wanted, the stack in the work RAM and the read still in
+// the event's line (m0h_min: the cycles that must be left for that; the
+// routine then ends before the next event), what the routine leaves is
+// written here - the address and AF under the stack, its cycles gone -
+// and the program goes on where it was: no blocks. G-ZERO asks for the
+// interrupt at every line and does something on 49 of the 144.
+// The line: the event's cycle against s_ly's own note of the last line
+// read (gbf_lc_pos, gbf_lc_line), moved on a line when that is the one
+// before; a line further than that is left to the blocks, whose read
+// finds it.
+// Halted in a wait (drc_hwpc is the address after the HALT: set by the
+// jump back to it of a loop that only reads the high RAM into A, tests
+// it and goes back to the HALT - gb_drc.c, hw_find - and
+// cleared whenever anything else runs): the interrupt would wake the
+// program, the routine do nothing, the loop find what it found and halt
+// again before the next event, with the same registers and, under the
+// stack, the same two words. So it stays halted, and the lines after
+// this one where the same holds are passed over with it, each a mode 0
+// event as .Ls_exit_m0 does them.
+m0h_try:
+    mov di, ax
+    mov ax, [gbf_stat_done]
+    sub ax, [gbf_lc_pos]
+    cmp ax, 114
+    jb 1f
+    cmp ax, 228
+    jae 8f
+    inc byte ptr [gbf_lc_line]
+    add word ptr [gbf_lc_pos], 114
+1:
+    mov al, [gbf_lc_line]
+    xor ah, ah
+    mov si, ax
+    mov al, [si + M0H_TAB]
+    test al, al
+    jz 8f
+    cmp byte ptr [gb + GB_IME], 0
+    je 8f
+    mov ah, [0x9FFF]
+    and ah, [0x9F0F]
+    and ah, 0x1F
+    cmp ah, 2
+    jne 8f
+    xor ah, ah
+    lea si, [bp - 0xC004]
+    cmp si, 0x1FFC
+    ja 8f
+    mov si, [gbf_cyc]
+    cmp byte ptr [gb + GB_HALTED], 0
+    je 2f
+    dec si                      // (the cycle the interrupt wakes it in)
+2:
+    cmp si, [m0h_min]
+    jl 8f
+    sub si, ax
+    mov es, si                  // (the cycles left after the routine)
+    and byte ptr [0x9F0F], 0xFD
+    mov si, [gb + GB_PC]
+    mov [bp - 0x6002], si
+    mov ax, di
+    xchg al, ah                 // (F from AH and drc_n, as PUSH AF's code: gb_drc.c)
+    shl al, 1
+    and al, 0xA0
+    test di, 0x0100
+    jz 3f
+    or al, 0x10
+3:
+    or al, [drc_n]
+    mov [bp - 0x6004], ax
+    mov ax, di
+    cmp byte ptr [gb + GB_HALTED], 0
+    je 5f
+    cmp si, [drc_hwpc]
+    je 6f
+    mov byte ptr [gb + GB_HALTED], 0
+    mov word ptr [drc_hwpc], 0
+5:
+    mov [gbf_cyc], es
+    jmp .Ls_exit_noirq
+6:
+    push bx
+    mov bl, [gbf_lc_line]
+    xor bh, bh
+    mov si, [gbf_ev_pos]
+7:
+    cmp si, [gbf_m0_lim]
+    jae 4f
+    cmp byte ptr [bx + M0H_TAB + 1], 0
+    je 4f
+    inc bx
+    add si, 114
+    jmp 7b
+4:
+    mov [gbf_lc_line], bl
+    pop bx
+    mov [gbf_ev_pos], si
+    mov [gbf_m0_pos], si
+    sub si, 114
+    mov [gbf_stat_done], si
+    sub si, 63
+    mov [gbf_lc_pos], si
+    mov word ptr [gbf_cyc], 0
+    jmp s_exit_event
+8:
+    mov ax, di
+    jmp .Ls_exit_halt
 
 // AL = the byte at SI (AH and the rest kept; the V30MZ's flags not)
 s_rd:

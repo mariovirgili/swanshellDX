@@ -155,8 +155,19 @@ lin_map()
 for s in f.iter_sections():
     if s['sh_flags'] & 2 and s['sh_size'] and s['sh_type'] == 'SHT_PROGBITS' and not (COLD and IMAGE):
         uc.mem_write(s['sh_addr'] & 0xFFFFF, s.data())
+# (A function the linker dropped keeps its name, in an empty section at
+# FFFF0000h: no symbol here. A hook by name on one - f_mkdir's, below -
+# was at linear F0000h and fired whenever an instruction of a function
+# that lies across the two segments of the plugin started there: the
+# function "returned" from its middle. Patch 540: it took two tries at a
+# new function for the translator to see that the plugin was right.)
+_sec_empty = [s['sh_size'] == 0 for s in f.iter_sections()]
+def _dropped(y):
+    sh = y['st_shndx']
+    return isinstance(sh, int) and y['st_size'] and sh < len(_sec_empty) and _sec_empty[sh]
 syms = {}
 for y in f.get_section_by_name('.symtab').iter_symbols():
+    if _dropped(y): continue
     syms.setdefault(y.name, y['st_value'] & 0xFFFFF)
 
 # gbcswan's map (src/ggswan/gbc/core/gb_map.h) or gbswan's: the Game

@@ -65,6 +65,7 @@ void gbf_plat_map(void) {
         // went - have no bank in them either: everything translated is
         // forgotten, gbd_run_frame)
         drc_key0_break = 1;
+        m0h_n = m0h_on = 0;     // (and what is known of the STAT interrupt's routine there)
     }
     drc_key0 = gb.rom0_bank + 1;
     drc_keyx = gb.romx_bank + 1;

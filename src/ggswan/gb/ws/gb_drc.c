@@ -1624,6 +1624,50 @@ static void wait_skip(void) {
     else call_stub(idle == 2 ? ST_SKIP_LINE : ST_SKIP_MODE);
 }
 
+// A wait at HALT (patch 540): the block starts after a HALT (G-ZERO: HALT
+// / NOP / LDH A, (91h) / OR A / JR Z back to the HALT) and all it does
+// before a conditional jump back to that HALT is read the high RAM into
+// A and test A. (Not the work RAM: the interrupt's two words go there,
+// and a loop may be looking at them.) Whatever A and the flags were, after
+// one turn they are what the memory read makes them, and another turn
+// with that memory as it was leaves everything as it is. hw_i: that
+// jump's instruction (FFh: none); its taken way writes the block's
+// address to drc_hwpc, which says "halted here after a turn" until
+// something else runs (gb_drc_asm.s: cleared where an interrupt is
+// taken, where HALT ends and on the way out to C). m0h_try then leaves
+// the program halted through the lines whose interrupt does nothing.
+// (The turn: 40 cycles at most, so that with the interrupt's routine,
+// 60, it is over before the next line's event.)
+uint16_t drc_hwpc;
+static uint8_t hw_i;
+__attribute__((noinline)) static void hw_find(void) {
+    hw_i = 0xFF;
+    uint16_t a = blk_pc;
+    // (the block and the HALT before it in one ROM area)
+    if (a >= 0x8000 || !(a & 0x3FFF)) return;
+    const uint8_t __far *rom = MK_FP(drc_segtab[a >= 0x4000], 0);
+    if (rom[a - 1] != 0x76) return;
+    uint8_t adef = 0, fdef = 0, cyc = 0;
+    for (uint8_t i = 0; i < n_ins && i < 8; i++) {
+        if ((a & 0x3FFF) > 0x3FFC) return;
+        uint8_t op = rom[a], b1 = rom[a + 1];
+        cyc += (op_inf[op][1] >> 2) & 7;
+        if (cyc > 40) return;
+        if (op == 0xF0) {                                       // LDH A, (n): the high RAM
+            if (b1 < 0x80) return;
+            adef = 1;
+        } else if (op == 0xB7 || op == 0xA7 || op == 0xFE || op == 0xE6) {  // OR A, AND A, CP n, AND n
+            if (!adef) return;
+            fdef = 1;
+        } else if ((op & 0xE7) == 0x20 || (op & 0xE7) == 0xC2) {            // JR cc, e; JP cc, nn
+            uint16_t t = op & 0x80 ? (uint16_t) (b1 | rom[a + 2] << 8) : (uint16_t) (a + 2 + (int8_t) b1);
+            if (fdef && t == (uint16_t) (blk_pc - 1)) hw_i = i;
+            return;
+        } else if (op) return;                                  // (NOP)
+        a += op_inf[op][1] & 3;
+    }
+}
+
 __attribute__((noinline)) static void translate_block(void) {
     uint8_t ended = 0;
     uint16_t block_start = code_top;
@@ -1954,6 +1998,7 @@ __attribute__((noinline)) static void translate_block(void) {
                     uint8_t s_fl = fl, s_hfix = hfix;
                     int8_t s_nmem = nmem;
                     if (idle && i == idle_i && (uint16_t) (next + (int8_t) b1) == blk_pc) wait_skip();
+                    if (i == hw_i) { E(0xC7); E(0x06); EW(ADDR(drc_hwpc)); EW(blk_pc); }    // mov word [drc_hwpc], the block's address
                     exit_to(next + (int8_t) b1, 1);
                     fl = s_fl; hfix = s_hfix; nmem = s_nmem;
                     even_skip();
@@ -2208,6 +2253,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 uint8_t s_fl = fl, s_hfix = hfix;
                 int8_t s_nmem = nmem;
                 if (idle && i == idle_i && nn == blk_pc) wait_skip();
+                if (i == hw_i) { E(0xC7); E(0x06); EW(ADDR(drc_hwpc)); EW(blk_pc); }
                 exit_to(nn, 1);
                 fl = s_fl; hfix = s_hfix; nmem = s_nmem;
                 even_skip();
@@ -3312,6 +3358,8 @@ __attribute__((noinline)) static blk_t __far *translate(uint16_t pc, uint16_t ke
         es_ram = 0;
         tfill(pc);
         scan_block(pc);
+        if (in_ram || idle) hw_i = 0xFF;
+        else hw_find();
         uint16_t first = code_top;
         code = (uint8_t*) (uint16_t) (DRC_EBUF - first);
         if (in_ram) {
@@ -3396,8 +3444,111 @@ void gbd_init(void) {
     gbd_keys();
 }
 
+// The STAT interrupt's routine when it does nothing (patch 540). A program
+// that asks for the interrupt at every line's end and whose routine reads
+// LY, compares it with constants and returns on most lines (G-ZERO's road:
+// 95 lines of 144) paid for each of them the way through the routines
+// and two or three blocks, some 300 cycles of the V30MZ. The routine is
+// followed here once for every value LY can read as, from 0048h: PUSH AF,
+// LDH A, (44h), then CP n, SUB n, AND n, OR A, AND A and the jumps on Z
+// and C that what is known of A decides, NOP, JR, JP, and at the end POP
+// AF and RETI; all of it in the first ROM area. A path like that leaves
+// the address and AF under the stack and takes its cycles, no more:
+// M0H_TAB has those cycles by LY (with the interrupt's five), 0 for a
+// line whose path meets anything else, or is long (the read more than 40
+// cycles after the interrupt, the end more than 60: gb_drc_asm.s,
+// m0h_try, counts on the read being in the event's line and the routine
+// over before the next event). The table is made a few lines a frame
+// (m0h_n: how many so far) and used when whole (m0h_on); again when the
+// first ROM area's bank changes (gb_main.c, gbf_plat_map).
+uint8_t m0h_n, m0h_on;
+uint16_t m0h_min;
+static uint8_t m0h_rd;      // the cycles from the interrupt to the end of the routine's read of LY
+__attribute__((noinline)) static uint8_t m0h_walk(uint8_t ly) {
+    const uint8_t __far *rom = MK_FP(drc_segtab[0], 0);
+    uint16_t pc = 0x48;
+    // st: 0 nothing yet, 1 AF pushed, 2 LY read (A known), 3 Z and C known too, 4 AF popped
+    uint8_t a = 0, z = 0, c = 0, st = 0, cyc = 5;
+    m0h_rd = 0;
+    for (uint8_t n = 0; n < 24; n++) {
+        if (pc >= 0x3FFD) break;
+        uint8_t op = rom[pc], b1 = rom[pc + 1];
+        uint16_t next = pc + (op_inf[op][1] & 3);
+        cyc += (op_inf[op][1] >> 2) & 7;
+        switch (op) {
+        case 0x00:                                              // NOP
+            break;
+        case 0xF5:                                              // PUSH AF
+            if (st) return 0;
+            st = 1;
+            break;
+        case 0xF0:                                              // LDH A, (44h)
+            if (st != 1 || b1 != GB_LY) return 0;
+            st = 2;
+            a = ly;
+            m0h_rd = cyc;
+            break;
+        case 0xFE: case 0xD6: case 0xE6: case 0xB7: case 0xA7:  // CP n, SUB n, AND n, OR A, AND A
+            if (st != 2 && st != 3) return 0;
+            if (op == 0xFE || op == 0xD6) {
+                c = a < b1;
+                z = a == b1;
+                if (op == 0xD6) a -= b1;
+            } else {
+                if (op == 0xE6) a &= b1;
+                c = 0;
+                z = !a;
+            }
+            st = 3;
+            break;
+        case 0x18:                                              // JR e
+            next += (int8_t) b1;
+            break;
+        case 0xC3:                                              // JP nn
+            next = b1 | rom[pc + 2] << 8;
+            break;
+        case 0x20: case 0x28: case 0x30: case 0x38:             // JR cc, e
+        case 0xC2: case 0xCA: case 0xD2: case 0xDA: {           // JP cc, nn
+            if (st != 3) return 0;
+            uint8_t t = (op & 0x10) ? c : z;
+            if (!(op & 0x08)) t = !t;
+            if (t) {
+                cyc++;
+                if (op & 0x80) next = b1 | rom[pc + 2] << 8;
+                else next += (int8_t) b1;
+            }
+            break;
+        }
+        case 0xF1:                                              // POP AF
+            if (st < 1 || st > 3) return 0;
+            st = 4;
+            break;
+        case 0xD9:                                              // RETI
+            return st == 4 && cyc <= 60 && m0h_rd <= 40 ? cyc : 0;
+        default:
+            return 0;
+        }
+        pc = next;
+    }
+    return 0;
+}
+__attribute__((noinline)) static void m0h_step(void) {
+    uint8_t *tab = (uint8_t*) M0H_TAB;
+    for (uint8_t k = 0; k < 14; k++) {
+        tab[m0h_n] = m0h_walk(m0h_n);
+        if (++m0h_n < M0H_LINES) continue;
+        // (the read comes before any jump that looks at A: the same
+        // cycle on every line. In the event's line - 51 cycles from the
+        // event - when 64 are left of the 114 to the next event)
+        m0h_min = m0h_rd + 64;
+        for (uint8_t l = 0; l < 143; l++) if (tab[l]) m0h_on = 1;
+        break;
+    }
+}
+
 void gbd_run_frame(void) {
     gb.frame_done = 0;
+    if (m0h_n < M0H_LINES) m0h_step();
     if (!drc_cartp) {
         // (the program keeps going to the cartridge's RAM through
         // pointers, 3000 times in 32 frames: everything again, with that

@@ -35,7 +35,13 @@ for s in f.iter_sections():
     if s['sh_flags'] & 2 and s['sh_size'] and s['sh_type'] == 'SHT_PROGBITS':
         uc.mem_write(s['sh_addr'] & 0xFFFFF, s.data())
 syms, funcs = {}, []
+# (a function the linker dropped keeps its name, in an empty section at
+# FFFF0000h: no symbol here - a hook by name on one would be at linear
+# F0000h, inside whatever lies across the segments' boundary. gbrun.py,
+# patch 540)
+_sec_empty = [s['sh_size'] == 0 for s in f.iter_sections()]
 for y in f.get_section_by_name('.symtab').iter_symbols():
+    if isinstance(y['st_shndx'], int) and y['st_size'] and y['st_shndx'] < len(_sec_empty) and _sec_empty[y['st_shndx']]: continue
     a = y['st_value'] & 0xFFFFF
     syms.setdefault(y.name, a)
     if y['st_info']['type'] == 'STT_FUNC' and y['st_size']:

@@ -57,6 +57,10 @@ extern uint8_t drc_ah, drc_n, drc_tmp, drc_ei, drc_interp;
 extern uint16_t drc_link, drc_link_seg, drc_segtab[4];
 extern uint16_t drc_dlink, drc_dlink_seg;
 extern uint8_t drc_dlink_l, drc_key0_break;
+extern uint8_t m0h_n;       // the LY values M0H_TAB has so far (M0H_LINES: all)
+extern uint8_t m0h_on;      // ... it is whole and has a line where the routine does nothing
+extern uint16_t m0h_min;    // the cycles to be left at the interrupt for the routine's read of LY to be in the event's line
+extern uint16_t drc_hwpc;   // halted there in a wait that finds what it found (gb_drc.c, hw_find), or 0
 extern uint16_t drc_key0, drc_keyx;     // the table's key of the ROM bank at 0000h and at 4000h
 extern uint16_t drc_hash0, drc_hashx, drc_tseg;     // the keys' part of the table's hash; the table's segment
 extern uint8_t drc_must, drc_ram_ok;
@@ -114,6 +118,13 @@ extern const uint16_t __far drc_stub_offs[];
    of 8 bytes as the blocks' table's, in the internal RAM */
 #define DRC_RC0 0xD800
 #define DRC_RCX 0xE800
+
+/* The STAT interrupt's routine when it does nothing (patch 540: gb_drc.c,
+   m0h_walk; gb_drc_asm.s, s_exit_irq): by the LY its read sees, its
+   cycles with the interrupt's five, or 0. In the internal RAM, after the
+   first of the line interrupt's two lists (GB-MEMORY-MAP.md) */
+#define M0H_TAB 0xB760
+#define M0H_LINES 154
 
 #define ST_EXIT      0      /* leave: gb.pc is set */
 #define ST_EXIT_DYN  3      /* leave to the address in SI */
