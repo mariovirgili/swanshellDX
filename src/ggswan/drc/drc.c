@@ -3287,6 +3287,72 @@ uint16_t drc_emit_ldi_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
  * there: fl_off, frame_given past 16 bits), the caller uses the helper.
  * Sailor Moon S's loading screens read it ~100 times a frame.
  */
+#ifndef GGSWAN_SG1000
+/*
+ * ggswan, smsswan: the same result with no division when the position is
+ * inside the last line started - line_pos - 228 <= pos < line_pos, where
+ * line_pos is started * 228 (gg.c, set_started; the LINE routine): the
+ * line is started - 1. That is where a line interrupt's handler reads the
+ * counter (OutRun's does at every interrupt, 67 reads a frame: 84 cycles
+ * each by the cycle model, 15 of them the DIV). Anywhere else the
+ * division, as before. The position without a jump taken in the usual
+ * case (left above 0 and not above frame_given: no borrow); DX pushed for
+ * the division only; AH put back through the stack (AL stored over the
+ * AX pushed).
+ */
+uint16_t drc_emit_vcnt_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off) {
+    env_cache(e);
+    o = o_start = out; o_base = out_off;
+    B(0x80); B(0x3E); W(SA(fl_off)); B(0);           // cmp byte [fl_off], 0
+    uint8_t *c1 = jcc8(0x75);                        // jne C
+    B(0x83); B(0x3E); W(VA(frame_given) + 2); B(0);  // cmp word [frame_given + 2], 0
+    uint8_t *c2 = jcc8(0x75);                        // jne C
+    B(0x57); B(0x50);                                // push di, ax
+    B(0x8B); B(0x3E); W(SA(left_base));              // mov di, [left_base]
+    B(0x03); B(0x3E); W(SA(cycles));                 // add di, [cycles] (left)
+    B(0xA1); W(VA(frame_given));                     // mov ax, [frame_given]
+    // pos = frame_given - left, or 0 with left above 0 and above
+    // frame_given: a borrow, and left not 0 or less
+    B(0x29); B(0xF8);                                // sub ax, di
+    uint8_t *p1 = jcc8(0x73);                        // jnc P
+    B(0x85); B(0xFF);                                // test di, di
+    uint8_t *p2 = jcc8(0x7E);                        // jle P
+    B(0x31); B(0xC0);                                // xor ax, ax
+    land8(p1); land8(p2);                            // P:
+    B(0x8B); B(0x3E); W(VA(line_pos));               // mov di, [line_pos]
+    B(0x29); B(0xC7);                                // sub di, ax (line_pos - pos)
+    uint8_t *d1 = jcc8(0x76);                        // jbe D (the line not started yet)
+    B(0x81); B(0xFF); W(GG_CYCLES_PER_LINE);         // cmp di, 228
+    uint8_t *d2 = jcc8(0x77);                        // ja D (a line before the last started)
+    B(0xA1); W(VA(started));                         // mov ax, [started]
+    B(0x48);                                         // dec ax (the line)
+    uint8_t *have = o;                               // J: AX = the line, 261 at most
+#ifdef GGSWAN_SMS
+    B(0x3B); B(0x06); W(VA(vcnt_max));               // cmp ax, [vcnt_max] (DAh or EAh)
+#else
+    B(0x3D); W(0xDA);                                // cmp ax, DAh
+#endif
+    B(0x76); B(0x03);                                // jbe +3
+    B(0x2D); W(6);                                   // sub ax, 6
+    B(0x89); B(0xE7);                                // mov di, sp
+    B(0x36); B(0x88); B(0x05);                       // mov ss:[di], al (the AX pushed: AH as it was)
+    B(0x58); B(0x5F);                                // pop ax, di
+    B(0xF8); B(0xC3);                                // clc; ret
+    land8(c1); land8(c2);
+    B(0xF9); B(0xC3);                                // C: stc; ret
+    land8(d1); land8(d2);                            // D:
+    B(0x52);                                         // push dx
+    B(0x31); B(0xD2);                                // xor dx, dx
+    B(0xBF); W(GG_CYCLES_PER_LINE);                  // mov di, 228
+    B(0xF7); B(0xF7);                                // div di (ax = line)
+    B(0x5A);                                         // pop dx
+    B(0x3D); W(GG_LINES - 1);                        // cmp ax, 261
+    B(0x76); B((uint8_t) (have - (o + 1)));          // jbe J
+    B(0xB8); W(GG_LINES - 1);                        // mov ax, 261
+    B(0xEB); B((uint8_t) (have - (o + 1)));          // jmp J
+    return (uint16_t) (o - o_start);
+}
+#else
 uint16_t drc_emit_vcnt_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off) {
     env_cache(e);
     o = o_start = out; o_base = out_off;
@@ -3328,6 +3394,7 @@ uint16_t drc_emit_vcnt_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off) 
     B(0xF8); B(0xC3);                                // clc; ret
     return (uint16_t) (o - o_start);
 }
+#endif
 
 /*
  * Routine for IN A,(7Eh) / (CP n | AND A | OR A) / (JR|JP) cc back

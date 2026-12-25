@@ -68,7 +68,16 @@ uint16_t drc_entry[2];   // far pointer used by drc_enter: offset, segment
 #define STUB_LINE   0x0780   // the exits' common part, the line routine
 #define STUB_CTL    0x0920   // OUT (BFh),A
 #define STUB_MAP    0x0B80   // a bank change of slot 1 or 2 (put_map)
+#ifdef GGSWAN_SG1000
 #define STUB_VCNT   0x0BF8   // IN A,(7Eh) (drc_emit_vcnt_stub)
+#define STUB_VCNT_END STUB_PAIRS
+#else
+// (ggswan, smsswan: longer, in the room between OUTI's routine, which ends
+// by 0610h there, and HCALL: LDI's is at 1220h in these builds)
+#define STUB_VCNT   0x0640   // IN A,(7Eh) (drc_emit_vcnt_stub)
+#define STUB_VCNT_END STUB_HCALL
+#endif
+#define STUB_MAP_END 0x0BF8  // (put_map's routines end by here)
 #define STUB_PAIRS  0x0C48   // OUTI / OUTI / DEC L x 4 repeated (drc.c)
 #define STUB_NT     0x0D20   // a name table byte (put_nt)
 #define STUB_VWAIT  0x1110   // IN A,(7Eh) / CP n|AND A|OR A / JR|JP cc back (drc.c)
@@ -350,6 +359,9 @@ static uint8_t *put_store_regs(uint8_t *p) {
  * results as drc_fast_reentry (C), with the Z80 registers still in the x86
  * ones. Returns the offset of the common part (for HELPER).
  */
+#ifdef GGSWAN_SG1000
+// (the TMS9918A's builds: no line interrupt, fl_off is always 1 there and
+// nothing past the first checks ever runs; the routine as it was)
 static uint16_t put_line(uint8_t *stub) {
     uint8_t *p = stub + STUB_LINE;
     uint16_t a;
@@ -542,6 +554,209 @@ static uint16_t put_line(uint8_t *stub) {
 #undef BAIL
     return (uint16_t) (common - stub);
 }
+#else
+/*
+ * The same routine for ggswan and smsswan, shorter. (The one above took
+ * 307 cycles for each line interrupt, by the cycle model on OutRun: 63 of
+ * them a frame, a seventh of the frame.) The same conditions lead to the
+ * same three ends - the usual exit, the line started with no interrupt,
+ * the line started and the interrupt taken - and the same values are
+ * stored. What is not the same:
+ *   - the common exit comes first and the routine's entry after it (EXIT
+ *     jumps to *entry): a line interrupt's way has no jump over the common
+ *     exit, nor over a "jmp common" put within reach of the checks. The
+ *     checks made once AX is pushed leave through bailp, further down;
+ *   - "cycles above 0" is tested in SI, where the cycles left are then
+ *     worked out; left in -227..0 is one comparison (left + 227 below
+ *     228); halted and ei_pending are compared as one word; SP - 2 in
+ *     C000h-DFFEh is one comparison, made in BP itself, which is then
+ *     the new SP (the LEA that puts C000h back leaves the flags alone);
+ *   - line_counter * 228 and (r + 1) * 228 are an IMUL each (3 cycles;
+ *     the second was seven instructions of shifts), in AX, pushed once
+ *     for the whole routine (three times before);
+ *   - the line's start, a subroutine before (START), is in line on both
+ *     ways (put_line_start) and goes on from what the checks left in the
+ *     registers; the interrupt's 13 cycles are taken off before the
+ *     cycles are stored; IFF1 and IFF2 are cleared as one word.
+ * host/linetest.py makes a test cartridge for it.
+ */
+#define PB(x) (*p++ = (x))
+#define PW(x) (a = (x), *p++ = a, *p++ = a >> 8)
+#define S_(f) ((uint16_t) (env.state_addr + offsetof(drc_state_t, f)))
+#define Z_(f) ((uint16_t) (env.z80_addr + offsetof(z80_t, f)))
+#define V_(f) ((uint16_t) (env.vdp_addr + offsetof(gg_vdp_t, f)))
+// the line starts (as gg_fast_line). In: SI = left, DI = e (started +
+// line_counter), AX = e + r (smsswan: e + r + 1); irq: the interrupt is
+// taken too (its 13 cycles). AX, SI, DI used.
+static uint8_t *put_line_start(uint8_t *p, uint8_t irq) {
+    uint16_t a;
+    PB(0x89); PB(0x3E); PW(V_(vcounter));            // mov [vcounter], di (e)
+    PB(0x29); PB(0xF8);                              // sub ax, di (r; smsswan: r + 1)
+    PB(0x47);                                        // inc di
+    PB(0x89); PB(0x3E); PW(V_(started));             // mov [started], di (e + 1)
+#ifdef GGSWAN_SMS
+    PB(0x48);                                        // dec ax (r)
+#endif
+    PB(0xA2); PW(V_(line_counter));                  // mov [line_counter], al (r)
+    PB(0x40);                                        // inc ax (r + 1)
+    PB(0xC6); PB(0x06); PW(V_(line_pending)); PB(1); // line_pending = 1
+    PB(0xC6); PB(0x06); PW(Z_(irq)); PB(1);          // irq = 1 (update_irq: line, on)
+    PB(0x69); PB(0xC0); PW(GG_CYCLES_PER_LINE);      // imul ax, ax, 228 (want: r < 128, it fits)
+    PB(0x8B); PB(0x3E); PW(V_(frame_given));         // mov di, [frame_given] (e * 228)
+    PB(0x81); PB(0xC7); PW(GG_CYCLES_PER_LINE);      // add di, 228
+    PB(0x89); PB(0x3E); PW(V_(line_pos));            // mov [line_pos], di
+    PB(0x01); PB(0x06); PW(V_(frame_given));         // add [frame_given], ax
+    PB(0x83); PB(0x16); PW(V_(frame_given) + 2); PB(0);   // adc word [frame_given + 2], 0
+    // (the cycles run past the start of the line are not counted: left =
+    // want, as gg_fast_line; see event_step in gg.c)
+    PB(0x29); PB(0x36); PW(V_(irq_debt));            // sub [irq_debt], si (left, 0 or less)
+    PB(0x2B); PB(0x06); PW(S_(left_base));           // sub ax, [left_base]
+    if (irq) { PB(0x2D); PW(13); }                   // sub ax, 13 (the interrupt)
+    PB(0xA3); PW(S_(cycles));                        // mov [cycles], ax (left = want)
+    PB(0xC7); PB(0x06); PW(S_(link)); PW(0);         // link = 0
+    return p;
+}
+
+static uint16_t put_line(uint8_t *stub, uint16_t *entry) {
+    uint8_t *p = stub + STUB_LINE;
+    uint16_t a;
+    // common: the usual exit
+    uint8_t *common = p;
+    p = put_store_regs(p);
+    PB(0x8C); PB(0x0E); PW(S_(cur_seg));             // mov [cur_seg], cs
+    PB(0xCB);                                        // retf
+    // a conditional jump back to common / forward, landed later
+#ifdef GGSWAN_HOST
+#define BACK(op, to) do { if (p + 2 - (to) > 128) { printf("LINE stub: a jump back too long\n"); exit(1); } \
+        uint8_t r_ = (uint8_t) ((to) - (p + 2)); PB(op); PB(r_); } while (0)
+#define LAND(j) do { if (p - ((j) + 1) > 127) { printf("LINE stub: a jump too long\n"); exit(1); } \
+        *(j) = (uint8_t) (p - ((j) + 1)); } while (0)
+#else
+#define BACK(op, to) do { uint8_t r_ = (uint8_t) ((to) - (p + 2)); PB(op); PB(r_); } while (0)
+#define LAND(j) (*(j) = (uint8_t) (p - ((j) + 1)))
+#endif
+#define BAIL(op) BACK(op, common)
+    // the entry (EXIT2): out of cycles, line routine on, and the checks
+    // (nothing changed yet)
+    *entry = (uint16_t) (p - stub);
+    PB(0x8B); PB(0x36); PW(S_(cycles));              // mov si, [cycles]
+    PB(0x85); PB(0xF6);                              // test si, si
+    BAIL(0x7F);                                      // jg common
+    PB(0x80); PB(0x3E); PW(S_(fl_off)); PB(0);       // cmp byte [fl_off], 0
+    BAIL(0x75);                                      // jne common
+    PB(0x80); PB(0x3E); PW(S_(ram_fail)); PB(0);     // cmp byte [ram_fail], 0
+    BAIL(0x75);                                      // jne common
+    PB(0x03); PB(0x36); PW(S_(left_base));           // add si, [left_base] (left)
+    PB(0x8D); PB(0xBC); PW(GG_CYCLES_PER_LINE - 1);  // lea di, [si + 227]
+    PB(0x81); PB(0xFF); PW(GG_CYCLES_PER_LINE);      // cmp di, 228
+    BAIL(0x73);                                      // jae common (left above 0, or -228 and below)
+    PB(0xF6); PB(0x06); PW(V_(reg)); PB(0x10);       // test byte [reg0], 10h
+    BAIL(0x74);                                      // jz common (no line interrupt)
+    PB(0x83); PB(0x3E); PW(V_(frame_given) + 2); PB(0);   // cmp word [frame_given + 2], 0
+    BAIL(0x75);                                      // jne common
+    PB(0x83); PB(0x3E); PW(Z_(halted)); PB(0);       // cmp word [halted], 0 (and ei_pending)
+    BAIL(0x75);                                      // jne common
+    // (the interrupt's line: started + line_counter, where the counter
+    // reaches zero; the lines before it start here too, nothing happens
+    // on them: a wait loop ends its run early, lines before)
+    PB(0x8B); PB(0x3E); PW(V_(started));             // mov di, [started]
+    PB(0x85); PB(0xFF);                              // test di, di
+    BAIL(0x74);                                      // jz common (line 0)
+    // (AX too from here: the ways out pop it)
+    PB(0x50);                                        // push ax
+    PB(0xA0); PW(V_(line_counter));                  // mov al, [line_counter]
+    PB(0x30); PB(0xE4);                              // xor ah, ah
+    PB(0x01); PB(0xC7);                              // add di, ax (e)
+    PB(0x69); PB(0xC0); PW(GG_CYCLES_PER_LINE);      // imul ax, ax, 228 (line_counter * 228)
+    PB(0x03); PB(0x06); PW(V_(line_pos));            // add ax, [line_pos] (e * 228)
+    PB(0x3B); PB(0x06); PW(V_(frame_given));         // cmp ax, [frame_given]
+    PB(0x75); uint8_t *b1 = p++;                     // jne bailp
+    PB(0xA0); PW(V_(reg) + 10);                      // mov al, [reg10] (r)
+    PB(0x30); PB(0xE4);                              // xor ah, ah
+    PB(0x3C); PB(0x80);                              // cmp al, 128
+    PB(0x73); uint8_t *b2 = p++;                     // jae bailp
+    PB(0x01); PB(0xF8);                              // add ax, di (e + r)
+#ifdef GGSWAN_SMS
+    PB(0x40);                                        // inc ax
+    PB(0x3B); PB(0x06); PW(V_(present_m1));          // cmp ax, [present - 1] (191 or 223)
+#else
+    PB(0x3D); PW(GG_PRESENT_LINE - 2);               // cmp ax, 166 (e + r + 1 against 167)
+#endif
+    PB(0x73); uint8_t *b3 = p++;                     // jae bailp (next not in the view)
+    PB(0x80); PB(0x3E); PW(Z_(iff1)); PB(0);         // cmp byte [iff1], 0
+    PB(0x75); uint8_t *to_irq = p++;                 // jne IRQ
+    // NOIRQ: start the line, on at pc through DYN
+    p = put_line_start(p, 0);
+    PB(0x58);                                        // pop ax
+    {
+        uint16_t r_ = (uint16_t) (env.dyn_off - (uint16_t) (p + 3 - stub));
+        PB(0xE9); PW(r_);                            // jmp DYN
+    }
+    // the ways out once AX is pushed, and once BP is moved
+    uint8_t *bail_sp = p;
+    PB(0x8D); PB(0x6E); PB(0x02);                    // bail_sp: lea bp, [bp + 2]
+    uint8_t *bailp = p;
+    LAND(b1); LAND(b2); LAND(b3);
+    PB(0x58);                                        // bailp: pop ax
+    {
+        uint16_t r_ = (uint16_t) (common - (p + 3));
+        PB(0xE9); PW(r_);                            // jmp common
+    }
+    // IRQ: IM 1 with the stack in work RAM only; then start the line,
+    // take the interrupt
+    LAND(to_irq);
+    PB(0x80); PB(0x3E); PW(Z_(im)); PB(2);           // cmp byte [im], 2
+    BACK(0x74, bailp);                               // je bailp
+    PB(0x8D); PB(0xAE); PW((uint16_t) (0u - 0xC002u));   // lea bp, [bp - C002h]
+    PB(0x81); PB(0xFD); PW(0x1FFF);                  // cmp bp, 1FFFh (SP - 2 in C000h-DFFEh)
+    PB(0x8D); PB(0xAE); PW(0xC000);                  // lea bp, [bp + C000h] (SP - 2; the flags stay)
+    BACK(0x73, bail_sp);                             // jae bail_sp
+    p = put_line_start(p, 1);
+    PB(0xC7); PB(0x06); PW(Z_(iff1)); PW(0);         // iff1 = iff2 = 0
+    PB(0xA0); PW(Z_(r));                             // mov al, [r]
+    PB(0x88); PB(0xC4);                              // mov ah, al
+    PB(0xFE); PB(0xC0);                              // inc al
+    PB(0x25); PW(0x807F);                            // and ax, 807Fh
+    PB(0x08); PB(0xE0);                              // or al, ah
+    PB(0xA2); PW(Z_(r));                             // mov [r], al
+    PB(0x8B); PB(0x36); PW(Z_(pc));                  // mov si, [pc]
+    PB(0x89); PB(0xB6); PW((uint16_t) env.ram_delta);   // mov [bp + RAM], si (push pc)
+    PB(0xC7); PB(0x06); PW(Z_(pc)); PW(0x0038);      // pc = 0038h
+#ifndef GGSWAN_HOST
+    PB(0x83); PB(0x06); PW((uint16_t) &drc_stat_irq); PB(1);          // add word [stat_irq], 1
+    PB(0x83); PB(0x16); PW((uint16_t) &drc_stat_irq + 2); PB(0);      // adc word [stat_irq + 2], 0
+#endif
+    // the block at 0038h, if known for this slot 0 bank; else DYN
+    PB(0x83); PB(0x3E); PW(S_(fast38) + 2); PB(0);   // cmp word [fast38 + 2], 0
+    PB(0x74); uint8_t *to_dyn1 = p++;                // je DYN
+    PB(0xA0); PW(S_(keys) + 1);                      // mov al, [keys + 1] (slot 0)
+    PB(0x3A); PB(0x06); PW(S_(fast38_bank));         // cmp al, [fast38_bank]
+    PB(0x58);                                        // pop ax
+    PB(0x75); uint8_t *to_dyn2 = p++;                // jne DYN
+    PB(0xFF); PB(0x2E); PW(S_(fast38));              // jmp far [fast38]
+    LAND(to_dyn1);                                   // (DYN with ax pushed)
+    PB(0x58);                                        // pop ax
+    LAND(to_dyn2);
+    {
+        uint16_t r_ = (uint16_t) (env.dyn_off - (uint16_t) (p + 3 - stub));
+        PB(0xE9); PW(r_);                            // jmp DYN
+    }
+#ifdef GGSWAN_HOST
+    // (10 bytes more on the WonderSwan: the interrupts' count)
+    if (p + 10 > stub + STUB_CTL) { printf("LINE stub too long\n"); exit(1); }
+    if (getenv("GGSWAN_STUBS")) printf("LINE stub %X bytes\n", (unsigned) (p - stub - STUB_LINE));
+#endif
+#undef BAIL
+#undef BACK
+#undef LAND
+    return (uint16_t) (common - stub);
+}
+#undef PB
+#undef PW
+#undef S_
+#undef Z_
+#undef V_
+#endif
 
 /*
  * DYN: the exit of a block whose next address is only known at run time
@@ -1474,9 +1689,17 @@ void drc_rt_init(uint16_t bank) {
         uint16_t resume = env.state_addr + offsetof(drc_state_t, resume);
         uint8_t *p = stub + STUB_EXIT;
         *p++ = 0xC6; *p++ = 0x06; *p++ = reason; *p++ = reason >> 8; *p++ = 0;   // reason = 0
+#ifdef GGSWAN_SG1000
         *p++ = 0xE9; *p++ = (uint8_t) (STUB_LINE - (STUB_EXIT + 8));            // jmp LINE stub
         *p++ = (uint8_t) ((STUB_LINE - (STUB_EXIT + 8)) >> 8);
         uint16_t common = put_line(stub);
+#else
+        // (ggswan, smsswan: the routine's entry comes after its common part)
+        uint16_t line_entry;
+        uint16_t common = put_line(stub, &line_entry);
+        *p++ = 0xE9; *p++ = (uint8_t) (line_entry - (STUB_EXIT + 8));           // jmp LINE stub
+        *p++ = (uint8_t) ((line_entry - (STUB_EXIT + 8)) >> 8);
+#endif
 #ifdef GGSWAN_MSX
         {
             // the exits' short form (drc.c exit_x): call here / dw target,
@@ -1583,14 +1806,17 @@ void drc_rt_init(uint16_t bank) {
         {
             uint16_t map_end = put_map(stub, STUB_MAP, &map2_at, 0);
 #ifdef GGSWAN_HOST
-            if (map_end > STUB_VCNT) { printf("MAP stub: no room (%X)\n", map_end); exit(1); }
+            if (map_end > STUB_MAP_END) { printf("MAP stub: no room (%X)\n", map_end); exit(1); }
             if (getenv("GGSWAN_STUBS")) printf("MAP stubs end %X\n", map_end);
 #else
             (void) map_end;
 #endif
             uint16_t l7 = drc_emit_vcnt_stub(&env, stub + STUB_VCNT, STUB_VCNT);
 #ifdef GGSWAN_HOST
-            if (STUB_VCNT + l7 > STUB_PAIRS) { printf("VCNT stub: no room (%X)\n", l7); exit(1); }
+            if (STUB_VCNT + l7 > STUB_VCNT_END) { printf("VCNT stub: no room (%X)\n", l7); exit(1); }
+#ifndef GGSWAN_SG1000
+            if (getenv("GGSWAN_STUBS")) printf("VCNT stub %X bytes at %X\n", l7, STUB_VCNT);
+#endif
 #else
             (void) l7;
 #endif
@@ -1656,7 +1882,7 @@ void drc_rt_init(uint16_t bank) {
             || STUB_OUTI + DRC_OUTD_DELTA + l2 > STUB_NTW
             || l3 > DRC_LDD_DELTA || STUB_LDI + DRC_LDD_DELTA + l4 > STUB_HCALL) { printf("stubs too long\n"); exit(1); }
 #else
-        if (cram_end > STUB_OUTI || STUB_OUTI + l1 > STUB_HCALL || STUB_OUTI + DRC_OUTD_DELTA < STUB_TROW + 0xE0
+        if (cram_end > STUB_OUTI || STUB_OUTI + l1 > STUB_VCNT || STUB_OUTI + DRC_OUTD_DELTA < STUB_TROW + 0xE0
             || STUB_OUTI + DRC_OUTD_DELTA + l2 > STUB_NTW
             || l3 > DRC_LDD_DELTA || STUB_LDI + DRC_LDD_DELTA + l4 > STUB_NT_RUN) { printf("stubs too long\n"); exit(1); }
 #endif

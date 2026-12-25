@@ -597,12 +597,17 @@ if os.environ.get('WSRUN_LEPROBE'):
     atexit.register(lambda: print('line events (why, reg10, line):', sorted(le_hist.items(), key=lambda x: -x[1])[:25]))
 # WSRUN_STUBTRACE=1: in the LINE stub, which check sent it to the
 # common exit (the offset of the last instruction run before it)
-stub_hist = {}; stub_last = [0]
+# (the common exit: the routine's first bytes in ggswan and smsswan since
+# the shorter LINE - it starts with mov [a], ax, A3h - and after the first
+# two checks, 14 bytes on, in the others)
+stub_hist = {}; stub_last = [0]; stub_common = [None]
 def h_stub(uc, a, sz, n):
     off = a & 0xFFFF
-    if off == 0x780 + 14 and stub_last[0]:
+    if stub_common[0] is None:
+        stub_common[0] = 0x780 if uc.mem_read(CODE_BASE + 0x780, 1)[0] == 0xA3 else 0x780 + 14
+    if off == stub_common[0] and stub_last[0]:
         stub_hist[stub_last[0]] = stub_hist.get(stub_last[0], 0) + 1
-    stub_last[0] = off if off != 0x780 + 14 else 0
+    stub_last[0] = off if off != stub_common[0] else 0
 if os.environ.get('WSRUN_STUBTRACE'):
     for _b in range(6):
         uc.hook_add(UC_HOOK_CODE, h_stub, 'stub', CODE_BASE + _b * 0x10000 + 0x780, CODE_BASE + _b * 0x10000 + 0x8FF)
@@ -923,6 +928,11 @@ STUBS = [(0x0000, 0x0020, 'EXIT'), (0x0020, 0x0040, 'HELPER'), (0x0040, 0x01E0, 
          (0x01E0, 0x0240, 'CRAM'), (0x0240, 0x0600, 'OUTI/OUTD'), (0x0600, 0x0730, 'LDI/LDD'), (0x0730, 0x0780, 'HCALL'),
          (0x0780, 0x0920, 'LINE'), (0x0920, 0x0AA0, 'CTL'), (0x0B80, 0x0BF8, 'MAP'),
          (0x0BF8, 0x0C48, 'VCNT'), (0x0C48, 0x0D20, 'PAIRS'), (0x0D20, 0x0DA0, 'NT'), (0x0DA0, 0x0E90, 'CLS'), (0x0E90, 0x0F70, 'TROW'), (0x0F70, 0x1010, 'OUTI/OUTD'), (0x1010, 0x1110, 'NTW')]
+# (ggswan and smsswan: LDI's routines are at 1220h, and where the other
+# builds have them, from 0640h, is the V counter's since the shorter LINE;
+# at 0BF8h before)
+if 'sg_line_entry' not in syms:
+    STUBS = [s_ for s_ in STUBS if s_[2] != 'LDI/LDD'] + [(0x0600, 0x0640, 'OUTI/OUTD'), (0x0640, 0x0730, 'VCNT')]
 
 # sfswan: WSRUN_TYPE="frame:text|frame:text" types on the SF-7000's keyboard
 # (sf_keys, the matrix: as sftest's SF_TYPE; \n is CR), WSRUN_TEXT=1 prints
