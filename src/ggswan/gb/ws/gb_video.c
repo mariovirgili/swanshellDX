@@ -940,7 +940,10 @@ __attribute__((noinline)) void gbv_wait(void) {
         // while there are 24 lines or more to wait)
         if (drc_lz.left && (int16_t) (next_at - gbv_now_lines()) >= 24) gbd_aot_idle();
         // (the .dyn's blocks still to translate, gb_drc.c: one with 40
-        // lines or more to wait - a block takes 10 to 30)
+        // lines or more to wait. A block takes 64 on average by the
+        // console's cycle count of patch 523 - gbswan, Black Castle's
+        // first 185: 16,500 cycles - so the frame after may start late by
+        // a block's rest, and waits that much less)
         if (gbd_dynq_i < gbd_dynq_n && (int16_t) (next_at - gbv_now_lines()) >= 40) gbd_dynq_step();
     }
 }

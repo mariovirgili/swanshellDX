@@ -476,6 +476,9 @@ scf_loop:
     jae scf_slow
     mov bl, [tbuf + bx]
     xor bh, bh
+    cmp bl, 0x18
+    je scf_jr
+scf_op:
     shl bx, 1
     mov ax, [op_inf + bx]       // AL: the flags (F_END, F_OUT), AH: length, cycles, bits 5-7
     test ah, 0x60
@@ -558,6 +561,20 @@ scf_end:
 scf_want:
     mov al, 3
     jmp scf_out
+scf_jr:
+    // JR to the next instruction (18h 00h), a program's delay of 12
+    // cycles: the block goes on through it (patch 539, as gbswan;
+    // scan_block's own test is the same). Not in RAM: the operand may be
+    // read as the code runs
+    cmp byte ptr [in_ram], 0
+    jne scf_op
+    mov bx, si
+    sub bx, [tbase]
+    cmp byte ptr [tbuf + 1 + bx], 0
+    mov bx, 0x18
+    jne scf_op
+    mov ax, 0x0E00              // (no flag; 2 bytes, 3 cycles)
+    jmp scf_plain
 scf_slow:
     xor al, al
 scf_out:

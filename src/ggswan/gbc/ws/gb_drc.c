@@ -2513,6 +2513,10 @@ __attribute__((noinline)) static void translate_block(void) {
             case 0:
                 if (y == 0) break;                              // NOP
                 if (y == 3) {                                   // JR e
+                    // (to the next instruction, with the block going on
+                    // after it - scan_block: its 12 cycles and no code.
+                    // A program's delay: patch 539, as gbswan)
+                    if (!b1 && !in_ram && i + 1 < n_ins) break;
                     if (operand(pc + 1, 1)) {
                         mat();
                         nflush();
@@ -3292,6 +3296,8 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
         uint8_t m = inf[1];
         total += ((m >> 2) & 7) + 2;
         uint8_t f = op != 0xCB ? inf[0] : op_flags(op, cb);
+        // (JR to the next instruction: not the block's end - gb_asm.s, scf_jr)
+        if (op == 0x18 && !cb && !in_ram) f = 0;
         // (what is known of BC, DE, HL: nothing, and nothing kept, until
         // the block's first LD rr, nn or LD B / D / H, n - i_known)
         if (any | anyc) {
