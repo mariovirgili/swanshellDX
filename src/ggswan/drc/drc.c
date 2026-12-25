@@ -3990,8 +3990,10 @@ uint16_t drc_emit_ctl_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off) {
     B(0x83); B(0xFE); B(0x0B);                       // cmp si, 11
     uint8_t *ns1 = jcc8(0x73);                       // jae notsame
     B(0x3A); B(0xA4); W(VA(reg));                    // cmp ah, [si + reg]
-    uint8_t *ns2 = jcc8(0x75);                       // jne notsame
+    uint8_t *ns2 = jcc8(0x75);                       // jne differs
     uint8_t *same_r = jcc8(0xEB);                    // jmp same
+#ifdef GGSWAN_SG1000
+    // (the TMS9918A's builds have their own routine, not this one: as it was)
     land8(ns1); land8(ns2);
     B(0x58);                                         // pop ax
     {
@@ -4001,11 +4003,59 @@ uint16_t drc_emit_ctl_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off) {
 #endif
         B(0xEB); B((uint8_t) back);                  // jmp slow
     }
+#else
+    land8(ns1);
+    uint8_t *notsame = o, *same_r10 = 0;
+    B(0x58);                                         // pop ax
+    {
+        int16_t back = (int16_t) (slow - (o + 2));
+#ifdef GGSWAN_HOST
+        if (back < -128) { extern void abort(void); abort(); }
+#endif
+        B(0xEB); B((uint8_t) back);                  // jmp slow
+    }
+    land8(ns2);
+    /*
+     * Register 10, the line counter's reload, with another value while the
+     * line interrupt is on (register 0, bit 4): stored, and that is all
+     * (patch 536). C plans the timing again for it (z80_break, gg.c) - the
+     * block's next exit back to C, event_step, the rest of the run with
+     * the routines off - but the plan is the line where the counter
+     * reaches 0, which this value does not move: it is read when the
+     * counter is reloaded there (vdp_lines; the LINE routine reads the
+     * register too). With the interrupt off the lines are started many at
+     * a time, with the value of that moment for all the reloads among
+     * them: C then, as before. Super Monaco GP II writes it five times a
+     * frame for its road (lines 39, 79, 119, 160 and 193), OutRun twice.
+     * One case is not as it was. Below the picture the counter is
+     * reloaded at every line, and the stop in C started the lines up to
+     * the write: after a write during the frame's last line, a second one
+     * before the frame's end was seen (the block ran past it) came too
+     * late for the next frame's first reload. Now it is taken, as it was
+     * already with no write on the last line. Neither is the VDP's value,
+     * the register at the start of that line (host/r10test.py).
+     * (After the jump back to slow, which is as far as a short jump goes:
+     * the host build stops there, the WonderSwan's does not check.)
+     */
+    if (!env->no_fast) {
+        B(0x83); B(0xFE); B(0x0A);                   // cmp si, 10
+        B(0x75); B((uint8_t) (notsame - (o + 1)));   // jne notsame
+        B(0xF6); B(0x06); W(VA(reg)); B(0x10);       // test byte [reg], 10h
+        B(0x74); B((uint8_t) (notsame - (o + 1)));   // jz notsame
+        B(0x88); B(0x26); W(VA(reg) + 10);           // mov [reg + 10], ah
+        same_r10 = jcc8(0xEB);                       // jmp same
+    } else {
+        B(0xEB); B((uint8_t) (notsame - (o + 1)));   // jmp notsame
+    }
+#endif
     land8(r8);
     B(0x3A); B(0x26); W(SA(hs_last));                // cmp ah, [hs_last]
     uint8_t *diff = jcc8(0x75);                      // jne differ
     B(0x88); B(0x26); W(VA(reg) + 8);                // mov [reg + 8], ah
     land8(same_r);
+#ifndef GGSWAN_SG1000
+    land8(same_r10);
+#endif
     B(0x88); B(0x26); W(VA(addr));                   // mov [addr], ah
     B(0x88); B(0xC4);                                // mov ah, al
     B(0x80); B(0xE4); B(0x3F);                       // and ah, 3Fh
