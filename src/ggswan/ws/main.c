@@ -34,7 +34,7 @@
 /* === IRAM layout (color mode) ===
  * $4000-$7FFF  Game Gear VRAM = WS 4bpp tiles 0-511 (same tile format)
  * $8000-$9FFF  Game Gear work RAM
- * $A000-       debug font tiles (768+)
+ * $A000-       debug font tiles (768+; cvswan: 974+, $B9C0, see FONT_TILE)
  * $BFC0/$BFE0  tile 1022 (opaque, border mask) / 1023 (blank)
  * $C000-$FDFF  free in color mode; used by the plugin:
  *   $D000-$DFFF  recompiler: L0 cache of RET / JP (HL) targets (drc_rt.c)
@@ -49,10 +49,28 @@
  */
 #define GG_VRAM_ADDR 0x4000
 #define GG_RAM_ADDR  0x8000
+#ifdef GGSWAN_COLECO
+// cvswan: the font is the last 48 tiles before the mask's, and the
+// background's second run of tiles (sg_video.inc, SG_BG_HIGH) ends
+// there and starts lower, where the other builds have their work RAM.
+// (Not the font down there: load_rom reads the file through the 8 KiB
+// at GG_RAM_ADDR, and the text on the screen would be that.)
+#define FONT_TILE    974
+#else
 #define FONT_TILE    768
+#endif
 #define MASK_TILE    1022
 #define TILE_ADDR(t) (0x4000 + (uint16_t) (t) * 32)
 #define TILE_ENTRY(t) (((t) & 0x1FF) | (((t) >> 9) << 13))
+// (a glyph's: the font's 48 tiles are in one half of the 1,024, and the
+// first one's entry plus g is shorter code than TILE_ENTRY of the sum
+// where the sum of FONT_TILE and a byte could pass 1,023)
+#ifdef GGSWAN_COLECO
+#define FONT_ENTRY(g) (TILE_ENTRY(FONT_TILE) + (g))
+_Static_assert((FONT_TILE & 0x1FF) + 47 < 512, "FONT_ENTRY");
+#else
+#define FONT_ENTRY(g) TILE_ENTRY(FONT_TILE + (g))
+#endif
 #define PAL_ENTRY(p) ((uint16_t) (p) << 9)
 #define FONT_PALETTE 14
 #define MASK_PALETTE 15
@@ -198,7 +216,7 @@ static void text_print(const char __far *s) {
                 break;
             }
         }
-        map2[text_y * 32 + x] = TILE_ENTRY(FONT_TILE + g) | PAL_ENTRY(FONT_PALETTE);
+        map2[text_y * 32 + x] = FONT_ENTRY(g) | PAL_ENTRY(FONT_PALETTE);
         x++;
     }
     text_y += text_step;
@@ -3602,7 +3620,7 @@ static uint16_t cv_kp_tile(char ch, uint8_t pal) {
     uint8_t g = 0;
     for (uint8_t i = 0; font_chars[i]; i++)
         if (font_chars[i] == ch) { g = i; break; }
-    return TILE_ENTRY(FONT_TILE + g) | PAL_ENTRY(pal);
+    return FONT_ENTRY(g) | PAL_ENTRY(pal);
 }
 
 static void cv_kp_draw(void) {
@@ -5972,7 +5990,7 @@ static uint16_t font_entry(char c) {
     uint8_t g = 0;
     for (uint8_t i = 0; font_chars[i]; i++)
         if (font_chars[i] == c) { g = i; break; }
-    return TILE_ENTRY(FONT_TILE + g) | PAL_ENTRY(FONT_PALETTE);
+    return FONT_ENTRY(g) | PAL_ENTRY(FONT_PALETTE);
 }
 
 // Diagnostics in the borders (screen 2, outside the Game Gear view):

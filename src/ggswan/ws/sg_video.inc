@@ -101,12 +101,27 @@ uint16_t ws_map2_iram(void) {
 
 // tiles 0-159: the sprites' (a kind takes 1, 4 or 16 of them); the
 // background's slots: 160-511, then 816-1021 (after the font: where the
-// Game Gear's builds have the recompiler's buffer, drc_rt.c)
+// Game Gear's builds have the recompiler's buffer, drc_rt.c).
+// cvswan (patch 537): 160-511, then 580-973, with the font after them
+// (main.c, FONT_TILE). Its work RAM is 1 KiB: from 8880h to 9FFFh of the
+// internal RAM, tiles 580-767, there was nothing once the game runs
+// (load_rom's buffer before that). 746 slots in all, more than the 696
+// places of the whole picture (below): Popeye's, which has a character
+// of its own in nearly every place, lost its last rows with 558.
 #define SG_SPR_TILES 160
 #define SG_BG_FIRST SG_SPR_TILES
 #define SG_NSLOT_LO (512 - SG_BG_FIRST)
+#ifdef GGSWAN_COLECO
+#define SG_BG_HIGH 580
+#define SG_BG_END 974
+#else
 #define SG_BG_HIGH 816
-#define SG_NSLOT (SG_NSLOT_LO + 1022 - SG_BG_HIGH)
+#define SG_BG_END 1022
+#endif
+#define SG_NSLOT (SG_NSLOT_LO + SG_BG_END - SG_BG_HIGH)
+// (for the numbers in the assembly below: the expression as text)
+#define SG_STR_(x) #x
+#define SG_STR(x) SG_STR_(x)
 #define SG_NONE 0xFFFF
 #define SG_BLANK TILE_ENTRY(1023)        // (screen 1: nothing there)
 static inline uint16_t sg_slot_tile(uint16_t s) {
@@ -119,7 +134,11 @@ static inline uint16_t sg_slot_entry(uint16_t s) {
 static inline uint16_t sg_entry_slot(uint16_t e) {
     return (e & 0x2000) ? (e & 0x1FF) + 512 - SG_BG_HIGH + SG_NSLOT_LO : e - SG_BG_FIRST;
 }
-_Static_assert(FONT_TILE + 48 <= SG_BG_HIGH && TILE_ADDR(SG_BG_HIGH) == 0xA600, "sgswan: tiles");
+#ifdef GGSWAN_COLECO
+_Static_assert(TILE_ADDR(SG_BG_HIGH) == 0x8880 && FONT_TILE == SG_BG_END && FONT_TILE + 48 == 1022 && SG_NSLOT == 746, "cvswan: tiles");
+#else
+_Static_assert(FONT_TILE + 48 <= SG_BG_HIGH && TILE_ADDR(SG_BG_HIGH) == 0xA600 && SG_BG_END == 1022 && SG_NSLOT == 558, "sgswan: tiles");
+#endif
 /*
  * The slots' tables are not in the internal RAM (there is no room left:
  * tiles, the work RAM, the recompiler's buffer and caches) but in the
@@ -182,9 +201,9 @@ static uint8_t sg_vx = 0xFF, sg_vy = 0xFF;
  * for the same picture). A sprite keeps its height: only where it is is
  * scaled, so the pieces of a tall figure overlap by a quarter. A screen
  * may then show more different characters than there are tiles (29 x 24
- * = 696 places, 558 tiles): the ones that find none are left empty
- * (sg_starved). Not in text mode, which has a tile for each place of its
- * 29 x 19.
+ * = 696 places, 558 tiles; not cvswan's 746): the ones that find none
+ * are left empty (sg_starved). Not in text mode, which has a tile for
+ * each place of its 29 x 19.
  * Which two lines of a character are left out is sg_sq_pack's alone (and
  * sg_dirty_tiles_asm's copy of it), with sg_sq_line for the sprites:
  * lines 1 and 5 keep the letters' middle bar ("PLAYER" reads "PLAYCR"
@@ -561,7 +580,8 @@ static void sg_cell(uint8_t row, uint8_t col, uint8_t name) {
 }
 
 #ifndef GGSWAN_HOST
-_Static_assert(SG_BG_FIRST == 160 && SG_NSLOT_LO == 352 && SG_NSLOT == 558
+// (drc_asm.s has SG_BG_HIGH as SG_A_BG_HIGH, by the same #ifdef)
+_Static_assert(SG_BG_FIRST == 160 && SG_NSLOT_LO == 352 && SG_NSLOT <= 1024
                && SG_BLANK == 0x21FF, "drc_asm.s: sg_nt_span_asm constants");
 uint16_t sg_nt_par[2];   // [0]: lo=len, hi=row_or_hi; [1]: row_mask
 uint8_t sg_nt_span_asm(uint16_t *map_ptr, const uint8_t *names);
@@ -690,7 +710,7 @@ static void sg_unit_tiles(uint16_t a) {
 }
 
 #ifndef GGSWAN_HOST
-_Static_assert(SG_NSLOT_LO == 352 && SG_NSLOT == 558 && SG_DONE_MAX == 256
+_Static_assert(SG_NSLOT_LO == 352 && SG_NSLOT <= 1024 && SG_DONE_MAX == 256
                && SG_DIRTY_ADDR == 0xFA00 && SG_PAGE_ADDR == 0xD900,
                "sg_dirty_tiles_asm: fixed offsets");
 
@@ -878,7 +898,7 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "loop 30b\n\t"
         "jmp 32f\n\t"
     "31:\n\t"
-        "movw $558, %%cx\n\t"
+        "movw $" SG_STR(SG_NSLOT) ", %%cx\n\t"
         "xorw %%bx, %%bx\n\t"
     "33:\n\t"
         "andb $0xFD, %%es:0x2000(%%bx)\n\t"
@@ -934,7 +954,7 @@ __attribute__((noinline)) static void sg_dirty_tiles_asm(void) {
         "addw $0x5400, %%di\n\t"              /* TILE_ADDR(160 + s) */
         "cmpw $352, %%bx\n\t"
         "jb 21f\n\t"
-        "addw $0x2600, %%di\n\t"              /* TILE_ADDR(816 - 352 + s) */
+        "addw $" SG_STR(((SG_BG_HIGH - 512) * 32)) ", %%di\n\t"   /* TILE_ADDR(SG_BG_HIGH - 352 + s) */
     "21:\n\t"
         "movw $0x2000, %%dx\n\t"
         "movw %%dx, %%es\n\t"                 /* ES = 0x2000 (sg_vr) */
@@ -1720,7 +1740,13 @@ GGSWAN_HOST_VISIBLE void video_init(void) {
     sg_vr = MK_FP(0x2000, 0xC000);
 #endif
     memset(TILE_PTR(0), 0, 0x4000);
+#ifdef GGSWAN_COLECO
+    // (the font is between the two)
+    memset(TILE_PTR(SG_BG_HIGH), 0, (SG_BG_END - SG_BG_HIGH) * 32);
+    memset(TILE_PTR(1022), 0, 2 * 32);
+#else
     memset(TILE_PTR(SG_BG_HIGH), 0, (1024 - SG_BG_HIGH) * 32);
+#endif
     // the slots' tables (sg_tab_open)
     sg_tab_open();
     sg_slot_of = MK_FP(0x1000, 0x0000);

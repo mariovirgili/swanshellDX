@@ -97,10 +97,17 @@ libdrcsys_sg.so: drcsys.c sg_ref.h ../ws/main.c ../ws/sg_video.inc ../ws/drc_rt.
 # cvswan (the ColecoVision plugin, -DGGSWAN_COLECO on top of -DGGSWAN_SG1000):
 # ./cvtest game.col 600 out: with the built-in BIOS (core/cv_bios.asm,
 # made by mkcvbios.py); CV_BIOS=coleco.rom ./cvtest ...: with that one
-cv: cvtest libdrcsys_cv.so
+cv: cvtest wssim_cv libdrcsys_cv.so
 
 cvtest: sg_main.c sg_ref.h ../core/cv_bios.h ../core/gg.c ../core/sg_vdp.c ../core/z80.c
 	$(CC) $(CFLAGS) -DGGSWAN_SG1000 -DGGSWAN_COLECO -o $@ $(filter %.c,$^)
+
+# ./wssim_cv game.col 600 out [keys]: cvswan's WonderSwan side (main.c,
+# sg_video.inc) against the reference renderer, with the built-in BIOS;
+# the keypad's keys as 1000h + key * 100h (100:1100,110:0 is key 1 at
+# frame 100); GGSWAN_SQUEEZE=1 for the whole picture
+wssim_cv: wssim.c wssim_drcst.c sg_ref.h ../core/cv_bios.h ../ws/main.c ../ws/sg_video.inc ../core/gg.c ../core/sg_vdp.c ../core/z80.c
+	$(CC) $(CFLAGS) -DGGSWAN_SG1000 -DGGSWAN_COLECO -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $(filter %.c,$^)
 
 libdrcsys_cv.so: drcsys.c sg_ref.h ../core/cv_bios.h ../ws/main.c ../ws/sg_video.inc ../ws/drc_rt.c ../drc/drc.c ../core/gg.c ../core/sg_vdp.c ../core/z80.c
 	$(CC) $(CFLAGS) -shared -fPIC -DGGSWAN_SG1000 -DGGSWAN_COLECO -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $(filter %.c,$^)

@@ -15,6 +15,9 @@
 #include "../core/msx_bios.h"
 #include "../ws/drc_rt.h"
 #endif
+#ifdef GGSWAN_COLECO
+#include "../core/cv_bios.h"
+#endif
 
 #ifdef GGSWAN_SF7000
 void gg_platform_code_write(uint16_t a) { (void) a; }   // (no recompiler here)
@@ -406,6 +409,18 @@ int main(int argc, char **argv) {
     msx_ram_lo = MK_FP(0x1000, 0x0000);
     gg_every_line = 1;
     gg_init(banks8);
+#elif defined(GGSWAN_COLECO)
+    // cvswan (wssim_cv): the built-in BIOS at 0000h, the cartridge (up to
+    // 32 KiB) at 4000h of the PSRAM's first bank, as the plugin and
+    // drcsys.c load them
+    memcpy(psram, cv_bios_builtin, 0x2000);
+    size_t n = fread(psram + 0x4000, 1, 0x8000, f);
+    fclose(f);
+    uint16_t banks = (n + 0x3FFF) >> 14;
+    video_init();
+    sound_init();
+    gg_every_line = 1;
+    gg_init(banks);
 #else
     size_t n = fread(psram, 1, sizeof(psram), f);
     fclose(f);
@@ -424,7 +439,14 @@ int main(int argc, char **argv) {
             int kf = atoi(k);
             const char *col = strchr(k, ':');
             if (!col) break;
-            if (kf == fr) gg.keys = strtol(col + 1, NULL, 16);
+            if (kf == fr) {
+                long kv = strtol(col + 1, NULL, 16);
+                gg.keys = kv & 0xFF;
+#ifdef GGSWAN_COLECO
+                // (the keypad as drcsys.py has it: 1000h | key << 8; 100:1100 is key 1)
+                gg.cv_keypad = (kv & 0x1000) ? (uint8_t) ((kv >> 8) & 0x0F) : 0xFF;
+#endif
+            }
             const char *comma = strchr(col, ',');
             if (!comma) break;
             k = comma + 1;

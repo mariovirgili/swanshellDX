@@ -188,6 +188,17 @@ sg_line_entry:
     jmp line_irq_slow
 
 #ifndef GGSWAN_ZX   // (zxswan: zx_video.inc, no tables to convert)
+// (sg_video.inc: SG_BG_HIGH and SG_BG_END, the background's second run of
+// tiles, and SG_NSLOT, its slots in all - 352 in the first run)
+#ifdef GGSWAN_COLECO
+#define SG_A_BG_HIGH 580
+#define SG_A_BG_END 974
+#else
+#define SG_A_BG_HIGH 816
+#define SG_A_BG_END 1022
+#endif
+#define SG_A_NSLOT (352 + SG_A_BG_END - SG_A_BG_HIGH)
+#define SG_A_HIGH_ENTRY (0x2000 + SG_A_BG_HIGH - 352 - 512)
     // uint8_t sg_nt_span_asm(uint16_t *map_ptr, const uint8_t *names)
     // Fast path for sg_cell() over a horizontal span while SG_TABLE_BANK is
     // mapped at 0x1000. sg_nt_par[0] = (row_or_hi << 8) | len, [1] = mask.
@@ -233,7 +244,7 @@ sg_nt_span_asm:
     mov ax, bx
     cmp ax, 352                             // SG_NSLOT_LO
     jb 1f
-    add ax, 0x1FD0                          // 0x2000 + SG_BG_HIGH - SG_NSLOT_LO - 512
+    add ax, SG_A_HIGH_ENTRY                 // 0x2000 + SG_BG_HIGH - SG_NSLOT_LO - 512
     jmp 2f
 1:
     add ax, 160                             // SG_BG_FIRST
@@ -273,7 +284,7 @@ sg_nt_span_asm:
     je 6f
     test bp, 0x2000
     jz 3f
-    sub bp, 0x1FD0
+    sub bp, SG_A_HIGH_ENTRY
     jmp 4f
 3:
     sub bp, 160
@@ -287,9 +298,9 @@ sg_nt_span_asm:
     or byte ptr es:[bp + 0x2000], 1
     mov ax, word ptr [sg_ring_head]
     add ax, word ptr [sg_ring_n]
-    cmp ax, 558                             // SG_NSLOT
+    cmp ax, SG_A_NSLOT                      // SG_NSLOT
     jb 5f
-    sub ax, 558
+    sub ax, SG_A_NSLOT
 5:
     mov bx, ax
     shl bx, 1
