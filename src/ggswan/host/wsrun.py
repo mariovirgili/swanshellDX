@@ -497,13 +497,23 @@ st_snap = [None, 0]
 # addresses) and the C variables both builds have with the same size, by
 # name, but the plugin's own (the card, the files, the translator, the
 # code cache, code addresses). For measuring only: not what the console does.
+# The two logs of deferred VRAM writes (main.c: LOG_A, LOG_B in the internal
+# RAM) stay this build's own, what they hold and where they are filled
+# (log_start, pend_start, pend_top, defer_seen and, in drc_st, log_top,
+# log_end, log_last): up to patch 534 log_start came from the state and
+# drc_st's log_top did not, and the first time the log was written to VRAM
+# after the load it could be C400h-F200h, 11,776 bytes of other things read
+# as addresses and lengths (OutRun: a byte of the Z80's RAM among the rest,
+# CBC3h, at a moment of the WS's own time, not the same in two builds).
 STATE_FROM = os.environ.get('WSRUN_STATE_FROM'); st_own = [0]
 ST_SKIP_PFX = ('fs', 'FatFs', 'Fsid', 'st_', 'fp', 'cfg_', 'drc_', 'cache_', 'code_bank', 'pending_', 'block_', 'o', 'cold',
                'env', 'hl_es', 'fkind', 'idle_', 'prof_', 'vblanks', 'frame_credit', 'frame_waiting', 'menu_', 'show_stats',
                'gg_cpu_', 'rd_', 'run_pc', 'in_block', 'force_nolink', 'remap', 'dyn_', 'bench_', 'diag_', '__nile', 'nilefs',
                'last_fps', 'card_state', 'cv_kp', 'exit_held', 'step_', 'stats_', 'cycles_main', 'check_', 'CSWTCH', 'defopt', 'r8x', 'r16x',
                'alu_', 'victim', 'bhead', 'cnt', 'bnxt', 'idx', 'cand', 'have', 'dead', 'sg_kind', 'mask16', 'bit16', 'text_',
-               'font', 'l_', 'help', 'kp_code', 'wave_table', 'psg_volume_table', 'vol_table', 'pcm_')
+               'font', 'l_', 'help', 'kp_code', 'wave_table', 'psg_volume_table', 'vol_table', 'pcm_',
+               'log_', 'pend_', 'defer_', 'sync_reads')
+ST_LOGS = ((0xC400, 0x0C00), (0xF200, 0x0C00))   # (main.c: LOG_A, LOG_B, LOG_SIZE)
 def _objsyms(path):
     out = {}
     for sy in ELFFile(open(path, 'rb')).get_section_by_name('.symtab').iter_symbols():
@@ -520,6 +530,9 @@ def st_convert(uc):
     new = bytearray(uc.mem_read(0, 0x10000))
     new[:4] = magic
     new[0x4000:] = part0[0x4000:]
+    if 'log_start' in mine:
+        for a0, n0 in ST_LOGS:
+            new[a0:a0 + n0] = uc.mem_read(a0, n0)
     n = 0
     for name, (a, sz) in theirs.items():
         if name.startswith(ST_SKIP_PFX): continue
