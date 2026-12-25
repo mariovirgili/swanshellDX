@@ -4023,7 +4023,7 @@ uint16_t drc_emit_ctl_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off) {
          * left_base + [cycles]; as gg_current_line). AH = the value.
          */
         // (C when the frame position is not plain: fl_off is set after a
-        // remap, whose [cycles] = -30000 make it overflow, and the like)
+        // remap, whose [cycles] start below 0 again, and the like)
         B(0x80); B(0x3E); W(SA(fl_off)); B(0);       // cmp byte [fl_off], 0
         uint8_t *c1 = jcc8(0x75);                    // jne C
         // (no room for another split: C, which makes some)

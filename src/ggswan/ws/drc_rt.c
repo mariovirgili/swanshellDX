@@ -2347,14 +2347,29 @@ static uint8_t in_block;
 
 static int16_t remap_saved;   // cycles left when the mapping changed
 static uint8_t remapped;
+/*
+ * After a mapping change, or when the timing is to be planned again
+ * (z80_break), the block counts down from DRC_REMAP_CYC, below 0, so that
+ * its next exit is not linked and comes back to C. It was -30000 up to
+ * patch 532: what the block took before that exit had only to pass 2,768
+ * cycles (the OUTI routine takes 16 a byte at once, 4,096 for 256) and the
+ * 16-bit count was positive again - the exits stayed linked for another
+ * 32,767 cycles, with no line or frame event in them. OutRun's frame
+ * interrupt writes the VDP's register 10 early: in the frame looked at
+ * (157 with drcsys.py's keys) the game ran 35,535 cycles on from that
+ * write, 20,000 past the frame's end, its wait for the V counter reading
+ * FFh 388 times. -8192 leaves the block 24,576 cycles (and 8,192 to
+ * whatever gives cycles back to the count in between).
+ */
+#define DRC_REMAP_CYC (-8192)
 int32_t drc_cycles_left(void) {
     if (!in_block)
         return z80.cycles;
-    // after a mapping change the block counts down from -30000 (to stop
-    // at its end): the real count is remap_saved, less what ran since;
+    // after a mapping change the block counts down from DRC_REMAP_CYC (to
+    // stop at its end): the real count is remap_saved, less what ran since;
     // in 32 bits (block_start - cycles passes the 16-bit int: Sonic's
     // scroll write after its register 1 write gave line 106, not 193)
-    int16_t c = remapped ? (int16_t) (remap_saved + (drc_st.cycles + 30000)) : drc_st.cycles;
+    int16_t c = remapped ? (int16_t) (remap_saved + (drc_st.cycles - DRC_REMAP_CYC)) : drc_st.cycles;
     return z80.cycles - ((int32_t) block_start - c);
 }
 
@@ -2611,7 +2626,7 @@ static void drc_helper_body(void) {
             )) {
             remapped = 1;
             remap_saved = drc_st.cycles;
-            drc_st.cycles = -30000;
+            drc_st.cycles = DRC_REMAP_CYC;
             drc_st.fl_off = 1;   // (the generated routines: C, which knows)
         }
         return;
@@ -2693,7 +2708,7 @@ static void drc_helper_body(void) {
         // or the timing must be planned again (z80_break): stop too
         remapped = 1;
         remap_saved = drc_st.cycles;
-        drc_st.cycles = -30000;
+        drc_st.cycles = DRC_REMAP_CYC;
         drc_st.fl_off = 1;   // (the generated routines: C, which knows)
     }
 }
@@ -4410,7 +4425,7 @@ int32_t drc_z80_run(int32_t cycles) {
         in_block = 0;
         if (remapped) {
             remapped = 0;
-            drc_st.cycles = remap_saved + (drc_st.cycles + 30000);
+            drc_st.cycles = remap_saved + (drc_st.cycles - DRC_REMAP_CYC);
         } else if (drc_st.link) {
             pending_link = drc_st.link;
             pending_seg = drc_entry[1];
