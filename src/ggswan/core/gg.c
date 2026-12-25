@@ -1347,6 +1347,33 @@ static inline uint16_t present_cycles(void) {
 #define GG_VBL_DELTA_CYCLES ((uint16_t) ((GG_VBL_LINE - GG_PRESENT_LINE) * (unsigned) GG_CYCLES_PER_LINE))
 #endif
 
+/*
+ * The next stop falls before the one the CPU already has the cycles for
+ * (want below 0): they are taken back, down to the new stop. It happens
+ * when the line interrupt is turned on with the frame under way (register
+ * 0, bit 4) and the counter reaches 0 before the stop planned without it,
+ * the frame presented or the frame interrupt. Up to patch 533 the cycles
+ * given stayed given: the CPU ran on to the old stop, up to 168 lines, and
+ * only there was the interrupt found late and the frame's position put
+ * back on its line (event_step_slow) - or at the first write to register
+ * 0, 1 or 10 with a new value, which comes here too. Sonic Spinball does
+ * it in 58 of its first 1,000 frames: the line interrupt on at line 13,
+ * the counter at 0, the stop planned at line 168 (192 on the Master
+ * System). (Between two runs the cycles left are z80.cycles: gg_run_frame,
+ * gg_line_event. The TMS9918A's builds have no line interrupt: their
+ * stops only move on.)
+ */
+#ifndef GGSWAN_SG1000
+static __attribute__((noinline)) int32_t stop_earlier(uint16_t target, int32_t want) {
+    z80.cycles += want;
+    frame_given = target;
+    return 0;
+}
+#define STOP_EARLIER(target, want) ((want) ? stop_earlier(target, want) : 0)
+#else
+#define STOP_EARLIER(target, want) 0
+#endif
+
 // One step of the frame loop below without the per-line mode, at frame
 // position pos: start the lines the CPU has reached, then the cycles to run
 // up to the next event (or -1: the end of the frame, left to gg_run_frame)
@@ -1419,10 +1446,11 @@ static __attribute__((noinline)) int32_t event_step_slow(uint16_t pos) {
         return -1;
     uint16_t e = next_event(st);
     uint16_t target = e * (uint16_t) GG_CYCLES_PER_LINE;
-    // (cycles already given but not run yet, after an early stop, count)
+    // (cycles already given but not run yet, after an early stop, count;
+    // more of them than the next stop asks for are taken back)
     int32_t want = (int32_t) target - frame_given;
     if (want <= 0)
-        return 0;
+        return STOP_EARLIER(target, want);
     frame_given = target;
     return want;
 }
@@ -1613,7 +1641,7 @@ static int32_t event_step(uint16_t pos) {
 ret_want:;
     int32_t want = (int32_t) target - frame_given;
     if (want <= 0)
-        return 0;
+        return STOP_EARLIER(target, want);
     frame_given = target;
     return want;
 }
