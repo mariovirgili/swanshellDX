@@ -139,8 +139,10 @@ code.
 The PSRAM bank 73h (segment 3000h through `gbd_lin_open`, not in the
 linear area) holds the blocks of the `.dyn` file (patch 382): a bit for
 each block seen at 0000h-1FFFh, the list of those translated since the
-file was read at 2000h (4 bytes each, 8192 at most). `gb_drc.c`. And
-FatFs's volume kept while a state is brought back, at F000h.
+file was read at 2000h (4 bytes each, 8192 at most), and a second map of
+a bit a block, by another hash, at A000h-BFFFh (patch 538; gbcswan since
+433): a block is taken for seen when both its bits are set. `gb_drc.c`.
+And FatFs's volume kept while a state is brought back, at F000h.
 
 The PSRAM bank 71h (segment 1000h through `gbd_lin_open`, not in the
 linear area) holds the `.dyn` files' blocks waiting to be translated

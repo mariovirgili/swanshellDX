@@ -2859,30 +2859,43 @@ static uint8_t ram_same(blk_t __far *b, uint16_t pc) {
  * not stop to translate it. As the Z80 plugins' (patch 311). In the PSRAM
  * bank 3 of the linear area's 16 (DYN_LSEG: 73h, 13h until patch 383; not
  * in the linear area itself, reached only through
- * the RAM window): a bit for each block seen (the file's and those
- * translated since; a 16-bit hash: two blocks with one bit, the second is
- * left out), and the list of the new ones, added to the file's end when a
- * state is kept or START + Y1 goes back to the menu.
+ * the RAM window): the blocks seen (the file's and those translated
+ * since), two maps of a bit a block by two 16-bit hashes, and the list of
+ * the new ones, added to the file's end when a state is kept or START + Y1
+ * goes back to the menu.
  */
 #define DYN_SEEN_OFF 0x0000u
+_Static_assert(DYN_LOG_OFF + DYN_LOG_MAX * 4ul <= DYN_SEEN2_OFF, "the .dyn list is over the second map");
 uint16_t gbd_dyn_n;
 static uint16_t dyn_hash(uint16_t pc, uint16_t key) {
     return pc ^ (uint16_t) (key * 0x2F1Bu);
 }
-// the block's bit: 1 if it was set already (set now)
+// the block's bits: 1 if both were set already (set now). With one map
+// (until patch 538) a block whose bit another had set was never written
+// to the file, and was translated in play at every start: the first hash
+// has a block of one bank and one of another on the same bit whenever
+// their addresses differ by the two banks' constant (banks 0 and 1 too).
+// Black Castle, 40 seconds: 4 of its 679 blocks; Retroid's list of 2,076,
+// by its bits: about 27. The second map (DYN_SEEN2_OFF, another hash)
+// leaves out only a block both of whose bits others set. gbcswan's 433
 static uint8_t dyn_seen(uint16_t pc, uint16_t key) {
     uint16_t h = dyn_hash(pc, key);
+    uint16_t h2 = (uint16_t) (pc + key * 0x9E37u);
     uint8_t __far *p = MK_FP(0x1000, DYN_SEEN_OFF + (h >> 3));
+    uint8_t __far *q = MK_FP(0x1000, DYN_SEEN2_OFF + (h2 >> 3));
     gbd_lin_open(DYN_LSEG);
-    uint8_t was = *p & bit_of[h & 7];
-    *p |= bit_of[h & 7];
+    uint8_t a = *p, b = *q;
+    uint8_t m = bit_of[h & 7], n = bit_of[h2 & 7];
+    if (!(a & m)) *p = a | m;
+    if (!(b & n)) *q = b | n;
     gbd_lin_close();
-    return was != 0;
+    return (a & m) && (b & n);
 }
 void gbd_dyn_clear(void) {
     gbd_dynq_n = gbd_dynq_i = 0;
     gbd_lin_open(DYN_LSEG);
     _fmemset(MK_FP(0x1000, DYN_SEEN_OFF), 0, 0x2000);
+    _fmemset(MK_FP(0x1000, DYN_SEEN2_OFF), 0, 0x2000);
     gbd_lin_close();
     gbd_dyn_n = 0;
 }
@@ -2912,8 +2925,10 @@ void gbd_dynq_add(const uint8_t *b, uint8_t k) {
     // dyn_seen, it was a second for 20,000)
     gbd_lin_open(DYN_LSEG);
     for (uint8_t i = 0; i < k; i++) {
-        uint16_t h = dyn_hash(b[i * 4] | (b[i * 4 + 1] << 8), b[i * 4 + 2] | (b[i * 4 + 3] << 8));
+        uint16_t pc = b[i * 4] | (b[i * 4 + 1] << 8), key = b[i * 4 + 2] | (b[i * 4 + 3] << 8);
+        uint16_t h = dyn_hash(pc, key), h2 = (uint16_t) (pc + key * 0x9E37u);     // (both maps: dyn_seen)
         *(uint8_t __far*) MK_FP(0x1000, DYN_SEEN_OFF + (h >> 3)) |= bit_of[h & 7];
+        *(uint8_t __far*) MK_FP(0x1000, DYN_SEEN2_OFF + (h2 >> 3)) |= bit_of[h2 & 7];
     }
     gbd_lin_close();
     if (k > DYN_Q_MAX - gbd_dynq_n) k = DYN_Q_MAX - gbd_dynq_n;
