@@ -335,6 +335,13 @@ __attribute__((noinline, noreturn)) static void to_menu(void) {
     outportb(WS_SDMA_CTRL_PORT, 0);
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
     outportb(WS_DISPLAY_CTRL_PORT, 0);
+#ifdef GGSWAN_SMS
+    // (the squeezed picture's HBlank timer, sq_timer_frame: not left running)
+    outportb(WS_INT_ENABLE_PORT, inportb(WS_INT_ENABLE_PORT) & (uint8_t) ~WS_INT_ENABLE_HBL_TIMER);
+    outportb(WS_TIMER_CTRL_PORT, 0);
+    outportw(WS_TIMER_HBL_RELOAD_PORT, 0);
+    ws_int_ack(WS_INT_ACK_HBL_TIMER);
+#endif
     refresh_restore();   // (the menu's screen at the WonderSwan's own 75 Hz)
     // the cartridge as the menu's own soft reset finds it: the RAM window
     // back on SRAM, no SPI device selected, cartridge features as at power
@@ -1009,6 +1016,12 @@ uint8_t gg_squeeze;                                 // wanted (read_keys)
 // middle too)
 static uint8_t view_y_want = 24, view_moved;
 volatile uint8_t act_y[MAX_EVENTS], act_sq;       // (and drc_asm.s)
+// The Y steps by the HBlank timer (patch 552, sq_timer_frame below): the
+// list then has the splits alone and no Y (act_sq 0), act_sqt says the
+// timer makes the steps. sq_timer: wanted - the menu's STRETCH switched on
+// with X4 (X left) keeps the line interrupt's steps, to compare.
+uint8_t sq_timer = 1;
+volatile uint8_t act_sqt;
 uint8_t spr_sq, spr_dy = 8, spr_224;                // (spr_build's, drc_asm.s)
 #else
 #define MAX_EVENTS MAX_SPLITS
@@ -1021,8 +1034,9 @@ volatile uint8_t act_line[MAX_EVENTS], act_val[MAX_EVENTS], act_n = 1;
 // path, which worked it out at every interrupt (patch 551)
 volatile uint8_t act_next[MAX_EVENTS + 1];
 // screen 1 Y scroll for the next WS frame (set by the line interrupt at the
-// end of the screen, like act_val[0]: no tear while the WS draws)
-static volatile uint8_t act_vy;
+// end of the screen, like act_val[0]: no tear while the WS draws; read by
+// drc_asm.s hbl_irq_entry, the squeezed picture's steps from it)
+volatile uint8_t act_vy;
 volatile uint8_t act_i;
 // the splits and the Y scroll of the frame just presented, waiting for the
 // end of the WS screen (pend_n: 0 none). They replaced the active list at
@@ -1034,7 +1048,7 @@ volatile uint8_t act_i;
 #ifndef GGSWAN_HOST
 static uint8_t pend_line[MAX_EVENTS], pend_val[MAX_EVENTS], pend_next[MAX_EVENTS + 1];
 #ifdef GGSWAN_SMS
-static uint8_t pend_y[MAX_EVENTS], pend_sq;
+static uint8_t pend_y[MAX_EVENTS], pend_sq, pend_sqt;
 #endif
 // n entries of a list, n at least 1: most frames have a few (a loop:
 // memcpy's call takes as long as some 30 of them), smsswan's squeezed
@@ -1630,6 +1644,75 @@ extern uint8_t gg_diag_vbl_st;
 _Static_assert(offsetof(drc_state_t, prio_on) == 506, "drc_asm.s: DRC_ST_PRIO_ON");
 _Static_assert(GG_VIEW_H == 144, "drc_asm.s: LI_VIEW_H");
 void line_irq_entry(void);
+#ifdef GGSWAN_SMS
+/*
+ * smsswan, the squeezed picture's Y steps by the HBlank timer (patch 552).
+ * As entries of the list they were 48 line interrupts a WS screen at 119
+ * cycles, most of it to set the next one's line and to see that its match
+ * was not missed: 15% of OutRun's frame. The timer counts the lines by
+ * itself: set to 3 with the repeat bit it asks for its interrupt at the
+ * start of every third line, and that one (drc_asm.s hbl_irq_entry) only
+ * writes the Y scroll of the line it finds itself on - act_vy plus a third
+ * of it - at the same distance from the line's start as the line
+ * interrupt's write. Nothing is counted there: a step served late writes
+ * the value of where the screen is by then.
+ *
+ * Here, at the end of every screen, that the timer runs and runs out on
+ * the lines before the steps' (2, 5, ... 140: the step is on the next
+ * line): a frame of 159 or 201 lines is a multiple of 3 and it stays so by
+ * itself, one of 239 (50 Hz) moves it by a line a screen and it is set
+ * again each time, as after anything else that touched it. Not tried on
+ * the console when written: the simulator's timer is the emulators' (the
+ * count at the start of the line, with the line match).
+ */
+void hbl_irq_entry(void);
+// (line_irq, the end of the screen: interrupts off)
+static void sq_timer_frame(void) {
+    // (the ports say whether it runs, not a variable: a state brought back
+    // has the variables of when it was kept)
+    uint8_t ctl = inportb(WS_TIMER_CTRL_PORT), ien = inportb(WS_INT_ENABLE_PORT);
+    uint8_t on = (ctl & WS_TIMER_CTRL_HBL_MASK) == WS_TIMER_CTRL_HBL_REPEAT && (ien & WS_INT_ENABLE_HBL_TIMER);
+    if (!act_sqt) {
+        if ((ctl & WS_TIMER_CTRL_HBL_MASK) || (ien & WS_INT_ENABLE_HBL_TIMER)) {
+            outportb(WS_INT_ENABLE_PORT, ien & (uint8_t) ~WS_INT_ENABLE_HBL_TIMER);
+            outportb(WS_TIMER_CTRL_PORT, ctl & (uint8_t) ~WS_TIMER_CTRL_HBL_MASK);
+            // (the counter at 0: stopped at 1 it goes on asking for its interrupt)
+            outportw(WS_TIMER_HBL_RELOAD_PORT, 0);
+            ws_int_ack(WS_INT_ACK_HBL_TIMER);
+        }
+        return;
+    }
+    // the lines it must run out on, in this screen's numbers: 2 more than
+    // a multiple of 3 in the next one's, refresh_lines further
+    uint8_t ph = (uint8_t) (refresh_lines + 2) % 3;
+    // (the line and the counter of the same line: read again if it went
+    // by in between - left for the next screen, a frame of 239 lines had
+    // one screen in three a line late, the simulator's check)
+    uint8_t c, k;
+    do {
+        c = inportb(WS_DISPLAY_LINE_PORT);
+        k = inportb(WS_TIMER_HBL_COUNTER_PORT);
+    } while (inportb(WS_DISPLAY_LINE_PORT) != c);
+    if (on) {
+        // (served so late that the next screen is on: its own numbers)
+        uint8_t left = (uint8_t) ((c >= GG_VIEW_H ? ph : 2) + 3 - c % 3) % 3;   // lines to the next of those
+        if (!left)
+            left = 3;
+        if (k == left && inportw(WS_TIMER_HBL_RELOAD_PORT) == 3)
+            return;
+    }
+    // set: 3 written as a line of that phase starts (the counter takes it
+    // at once and runs out three lines on); up to three lines waited
+    outportb(WS_TIMER_CTRL_PORT, (ctl & (uint8_t) ~WS_TIMER_CTRL_HBL_MASK) | WS_TIMER_CTRL_HBL_REPEAT);
+    do {
+        while (inportb(WS_DISPLAY_LINE_PORT) == c) {}
+        c = inportb(WS_DISPLAY_LINE_PORT);
+    } while (c % 3 != (c >= GG_VIEW_H ? ph : 2));
+    outportw(WS_TIMER_HBL_RELOAD_PORT, 3);
+    ws_int_ack(WS_INT_ACK_HBL_TIMER);
+    outportb(WS_INT_ENABLE_PORT, ien | WS_INT_ENABLE_HBL_TIMER);
+}
+#endif
 void line_irq(void) {
     uint8_t i = act_i;
     uint8_t end = 0;   // (the end of the screen done in this interrupt)
@@ -1656,6 +1739,7 @@ void line_irq(void) {
                 if (pend_sq)
                     list_copy((uint8_t *) act_y, pend_y, n);
                 act_sq = pend_sq;
+                act_sqt = pend_sqt;
 #endif
                 act_n = pend_n;
                 act_vy = next_vy;
@@ -1670,6 +1754,12 @@ void line_irq(void) {
                 outportb(0x12, act_val[0]);
                 outportb(0x13, act_vy);
             }
+#ifdef GGSWAN_SMS
+            // (the squeezed picture's Y steps, the HBlank timer: looked
+            // at, or stopped if it still runs)
+            if (act_sqt || (inportb(WS_INT_ENABLE_PORT) & WS_INT_ENABLE_HBL_TIMER))
+                sq_timer_frame();
+#endif
             pal_commit();   // (the frame's colors: 48 words at most)
             if (pend_start) {
                 uint8_t c0 = inportb(WS_DISPLAY_LINE_PORT);
@@ -1761,6 +1851,7 @@ void line_irq(void) {
 // with the view in the middle, X 16); here for the view where it is now:
 // those above it give its first line's value, those below it are dropped
 static uint8_t cv_line[MAX_EVENTS], cv_val[MAX_EVENTS], cv_y[MAX_EVENTS], cv_n, cv_sq;
+static uint8_t cv_sqt;   // (squeezed, the Y steps left to the HBlank timer: sq_timer_frame)
 static uint8_t cv_next[MAX_EVENTS + 1];   // (the squeezed picture's act_next)
 static uint8_t view_sq;   // (the frame being presented: video_present)
 static void splits_convert(void) {
@@ -1810,6 +1901,34 @@ static void splits_convert(void) {
     cv_line[0] = 0;
     cv_val[0] = pl_val[0] + dx;
     cv_sq = view_sq;
+    cv_sqt = 0;
+#ifndef GGSWAN_HOST
+    if (view_sq && sq_timer) {
+        // The Y steps are the HBlank timer's (patch 552): the list has the
+        // splits alone, at the squeezed picture's lines as below (one on
+        // the first line is line 1's entry, those that fall on one line
+        // leave the last one's value), and no Y scroll. (The PC tests
+        // keep the steps in the list: their WS layer draws from it.)
+        cv_sq = 0;
+        cv_sqt = 1;
+        for (uint8_t j = 1; j < pn; j++) {
+            uint8_t l = (uint8_t) ((pl_line[j] * 3u + 3) >> 2);
+            if (l >= GG_VIEW_H)
+                break;
+            if (!l)
+                l = 1;
+            if (cv_line[n - 1] == l) {
+                cv_val[n - 1] = pl_val[j] + dx;
+            } else if (n < MAX_EVENTS) {
+                cv_line[n] = l;
+                cv_val[n] = pl_val[j] + dx;
+                n++;
+            }
+        }
+        cv_n = n;
+        return;
+    }
+#endif
     if (view_sq) {
         // WS line L shows picture line L + L / 3: a split at picture line
         // p is at WS line ceil(3p / 4); the Y scroll one more every 3 lines
@@ -1921,6 +2040,7 @@ static void splits_commit(void) {
     // (to the line interrupt at the end of the WS screen)
 #ifdef GGSWAN_SMS
     pend_sq = cv_sq;
+    pend_sqt = cv_sqt;
 #endif
     pend_n = prep_n;
 #else
@@ -2495,6 +2615,10 @@ GGSWAN_HOST_VISIBLE void video_init(void) {
 #ifndef GGSWAN_HOST
     ia16_disable_irq();
     ws_int_set_handler(WS_INT_LINE_MATCH, (ia16_int_handler_t) line_irq_entry);
+#ifdef GGSWAN_SMS
+    // (enabled by sq_timer_frame while the picture is squeezed)
+    ws_int_set_handler(WS_INT_HBL_TIMER, (ia16_int_handler_t) hbl_irq_entry);
+#endif
     outportb(WS_DISPLAY_LINE_IRQ_PORT, GG_VIEW_H);
     ws_int_enable(WS_INT_ENABLE_LINE_MATCH);
     ia16_enable_irq();
@@ -2661,7 +2785,13 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     // table could still end there: Aladdin's new pose on the old sprites
     // now and then). Then the scroll (splits_commit)
     splits_prepare();
+#ifdef GGSWAN_SMS
+    // (the squeezed picture: never - its Y steps, entries of the list or
+    // the HBlank timer's, cannot wait for the rows made in the interrupt)
+    nt_defer_frame(view_sq ? 255 : prep_n);
+#else
     nt_defer_frame(prep_n);
+#endif
 #ifndef GGSWAN_HOST
     for (;;) {
         uint16_t f = irq_save();
@@ -5601,7 +5731,14 @@ static void menu_change(uint8_t item, uint8_t back) {
         break;
 #endif
 #elif defined(GGSWAN_SMS)
-    case MI_STRETCH: gg_squeeze ^= 1; break;
+    case MI_STRETCH:
+        // (switched on with X4 (X left): the Y steps by the line interrupt
+        // as up to patch 551, shown as LINES - to compare with the HBlank
+        // timer's, patch 552; not kept in the settings)
+        gg_squeeze ^= 1;
+        if (gg_squeeze)
+            sq_timer = !back;
+        break;
 #endif
     case MI_PROFILER: {
         // OFF -> FPS -> ON -> OFF (X4 (X left) the other way); switched
@@ -5740,7 +5877,11 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
 #endif
         } else if ((it[i] >= MI_STRETCH && it[i] <= MI_SPRITES) || it[i] == MI_BIOS_HLE
                    || it[i] == MI_MSX_SCC || it[i] == MI_MSX_STATES)
+#if defined(GGSWAN_SMS) && !defined(GGSWAN_HOST)
+            menu_text(row, 22, !menu_on(it[i]) ? "OFF" : it[i] == MI_STRETCH && !sq_timer ? "LINES" : "ON");
+#else
             menu_text(row, 22, menu_on(it[i]) ? "ON" : "OFF");
+#endif
     }
 #ifdef GGSWAN_SMS
     // (smsswan: the profiler is written on screen 2, which otherwise

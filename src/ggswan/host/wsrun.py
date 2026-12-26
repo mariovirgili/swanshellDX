@@ -256,6 +256,7 @@ RT = os.environ.get('WSRUN_RT'); RTLOG = os.environ.get('WSRUN_RTLOG')
 rt = {'line': 0, 'abs': 0, 'pend': 0}
 def rt_total():
     return ports[0x16] + 1 if ports[0x16] else 159
+hbl = {'cnt': 0}
 def rt_lines_to(abs_line):
     # every line from the last one seen to abs_line: the events latched
     t = rt_total()
@@ -264,11 +265,19 @@ def rt_lines_to(abs_line):
         l = rt['abs'] % t
         if l == ports[0x03]: ports[0xB4] |= 0x10
         if l == 144: ports[0xB4] |= 0x40; rt['stuck'] = 0
+        # the HBlank timer (ports A2h, A4h, A8h), a count a line, as the
+        # line starts (ares and Mednafen have it there, with the line
+        # match): at 1 it asks for its interrupt - enabled or not, the
+        # wiki's note - and with bit 1 starts again from the reload value
+        if hbl['cnt'] == 1: ports[0xB4] |= 0x80
+        if ports[0xA2] & 1 and hbl['cnt']:
+            hbl['cnt'] -= 1
+            if not hbl['cnt'] and ports[0xA2] & 2: hbl['cnt'] = ports[0xA4] | ports[0xA5] << 8
 # WSRUN_RTLOSE=1: a line match pending when the VBlank is served is not
 # served until the next VBlank (as the console seemed to do, patch 369)
 RTLOSE = os.environ.get('WSRUN_RTLOSE')
 def rt_due():
-    m = ports[0xB4] & ports[0xB2] & 0x50
+    m = ports[0xB4] & ports[0xB2] & 0xD0
     if rt.get('stuck'): m &= ~0x10
     return m
 CLIX = os.environ.get('WSRUN_CLI')
@@ -315,7 +324,10 @@ def h_in(uc, port, size, ud):
         # drc_rt.c's bench counts its lines with. Stopped, it keeps its
         # value - the bench reads it after stopping it, the compiler's
         # order)
-        v = max(0, hbl_t[1] - (int(st['cyc'] // 256) - hbl_t[0])) if ports[0xA2] & 1 else hbl_t[2]
+        if RT:
+            rt_lines_to(int(st['cyc'] // 256)); v = hbl['cnt']
+        else:
+            v = max(0, hbl_t[1] - (int(st['cyc'] // 256) - hbl_t[0])) if ports[0xA2] & 1 else hbl_t[2]
         return v & 0xFF if size == 1 else v
     if port == 0xE4: return 0xFFFF
     if port == 0xA0: return 0x86   # (Color)   # (nileswan: segment mask)
@@ -333,7 +345,7 @@ SCRCHK = os.environ.get('WSRUN_SCRCHK'); scr = {'ev': [], 'exp': None, 'frames':
 def scr_done():
     e = scr['exp']
     if e is None: return
-    n, line, val, ys, sq, vy, x0, y0, base = e
+    n, line, val, ys, sq, vy, x0, y0, base, sqt = e
     effx = [x0] * 144; effy = [y0] * 144
     for (al, p_, v_) in scr['ev']:
         l = al - base            # the line of that screen, 0 its first
@@ -343,7 +355,7 @@ def scr_done():
     bx = by = 0; k = 0; wrong = []
     for l in range(144):
         while k + 1 < n and line[k + 1] <= l: k += 1
-        ex = val[k]; ey = ys[k] if (sq and k) else vy
+        ex = val[k]; ey = (vy + l // 3) & 255 if sqt else ys[k] if (sq and k) else vy
         if effx[l] != ex: bx += 1; wrong.append((l, 'X', effx[l], ex))
         if effy[l] != ey: by += 1; wrong.append((l, 'Y', effy[l], ey))
     scr['frames'] += 1; scr['badx'] += bx; scr['bady'] += by
@@ -364,7 +376,8 @@ def scr_out(uc, p, v):
         n = uc.mem_read(syms['act_n'], 1)[0]
         scr['exp'] = [n, bytes(uc.mem_read(syms['act_line'], 112)), bytes(uc.mem_read(syms['act_val'], 112)),
                       bytes(uc.mem_read(syms['act_y'], 112)) if 'act_y' in syms else bytes(112),
-                      uc.mem_read(syms['act_sq'], 1)[0] if 'act_sq' in syms else 0, uc.mem_read(syms['act_vy'], 1)[0], v, None, al - l + rt_total()]
+                      uc.mem_read(syms['act_sq'], 1)[0] if 'act_sq' in syms else 0, uc.mem_read(syms['act_vy'], 1)[0], v, None, al - l + rt_total(),
+                      uc.mem_read(syms['act_sqt'], 1)[0] if 'act_sqt' in syms else 0]
         scr['ev'] = []
     elif p == 0x11 and l >= 144 and scr['exp'] is not None and scr['exp'][7] is None:
         scr['exp'][7] = v
@@ -380,7 +393,9 @@ def h_out(uc, port, size, value, ud):
                 hbl_t[0] = int(st['cyc'] // 256); hbl_t[1] = ports[0xA4] | ports[0xA5] << 8
             elif ports[p] & 1 and not v & 1:
                 hbl_t[2] = max(0, hbl_t[1] - (int(st['cyc'] // 256) - hbl_t[0]))
+        if RT and p in (0xA2, 0xA4, 0xA5): rt_lines_to(int(st['cyc'] // 256))   # (the lines up to now with the old values)
         ports[p] = v
+        if p in (0xA4, 0xA5): hbl['cnt'] = ports[0xA4] | ports[0xA5] << 8   # (the reload value: the counter takes it at once)
         if p == 0xB6: ports[0xB4] &= ~v & 255
         if p in (0xC1, 0xC2, 0xC3, 0xD0, 0xD2, 0xD4):
             bank[BANKPORT[p]] = (bank[BANKPORT[p]] & 0xFF00) | v
@@ -1158,7 +1173,7 @@ uc.reg_write(UC_X86_REG_DS, 0); uc.reg_write(UC_X86_REG_ES, 0)
 uc.reg_write(UC_X86_REG_CS, cs)
 def rt_inject(cs, ip):
     m = rt_due()
-    b = 6 if m & 0x40 else 4
+    b = 7 if m & 0x80 else 6 if m & 0x40 else 4
     if RTLOSE and b == 6 and ports[0xB4] & 0x10: rt['stuck'] = 1
     # (WSRUN_SHOTV=1: a shot at every VBlank, numbered by the WS screen:
     # what the screen held as it ended)
@@ -1178,7 +1193,7 @@ def rt_inject(cs, ip):
     uc.reg_write(UC_X86_REG_IP, vec[0] | vec[1] << 8)
     st['cyc'] += 32
     if RTLOG:
-        print('RT frame %d line %d: %s (from %s)' % (st['frame'], (st['cyc'] // 256) % rt_total(), 'VBLANK' if b == 6 else 'LINE %d' % ports[3], fname((cs << 4) + ip)))
+        print('RT frame %d line %d: %s (from %s)' % (st['frame'], (st['cyc'] // 256) % rt_total(), 'HBLANK TIMER' if b == 7 else 'VBLANK' if b == 6 else 'LINE %d' % ports[3], fname((cs << 4) + ip)))
 if RTLOG:
     def h_fw(uc, access, addr, size, value, ud):
         print('RT frame %d line %d: frame_waiting = %d in %s' % (st['frame'], (st['cyc'] // 256) % rt_total(), value & 255,

@@ -1016,6 +1016,50 @@ line_irq_entry:
     jmp .Lli_y
 #endif
 #endif
+#ifdef GGSWAN_SMS
+    // smsswan, the squeezed picture's Y steps by the HBlank timer (patch
+    // 552; main.c sq_timer_frame sets it to every third line, the one
+    // before each step's): the Y scroll of the line this is served on,
+    // act_vy + (line + 1) / 3, to the scroll register(s). Nothing to set
+    // for the next one and no match to lose: 5 port reads and writes,
+    // where the line interrupt has 9. The line is read, not counted, so a
+    // step served late (the end of the screen's VRAM writes with the
+    // interrupts off) writes the value of where the screen is by then;
+    // from line 142 on (the one of line 143, the vertical blank's)
+    // nothing. The Y is written as far from the line's start as the line
+    // interrupt writes the X (the acknowledge and the count first): not
+    // in the screen's fetch of the next line's cells.
+    .global hbl_irq_entry
+hbl_irq_entry:
+    push ax
+    push bx
+    mov al, 0x80                        // WS_INT_ACK_HBL_TIMER
+    out 0xB6, al
+    inc word ptr ss:[diag_calls]
+    in al, 0x02                         // the line being drawn
+    cmp al, 142
+    jae 9f
+    mov bl, al
+    xor bh, bh
+    mov al, cs:[.Lsq_step + bx]         // (line + 1) / 3: the steps so far
+    add al, ss:[act_vy]
+    out 0x11, al                        // screen 1 Y scroll
+    cmp byte ptr ss:[drc_st + DRC_ST_PRIO_ON], 0
+    jz 9f
+    out 0x13, al                        // screen 2 with it
+9:
+    pop bx
+    pop ax
+    iret
+.Lsq_step:                              // lines 0 to 141 ("/" starts a comment here: by threes)
+    .byte 0, 0
+    .set .Lsq_k, 1
+    .rept 46
+    .byte .Lsq_k, .Lsq_k, .Lsq_k
+    .set .Lsq_k, .Lsq_k + 1
+    .endr
+    .byte 47, 47
+#endif
     IRQ_ENTRY vblank_irq_entry, vblank_irq
 
 #ifndef GGSWAN_SG1000   // (the Game Gear's video: main.c)
