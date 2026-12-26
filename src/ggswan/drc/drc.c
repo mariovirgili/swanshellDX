@@ -5358,7 +5358,12 @@ static void push_imm(uint16_t value) {
 // the last OUTI, S and Z from B, N from bit 7 of the byte, only when live
 static void run_flags(uint8_t h, int live) {
     if (!live && COLD_FREE()) {
-        cold_add(jcc8(0x72), here(), COLD_HELPER, h, 0, 0, 0);   // jc cold
+        // (the jump first, then the place the tail comes back to: written
+        // as one call, the place was taken before the jump, the tail came
+        // back to the jump itself and the carry after the helper said
+        // whether it was done again)
+        uint8_t *cold = jcc8(0x72);                      // jc cold
+        cold_add(cold, here(), COLD_HELPER, h, 0, 0, 0);
         hl_es = 0;                                       // (as after the helper)
         return;
     }
@@ -6465,7 +6470,9 @@ static int emit1(int i) {
             call_near(op == 0xA0 ? env->ldi_off : env->ldi_off + DRC_LDD_DELTA);
             if (COLD_FREE()) {
                 // the LDIs left (not work RAM: rare): the cold tail
-                cold_add(jcc8(0x72), here(), COLD_HELPER, DRC_H_STEP, 0, 0, 0);
+                // (the jump first: see run_flags)
+                uint8_t *cold = jcc8(0x72);                  // jc cold
+                cold_add(cold, here(), COLD_HELPER, DRC_H_STEP, 0, 0, 0);
             } else {
                 uint8_t *done = jcc8(0x73);                  // jnc done
                 helper(DRC_H_STEP);                          // the LDIs left
