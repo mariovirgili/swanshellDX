@@ -5464,6 +5464,39 @@ static int sg_block_io(int i) {
         helper(DRC_H_STEP);
         B(0x81); B(0x06); W(SA(cycles)); W(16 * I->count);   // add word [cycles], 16 k
 #else
+#ifdef GGSWAN_MSX
+        // (patch 545) one OUTI to the PSG's data port (C = A1h) with the
+        // value the register has: nothing to write - HL and B moved and
+        // the flags made here, as the data port's way above makes them;
+        // no helper (see OUT (C),r: L'Abbaye des Morts)
+        uint8_t *psg_done = 0;
+        if (!in && !down && I->count == 1 && !env->no_fast) {
+            B(0x80); B(0xF9); B(0xA1);                       // cmp cl, A1h
+            uint8_t *n1 = jcc8(0x75);                        // jne: the helper
+            B(0x8B); B(0x3E); W(SA(msx_psg_idx));            // mov di, [msx_psg_idx]
+            B(0x83); B(0xE7); B(0x0F);                       // and di, 0Fh
+            B(0x83); B(0xFF); B(13);                         // cmp di, 13
+            uint8_t *n2 = jcc8(0x73);                        // jae: the helper (R13 on)
+            B(0x89); B(0xDE);                                // mov si, bx
+            B(0xC1); B(0xC6); B(0x04);                       // rol si, 4
+            B(0x83); B(0xE6); B(0x0E);                       // and si, 14
+            B(0x8E); B(0x84); W(SA(segtab));                 // mov es, [si + segtab]
+            B(0x50);                                         // push ax
+            B(0x26); B(0x8A); B(0x07);                       // mov al, es:[bx]
+            B(0x3A); B(0x85); W(SA(msx_psg_reg));            // cmp al, [di + msx_psg_reg]
+            B(0xA2); W(SA(val));                             // mov [val], al (the flags kept)
+            B(0x58);                                         // pop ax
+            uint8_t *n3 = jcc8(0x75);                        // jne: the helper (it changes the register)
+            B(0x43);                                         // inc bx
+            B(0xFE); B(0xCD);                                // dec ch
+            B(0x9F);                                         // lahf (S and Z of B)
+            B(0x80); B(0xE4); B(0xC0);                       // and ah, C0h
+            B(0xF6); B(0x06); W(SA(val)); B(0x80);           // test byte [val], 80h
+            B(0x74); B(0x03); B(0x80); B(0xCC); B(0x02);     // jz +3; or ah, 2
+            psg_done = jcc8(0xEB);                           // jmp done
+            land8(n1); land8(n2); land8(n3);
+        }
+#endif
         // (the helper counts their cycles: not twice). Out, to another
         // port (the control port, the PSG): in C as the Game Gear's runs,
         // not as a step of the interpreter, which leaves the interrupt
@@ -5476,6 +5509,9 @@ static int sg_block_io(int i) {
         } else {
             helper(down ? DRC_H_OUTD_RUN : DRC_H_OUTI_RUN);
         }
+#endif
+#ifdef GGSWAN_MSX
+        land8(psg_done);
 #endif
         land8(done);
         cyc += 16 * I->count;
@@ -6150,6 +6186,33 @@ static int emit1(int i) {
                 force_nolink = keep_nolink;
                 land8(not_ppi);
             }
+            /*
+             * (patch 545) C = A0h, A1h: the PSG, as OUT (n),A's below -
+             * the register chosen, and a value that is the one the
+             * register has, here; the helper for a value that changes it
+             * and for R13 on. L'Abbaye des Morts writes its thirteen
+             * registers every frame in a loop (OUT (C),A / INC C / OUTI /
+             * DEC C / INC A / CP 13 / JR NZ): 22 helpers a frame, a fifth
+             * of its frame, nearly all for values already there.
+             */
+            uint8_t *psg_j1 = 0, *psg_j2 = 0;
+            if (!env->no_fast) {
+                B(0x80); B(0xF9); B(0xA0);                   // cmp cl, A0h
+                uint8_t *na0 = jcc8(0x75);                   // jne na0
+                B(0x88); B(0x06 | (src << 3)); W(SA(msx_psg_idx));   // mov [msx_psg_idx], r
+                B(0xE9); W(0); psg_j1 = o - 2;               // jmp done
+                land8(na0);
+                B(0x80); B(0xF9); B(0xA1);                   // cmp cl, A1h
+                uint8_t *na1 = jcc8(0x75);                   // jne na1
+                B(0x8B); B(0x36); W(SA(msx_psg_idx));        // mov si, [msx_psg_idx]
+                B(0x83); B(0xE6); B(0x0F);                   // and si, 0Fh
+                B(0x83); B(0xFE); B(13);                     // cmp si, 13
+                uint8_t *h13 = jcc8(0x73);                   // jae: the helper
+                B(0x3A); B(0x84 | (src << 3)); W(SA(msx_psg_reg));   // cmp r, [si + msx_psg_reg]
+                uint8_t *chg = jcc8(0x75);                   // jne: the helper
+                B(0xE9); W(0); psg_j2 = o - 2;               // jmp done
+                land8(h13); land8(chg); land8(na1);
+            }
 #endif
 #if defined(GGSWAN_MSX) && defined(MSX_DRC_IO_FAST)
             /* MSX_R8_KNOWN_OUT_BEGIN: constant port proven within this block. */
@@ -6260,6 +6323,10 @@ static int emit1(int i) {
             helper(DRC_H_OUT);
             if (done) land8(done);
             if (done2) land8(done2);
+#ifdef GGSWAN_MSX
+            if (psg_j1) { uint16_t d_ = (uint16_t) (o - (psg_j1 + 2)); psg_j1[0] = (uint8_t) d_; psg_j1[1] = (uint8_t) (d_ >> 8); }
+            if (psg_j2) { uint16_t d_ = (uint16_t) (o - (psg_j2 + 2)); psg_j2[0] = (uint8_t) d_; psg_j2[1] = (uint8_t) (d_ >> 8); }
+#endif
 #if !defined(GGSWAN_MSX) && !defined(GGSWAN_COLECO) && !defined(GGSWAN_SG1000)
             if (psg_done) land8(psg_done);
 #endif
