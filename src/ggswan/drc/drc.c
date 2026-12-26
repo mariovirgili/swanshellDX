@@ -4375,6 +4375,25 @@ static void decode(uint16_t pc, ins_t *I) {
                 I->op = 0xB3; I->len = 5; I->nn = 16 + 10; I->d = 0;
                 I->term = T_END; I->fwrite = FALL; return;
             }
+            /*
+             * OUTI / PUSH BC / POP BC / OUTI / PUSH BC / POP BC / JP NZ
+             * back to the first: two bytes a turn with a wait after each.
+             * Ayrton Senna's Super Monaco GP II shows Senna's helmet as
+             * two pictures in turn, a frame each: it writes the whole name
+             * table, 720 bytes, every frame through this loop - each OUTI
+             * a call of the routine for one byte and a name table byte
+             * alone, 250 cycles: 195,000 cycles a frame, 12 frames a
+             * second. As OTIR too (len 11): an even number of bytes a
+             * turn, up to 64, 42 cycles each (16 + 11 + 10, and half the
+             * jump's 10), and the last PUSH BC's word left under the
+             * stack.
+             */
+            if (j == 0xC5 && rd(pc + 3) == 0xC1 && rd(pc + 4) == 0xED && rd(pc + 5) == 0xA3
+                && rd(pc + 6) == 0xC5 && rd(pc + 7) == 0xC1 && rd(pc + 8) == 0xC2
+                && (uint16_t) (rd(pc + 9) | (rd(pc + 10) << 8)) == pc) {
+                I->op = 0xB3; I->len = 11; I->nn = 42; I->d = 0;
+                I->term = T_END; I->fwrite = FALL; return;
+            }
         }
         if (op == 0xA0 || op == 0xA8 || op == 0xA3 || op == 0xAB) {
             // LDI LDD OUTI OUTD: games unroll long runs of them (VRAM
@@ -6654,8 +6673,33 @@ static int emit1(int i) {
         case 0xB3: {   // OTIR (the OUTI routine, up to 64 per turn)
             // (also OUTI / JR NZ or JP NZ back to it, see decode: up to
             // 32 per turn, their cycles in nn and d)
-            uint8_t most = I->len == 2 ? 64 : 32;
+            uint8_t pairs = I->len == 11;                    // (OUTI / PUSH BC / POP BC twice / JP NZ)
+            uint8_t most = I->len == 2 || pairs ? 64 : 32;
             materialize();
+            if (pairs) {
+                // B odd (the loop would go round past zero), or the bytes
+                // to send reach the word the PUSH BCs write (65 bytes from
+                // HL, in the work RAM or its mirror: they would be read
+                // before they are written): this OUTI by the interpreter,
+                // and on at the PUSH BC after it, where the instructions
+                // are translated one by one
+                uint8_t es0 = hl_es;
+                B(0x89); B(0xEE);                            // mov si, bp
+                B(0x29); B(0xDE);                            // sub si, bx
+                B(0x4E);                                     // dec si (SP - 1 - HL)
+                B(0x81); B(0xE6); W(0x1FFF);                 // and si, 1FFFh
+                B(0x83); B(0xFE); B(most + 1);               // cmp si, 65
+                uint8_t *near_sp = jcc8(0x72);               // jb slow
+                B(0xF6); B(0xC5); B(0x01);                   // test ch, 1
+                uint8_t *even = jcc8(0x74);                  // jz even
+                land8(near_sp);
+                B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
+                B(0xC6); B(0x06); W(SA(val)); B(1);
+                helper(DRC_H_STEP);
+                exit_const(I->pc + 2, 0);
+                land8(even);
+                hl_es = es0;
+            }
             B(0x89); B(0xCF);                                // mov di, cx
             B(0xC1); B(0xEF); B(0x08);                       // shr di, 8 (B)
             B(0x4F);                                         // dec di
@@ -6669,12 +6713,28 @@ static int emit1(int i) {
                 // an interrupt is taken where it was)
                 B(0x8B); B(0x36); W(SA(cycles));             // mov si, [cycles]
                 if (cyc) { B(0x81); B(0xEE); W(cyc); }       // sub si, the block's so far
-                B(0xC1); B(0xFE); B(0x05);                   // sar si, 5
+                uint8_t *all = 0;
+                if (pairs) {
+                    // (the pairs the cycles left pay for, 84 each: times
+                    // 3 / 256, never more than there are - the turn ends
+                    // with cycles left then and the loop comes back - and
+                    // one more. Enough for the 64 bytes: no limit, and the
+                    // product stays in 16 bits - the lines of the vertical
+                    // blank are given all at once, 16,000 cycles)
+                    B(0x81); B(0xFE); W(64 * 42);            // cmp si, 2688
+                    all = jcc8(0x7D);                        // jge all
+                    B(0x6B); B(0xF6); B(0x03);               // imul si, si, 3
+                    B(0xC1); B(0xFE); B(0x08);               // sar si, 8
+                } else {
+                    B(0xC1); B(0xFE); B(0x05);               // sar si, 5
+                }
                 B(0x46);                                     // inc si
                 B(0x83); B(0xFE); B(0x01);                   // cmp si, 1
                 B(0x7D); B(0x03); B(0xBE); W(1);             // jge +3; mov si, 1
+                if (pairs) { B(0xD1); B(0xE6); }             // shl si, 1 (bytes)
                 B(0x39); B(0xF7);                            // cmp di, si
                 B(0x76); B(0x02); B(0x89); B(0xF7);          // jbe +2; mov di, si
+                land8(all);
             }
             B(0x57);                                         // push di (k)
             B(0xBE); W(I->pc);                               // mov si, pc
@@ -6684,6 +6744,12 @@ static int emit1(int i) {
             B(0x6B); B(0xF6); B((uint8_t) I->nn);            // imul si, si, 21
             B(0x29); B(0x36); W(SA(cycles));                 // sub [cycles], si
             fkind = K_AH; hl_es = 0;
+            if (pairs) {
+                // PUSH BC / POP BC after the last OUTI: BC under the stack
+                bp_add(-2);
+                stack_write(r16x[0], 0);
+                bp_add(2);
+            }
             B(0x84); B(0xED);                                // test ch, ch
             uint8_t *fin = jcc8(0x74);                       // jz fin
             exit_const(I->pc, 0);                            // more to send
