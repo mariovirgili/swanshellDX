@@ -959,11 +959,18 @@ static void flat_write(uint8_t addr_reg, uint8_t src, uint8_t imm) {
     // zxswan: 2, the picture (drc_rt.c sf_maps_clear): the byte stored,
     // its cell marked (zx_video.inc: 4000h-57FFh the cell ((a & 1800h) >>
     // 3) | (a & FFh), 5800h-5AFFh a - 5800h)
-    uint8_t *scr_done = 0;
+    uint8_t *scr_done = 0, *scr_same = 0;
     if (!env->no_fast) {
         uint8_t rm = addr_reg == X_BX ? 7 : 4;          // [bx] / [si]
         B(0x80); B(0xBD); W(FENV(cmap)); B(2);           // cmp byte [di + cmap], 2
         uint8_t *other = jcc8(0x75);                    // jne other
+        // (the byte the picture has already: nothing stored, the cell
+        // not marked - Atic Atac and Jet Pac draw their menus again
+        // every frame, 900 bytes of them, and every cell was made again)
+        B(0x26);
+        if (src == 0xFF) { B(0x80); B(0x38 | rm); B(imm); }   // cmp byte es:[reg], imm
+        else { B(0x38); B((src << 3) | rm); }           // cmp es:[reg], r
+        scr_same = jcc8(0x74);                          // je done
         B(0x26);
         if (src == 0xFF) { B(0xC6); B(rm); B(imm); }    // mov es:[reg], imm
         else { B(0x88); B((src << 3) | rm); }           // mov es:[reg], r
@@ -999,6 +1006,7 @@ static void flat_write(uint8_t addr_reg, uint8_t src, uint8_t imm) {
     land8(done);
 #if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
     if (scr_done) land8(scr_done);
+    if (scr_same) land8(scr_same);
 #endif
 }
 

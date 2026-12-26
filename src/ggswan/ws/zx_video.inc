@@ -242,13 +242,22 @@ static __attribute__((noinline)) void zx_cell_sq(uint16_t cell) {
             diag_commit++; \
         } \
     }
+// (a row of 32 cells with none to make is seen in its 16 words: the scan
+// of the 768 one by one was 12,000 cycles of every frame with a cell
+// marked, patch 548)
 #define ZX_CELLS_DIRTY(make) \
-    for (uint16_t c = 0; c < 768; c++) \
-        if (d[c]) { \
-            d[c] = 0; \
-            make(c); \
-            diag_commit++; \
-        }
+    for (uint16_t r = 0; r < 768; r += 32) { \
+        const uint16_t *w = (const uint16_t*) (d + r); \
+        if (!(w[0] | w[1] | w[2] | w[3] | w[4] | w[5] | w[6] | w[7] \
+              | w[8] | w[9] | w[10] | w[11] | w[12] | w[13] | w[14] | w[15])) \
+            continue; \
+        for (uint16_t c = r; c < r + 32; c++) \
+            if (d[c]) { \
+                d[c] = 0; \
+                make(c); \
+                diag_commit++; \
+            } \
+    }
 static void zx_cells(void) {
     if (zx.flash != zx_flash_was) {
         // Consume dirty and FLASH cells together on a phase change.

@@ -2471,8 +2471,12 @@ static uint8_t zx_block_copy(uint16_t pc, uint8_t count) {
         v = mem[hl];
         n++;
         if (de >= 0x4000) {
-            mem[de] = v;
-            if (de < 0x5B00) {
+            if (de >= 0x5B00) {
+                mem[de] = v;
+            } else if (mem[de] != v) {
+                // (the picture: a byte it has already leaves its cell
+                // as it is, patch 548)
+                mem[de] = v;
                 dirty[de >= 0x5800 ? de - 0x5800 : (((de & 0x1800) >> 3) | (de & 0xFF))] = 1;
                 scr = 1;
             }
