@@ -1115,6 +1115,7 @@ static uint16_t put_nt_run(uint8_t *stub, uint16_t at) {
     PB(0x3B); PB(0x84); PW(env.vram_addr);           // cmp ax, [si + vram]
     PB(0x74); uint8_t *same = p++;                   // je wnext (unchanged!)
     PB(0x89); PB(0x84); PW(env.vram_addr);           // mov [si + vram], ax
+    PB(0xFF); PB(0x06); PW(S_(nt_chg));              // inc word [nt_chg] (main.c: nt_defer_frame)
     PB(0x89); PB(0xC2);                              // mov dx, ax
     PB(0x81); PB(0xE2); PW(0x01FF);                  // and dx, 1FFh (tile)
     PB(0x53);                                        // push bx

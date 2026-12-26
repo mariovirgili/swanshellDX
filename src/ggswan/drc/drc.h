@@ -161,6 +161,12 @@ typedef struct {
     // get them with the frame they belong to (main.c: pal_present)
     uint16_t pal[32];
     uint8_t pal_dirty;
+    // main.c, patch 550: the name table's writes go to the log too (its
+    // pages get the tiles' class), to the WS map with the frame presented;
+    // and the entries the run routine changed since the last frame (what
+    // turns that on)
+    uint8_t nt_defer;
+    uint16_t nt_chg;
 #endif
 } drc_state_t;
 

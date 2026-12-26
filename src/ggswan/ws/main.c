@@ -757,7 +757,9 @@ static void vram_class_update(void) {
         uint8_t c = ((uint16_t) (a - nt_base) < NT_SIZE ? 1 : 0)
                   | ((uint16_t) (a - sat_base) < 0x100 ? 2 : 0);
         vram_class_norm[i] = c;
-        drc_st.vram_class[i] = (drc_st.defer && !c) ? c | 8 : c;
+        // (the name table's pages as the tiles' while its writes wait for
+        // the frame too: nt_defer_frame)
+        drc_st.vram_class[i] = (drc_st.defer && (!c || (c == 1 && drc_st.nt_defer))) ? 8 : c;
         defer_seen[i] |= drc_st.vram_class[i] & 8;
     }
     drc_st.vram_class[64] = 0x11;
@@ -773,15 +775,19 @@ static inline uint16_t gg_entry(uint8_t row, uint8_t col);
 #ifndef GGSWAN_HOST
 uint16_t log_copy_start, log_copy_end;
 void log_copy(void);   // drc_asm.s: the copies with REP MOVSW
+static void log_nt_relay(uint16_t start, uint16_t end);
 #endif
 static void log_apply(uint16_t start, uint16_t end) {
 #ifndef GGSWAN_HOST
-    // (only tile data is deferred: no name table entries to update; the
-    // C loop below, kept for the PC tests, took about 30 lines on the
-    // device for Sonic's and Aladdin's biggest frames)
+    // (the tiles' data, and with drc_st.nt_defer the name table's: its
+    // rows to the WS map after the copy, log_nt_relay; the C loop below,
+    // kept for the PC tests, took about 30 lines on the device for
+    // Sonic's and Aladdin's biggest frames)
     log_copy_start = start;
     log_copy_end = end;
     log_copy();
+    if (drc_st.nt_defer)
+        log_nt_relay(start, end);
     return;
 #endif
     const uint8_t *p = IRAM(start), *e = IRAM(end);
@@ -1158,6 +1164,126 @@ static void map_relayout(uint8_t top, uint8_t first) {
     }
 }
 
+/*
+ * The name table with the frame (patch 550). Its writes went to the WS map
+ * at once and the colours, the tiles and the scroll with the frame
+ * presented: a game that draws a whole new picture every frame showed the
+ * new map with the old colours for most of each frame. Ayrton Senna's
+ * Super Monaco GP II shows Senna's helmet as two pictures in turn, each
+ * with its palette: most WS screens had part of one picture's map in the
+ * other's colours.
+ *
+ * When two frames in a row change 128 entries or more through the run
+ * routine (drc_st.nt_chg, counted there) and write the palette, with no
+ * scroll split in them, the name table's pages get the tiles' class
+ * (vram_class_update): its bytes go to the log, and when a log is written
+ * to VRAM - at the end of the WS screen, with the colours - the rows it
+ * touched are made again in the WS map from the name table, in the order
+ * the WS draws them (log_nt_relay: a row in 4 lines of the 8 it is shown
+ * for; the interrupt takes up to 79 lines for that game's 19 rows, which
+ * is why not with splits, whose interrupts would be late). It stops after
+ * 8 frames that do not do so, or at the first with a split. (The PC
+ * tests: GGSWAN_NTSTAT prints the frames it starts and stops at.)
+ */
+static uint8_t nt_hit[32];      // the name table's rows a log wrote
+static uint8_t nt_hot, nt_cold;
+#ifndef GGSWAN_HOST
+static uint16_t nt_seen;        // its bytes in the logs written since the last frame presented
+#endif
+
+// the name table's rows that a log's entries touch (nt_hit), and how many
+// of its bytes they are
+static uint16_t log_nt_rows(uint16_t start, uint16_t end) {
+    const uint8_t *p = IRAM(start), *e = IRAM(end);
+    uint16_t bytes = 0;
+    while (p < e) {
+        // (VRAM addresses are 14 bits: the differences fit)
+        int16_t lo = (int16_t) ((p[0] | (p[1] << 8)) - nt_base);
+        int16_t hi = lo + p[2] - 1;
+        if (hi >= 0 && lo < (int16_t) NT_SIZE) {
+            if (lo < 0) lo = 0;
+            if (hi >= (int16_t) NT_SIZE) hi = (int16_t) NT_SIZE - 1;
+            bytes += (uint16_t) (hi - lo + 1);
+            for (uint8_t r = (uint8_t) (lo >> 6); r <= (uint8_t) (hi >> 6); r++)
+                nt_hit[r] = 1;
+        }
+        p += 3 + p[2];
+    }
+    return bytes;
+}
+
+#ifndef GGSWAN_HOST
+// those rows to the WS map, from the first one the WS draws next (the log
+// is in VRAM: also from the line interrupt at the end of the screen)
+static void log_nt_relay(uint16_t start, uint16_t end) {
+    uint16_t n = log_nt_rows(start, end);
+    if (!n)
+        return;
+    nt_seen += n;
+    uint8_t first = (act_vy >> 3) & 31;
+    for (uint8_t k = 0; k < 32; k++) {
+        uint8_t w = (first + k) & 31;
+        uint8_t r = map_top + ((w - map_top) & 31);
+        while (r >= NT_H)
+            r -= NT_H;
+        if (!nt_hit[r])
+            continue;
+        const uint8_t *p = gg_vram + nt_base + r * 64;
+        if (drc_st.prio_on)
+            map_relayout_row_prio_asm(p, (uint16_t) w << 6);
+        else
+            map_relayout_row_plain_asm(p, (uint16_t) w << 6);
+    }
+    memset(nt_hit, 0, sizeof(nt_hit));
+}
+#endif
+
+// once a frame presented, before its log is handed over: on, or off
+static void nt_defer_frame(uint8_t events) {
+    if (!drc_st.nt_defer) {
+        uint16_t n = drc_st.nt_chg;
+        drc_st.nt_chg = 0;
+        if (drc_st.defer && n >= 128 && drc_st.pal_dirty && events <= 1) {
+            if (++nt_hot >= 2) {
+                nt_hot = 0;
+                nt_cold = 0;
+                drc_st.nt_defer = 1;
+                vram_class_update();
+#ifdef GGSWAN_HOST
+                if (getenv("GGSWAN_NTSTAT"))
+                    fprintf(stderr, "NTDEFER on %u\n", (unsigned) gg.frame);
+#endif
+            }
+        } else {
+            nt_hot = 0;
+        }
+        return;
+    }
+    // (the name table's bytes of the frame: on the device those of the
+    // logs written since the last one presented, a frame behind - the
+    // scan is the interrupt's already; the PC tests look at the log)
+#ifdef GGSWAN_HOST
+    uint16_t n = log_nt_rows(log_start, drc_st.log_top);
+    memset(nt_hit, 0, sizeof(nt_hit));
+#else
+    uint16_t n = nt_seen;
+    nt_seen = 0;
+#endif
+    if (n >= 256 && drc_st.pal_dirty && events <= 1) {
+        nt_cold = 0;
+    } else if (events > 1 || ++nt_cold >= 8) {
+        // (what waits in the logs to VRAM and to the map first)
+        gg_platform_vram_sync();
+        drc_st.nt_defer = 0;
+        drc_st.nt_chg = 0;
+        vram_class_update();
+#ifdef GGSWAN_HOST
+        if (getenv("GGSWAN_NTSTAT"))
+            fprintf(stderr, "NTDEFER off %u\n", (unsigned) gg.frame);
+#endif
+    }
+}
+
 #ifdef GGSWAN_HOST
 // tests: map1 entries that differ from the Game Gear name table
 uint16_t host_map_check(void) {
@@ -1187,6 +1313,9 @@ void gg_platform_vram_write(uint16_t a, uint8_t value) {
     uint16_t off = a - nt_base;
     if (off < NT_SIZE) {
         map_put(off >> 6, (off >> 1) & 31, gg_entry(off >> 6, (off >> 1) & 31));
+        // (an entry written from C counts as the run routine's: nt_defer_frame)
+        if (off & 1)
+            drc_st.nt_chg++;
     } else if ((uint16_t) (a - sat_base) < 0x100) {
         drc_st.sprites_dirty = true;
     }
@@ -2491,6 +2620,7 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     // table could still end there: Aladdin's new pose on the old sprites
     // now and then). Then the scroll (splits_commit)
     splits_prepare();
+    nt_defer_frame(prep_n);
 #ifndef GGSWAN_HOST
     for (;;) {
         uint16_t f = irq_save();
