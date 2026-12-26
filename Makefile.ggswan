@@ -145,6 +145,13 @@ GBC_MAIN_OPT	?= -Os -fno-tree-switch-conversion
 # for 11,800 bytes of the room patch 500 made. All of -O3 gives no more
 # (191, 21,500 bytes); the gain is the inlining
 GBC_DRC_OPT	?= -finline-functions
+# gbswan's translator (gb/ws/gb_drc.c) is built as it was. With the same
+# option (patch 544, measured): 8,772 bytes of the 15,400 its plugin has
+# left, for 0.6% to 2% more Game Boy frames in a game's first 600 WS
+# frames (Kirby's Dream Land 2 252 -> 257, G-ZERO 363 -> 370, Donkey Kong
+# Land III 285 -> 290, Super Mario Land 2 358 -> 360). Not worth the room;
+# GB_DRC_OPT=-finline-functions builds it so.
+GB_DRC_OPT	?=
 # -falign-functions=2: a function starting at an odd address costs about a
 # cycle more at each call on the console (BUSTEST: a taken jump to an odd
 # address 64 cycles a turn instead of 55 for 9 jumps; nileswan-medem and
@@ -202,6 +209,18 @@ ifneq ($(GBDIR),)
 	$(_V)size=$$(stat -c %s $(ROM)); if [ $$size -gt $(GB_ROM_MAX) ]; then \
 		echo "$(ROM): $$size bytes, over $(GB_ROM_MAX)"; rm -f $(ROM); exit 1; fi
 endif
+ifeq ($(GB),1)
+# gbswan (patch 544, as gbcswan below): the recompiler's routines are an
+# even number of bytes, and gb_asm.s's AT_EVEN and AT_ODD are the right
+# way round - gb_line_entry, AT_EVEN there, is at an even address
+	$(_V)a=$$($(NM) $(ELF) | awk '$$3 == "drc_stubs" { print $$1 }' | head -1); \
+	b=$$($(NM) $(ELF) | awk '$$3 == "drc_stubs_end" { print $$1 }' | head -1); \
+	if [ -z "$$a" ] || [ -z "$$b" ] || [ $$(( (0x$$b - 0x$$a) & 1 )) -ne 0 ]; then \
+		echo "gbswan: the recompiler's routines from $$a to $$b, an odd number of bytes"; rm -f $(ROM); exit 1; fi
+	$(_V)a=$$($(NM) $(ELF) | awk '$$3 == "gb_line_entry" { print $$1 }' | head -1); \
+	if [ -z "$$a" ] || [ $$(( 0x$$a & 1 )) -ne 0 ]; then \
+		echo "gbswan: gb_line_entry at $$a, an odd address: gb_asm.s's AT_EVEN and AT_ODD are the wrong way round"; rm -f $(ROM); exit 1; fi
+endif
 ifeq ($(GBC),1)
 # gbcswan: libnile's disk buffer must be the plugin's own (gb_map.h
 # GB_DISKBUF), not libnile's weak one at 4000h, where the Color's tiles are
@@ -241,6 +260,6 @@ $(BUILDDIR)/%.s.o : %.s
 $(BUILDDIR)/%.c.o : %.c
 	@echo "  CC      $<"
 	@$(MKDIR) -p $(@D)
-	$(_V)$(CC) $(CFLAGS) $(if $(findstring drc/drc.c,$<),$(DRC_OPT)) $(if $(findstring gbc/ws/gb_main.c,$<),$(GBC_MAIN_OPT)) $(if $(findstring gbc/core/gb_cpu.c,$<),$(GBC_MAIN_OPT)) $(if $(findstring gbc/ws/gb_drc.c,$<),$(GBC_DRC_OPT)) -MMD -MP -c -o $@ $<
+	$(_V)$(CC) $(CFLAGS) $(if $(findstring drc/drc.c,$<),$(DRC_OPT)) $(if $(findstring gbc/ws/gb_main.c,$<),$(GBC_MAIN_OPT)) $(if $(findstring gbc/core/gb_cpu.c,$<),$(GBC_MAIN_OPT)) $(if $(findstring gbc/ws/gb_drc.c,$<),$(GBC_DRC_OPT)) $(if $(findstring ggswan/gb/ws/gb_drc.c,$<),$(GB_DRC_OPT)) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)

@@ -15,6 +15,24 @@
 #include <ws.h>
 #include "gb_drc.h"
 
+// A jump, a call or a return to an odd address takes the console a cycle
+// more than one to an even address. What follows AT_EVEN starts at an even
+// address, what follows AT_ODD at an odd one, by a byte never run before
+// it when one is needed: only where nothing falls into what follows -
+// after a jmp or a ret. Which of the two puts the most of a stretch's
+// landings at even addresses is what host/gbpar.py says from a run's
+// GBRUN_LAND file (patch 544, as gbcswan's of patch 515); after a change
+// that moves code inside a stretch, run it again. (The routines'
+// addresses are counted from drc_stubs: they run at the start of each
+// bank of translated code. Only the routines have these marks here.)
+.macro AT_EVEN
+    .balign 2, 0x90
+.endm
+.macro AT_ODD
+    .balign 2, 0x90
+    nop
+.endm
+
     .arch   i186
     .code16
     .intel_syntax noprefix
@@ -175,6 +193,7 @@ s_dyn_first_c:
 // (The cycles left come in DI and stay there: translated code does not
 // put them in gbf_cyc for this - gb_drc.c, cyc_store. ES holds them while
 // DI is the index; only the ways that go further write gbf_cyc.)
+    AT_ODD
 s_exit_dyn:
     test di, di
 s_exit_dyn_f:
@@ -194,6 +213,7 @@ s_lookup:
     mov si, di
     mov di, es
     jmp far ptr [si + DRC_RC0 + 4]
+    AT_EVEN
 4:
     test si, si
     js 6f
@@ -209,6 +229,7 @@ s_lookup:
     mov si, di
     mov di, es
     jmp far ptr [si + DRC_RCX + 4]
+    AT_EVEN
 6:
     mov [gbf_cyc], es
     jmp s_lookup_ram
@@ -275,6 +296,7 @@ s_lookup:
 // as the code runs are left out). Anything else is the dispatcher's.
 // (Donkey Kong Land, R-Type II and Race Drivin' go through code in RAM
 // tens of times a frame; each was a round through C.)
+    AT_EVEN
 s_lookup_ram:
     cmp si, 0xC000
     jb 9b
@@ -328,7 +350,7 @@ s_lookup_ram:
     inc cx
     shl cx, 1
     jmp 2f
-    nop                         // (never run: the routines after this one stay at even or odd addresses as they were, an odd one being a cycle more at every jump to it)
+    AT_EVEN
 5:
     dec si
     dec di
@@ -375,6 +397,7 @@ s_lookup_ram:
 // the dispatcher's. (A program that writes the video memory a byte at a
 // time between DI and EI - Castlevania Legends, 24 times a frame - went
 // round through C for each.)
+    AT_EVEN
 .Ls_exit_ei:
     cmp word ptr [gbf_cyc], 0
     jle .Ls_exit_ei_slow
@@ -383,7 +406,7 @@ s_lookup_ram:
     jmp .Ls_exit_ei_done
 .Ls_exit_ei_slow:
     jmp s_exit_slow
-    nop                         // (never run: the routines after this at the addresses' parity they had)
+    AT_EVEN
 s_exit_time:
     mov [gbf_cyc], di
     mov [gb + GB_PC], si
@@ -399,7 +422,7 @@ s_exit:
     jne .Ls_exit_ei
 .Ls_exit_ei_done:
     cmp byte ptr [drc_interp], 0
-    jne s_exit_slow
+    jne .Ls_exit_slow_j         // (patch 544: in reach - the way on takes no jump)
 s_exit_top:
     cmp word ptr [gbf_cyc], 0
     jle s_exit_event
@@ -416,6 +439,7 @@ s_exit_top:
 // program with an interrupt at every line (G-ZERO's road, Cave Noire's
 // screen) spent half its time between here and C.
 // (Here, for the jumps to and from it to be short ones.)
+    AT_EVEN
 .Ls_exit_m0:
     mov si, [gbf_ev_pos]
     cmp si, [gbf_m0_pos]
@@ -518,6 +542,7 @@ s_exit_irq:
     shl ah, 1
     add si, 8
     jmp 2b
+    AT_EVEN
 4:
     not ah
 3:
@@ -528,13 +553,14 @@ s_exit_irq:
     jle s_exit_slow
     mov di, [gbf_cyc]
     jmp s_lookup
-    nop                         // (never run: s_exit_none and the routines after this at the addresses' parity they had)
+    AT_EVEN
 s_exit_none:
     mov ax, di
 .Ls_exit_noirq:
     mov si, [gb + GB_PC]
     mov di, [gbf_cyc]
     jmp s_lookup
+    AT_EVEN
 s_exit_c:
     mov ax, di
 s_exit_slow:
@@ -546,7 +572,6 @@ s_exit_slow:
     mov [gb + GB_SP], bp
     mov word ptr [drc_hwpc], 0
     IA16_JMP gbd_leave
-    nop                         // (never run: m0h_try at an even address, the routines after it at the addresses' parity they had)
 
 // Mode 0's interrupt at a line where its routine is known to do nothing
 // (patch 540; from .Ls_exit_m0, the event done, time left; gb_drc.c,
@@ -593,6 +618,13 @@ s_exit_slow:
     mov [bp - 0x6004], ax
     mov ax, di
 .endm
+// (patch 544: the way out with nothing done, a second time: in reach of
+// the six tests below, which were jumps over a jump each)
+    AT_EVEN
+.Lm0h_no:
+    mov ax, di
+    jmp .Ls_exit_halt
+    AT_EVEN
 m0h_try:
     mov di, ax
     mov ax, [gbf_stat_done]
@@ -600,7 +632,7 @@ m0h_try:
     cmp ax, 114
     jb 1f
     cmp ax, 228
-    jae 8f
+    jae .Lm0h_no
     inc byte ptr [gbf_lc_line]
     add word ptr [gbf_lc_pos], 114
 1:
@@ -609,23 +641,23 @@ m0h_try:
     mov si, ax
     mov al, [si + M0H_TAB]
     test al, al
-    jz 8f
+    jz .Lm0h_no
     cmp byte ptr [gb + GB_IME], 0
-    je 8f
+    je .Lm0h_no
     mov ah, [0x9FFF]
     and ah, [0x9F0F]
     and ah, 0x1F
     cmp ah, 2
-    jne 8f
+    jne .Lm0h_no
     xor ah, ah
     lea si, [bp - 0xC004]
     cmp si, 0x1FFC
-    ja 8f
+    ja .Lm0h_no
     mov si, [gbf_cyc]
     cmp byte ptr [gb + GB_HALTED], 0
     jne 2f
     cmp si, [m0h_min]
-    jl 8f
+    jl .Lm0h_no
     sub si, ax
     mov es, si                  // (the cycles left after the routine)
     M0H_PUT
@@ -647,6 +679,7 @@ m0h_try:
     mov word ptr [drc_hwpc], 0
     mov di, es
     jmp s_lookup
+    AT_ODD
 6:
     push bx
     mov bl, [gbf_lc_line]
@@ -676,6 +709,7 @@ m0h_try:
     jmp .Ls_exit_halt
 
 // AL = the byte at SI (AH and the rest kept; the V30MZ's flags not)
+    AT_EVEN
 s_rd:
     cmp si, 0x8000
     jae 1f
@@ -688,6 +722,7 @@ s_rd:
     mov es, [drc_segtab + 2]
     mov al, es:[si]
     ret
+    AT_EVEN
 1:
     cmp si, 0xFE00
     jae 3f
@@ -712,6 +747,7 @@ s_rd:
     mov byte ptr [drc_cart_req], 1
 6:
     ret
+    AT_EVEN
 2:
     cmp si, 0xE000
     jb 5f
@@ -719,6 +755,7 @@ s_rd:
 5:
     mov al, [si - 0x6000]
     ret
+    AT_EVEN
 3:
     cmp si, 0xFF80
     jae 5b                      // the high RAM, IE
@@ -728,6 +765,7 @@ s_rd:
     jb 5b                       // the OAM
     xor al, al                  // FEA0h-FEFFh, as gbf_read
     ret
+    AT_EVEN
 8:
     cmp byte ptr [gb + GB_LCD_ON], 0
     je 4f
@@ -759,17 +797,23 @@ s_stat_e:
     cmp byte ptr [gb + GB_LCD_ON], 0
     jne s_stat
     jmp s_rd
+// (patch 544: the LCD on, the way that is taken, goes on into s_ly with
+// no jump taken)
+.Ls_ly_off:
+    jmp s_rd
+    AT_EVEN
 s_ly_e:
     mov si, 0xFF44
     cmp byte ptr [gb + GB_LCD_ON], 0
-    jne s_ly
-    jmp s_rd
+    je .Ls_ly_off
 // LY and STAT from the time (gbf_hw.c: gbf_io_read), the LCD on: the
 // frame's cycle now is gbf_ev_pos - gbf_cyc, 114 to a line
 // (the cycles left are in DI, as translated code has them)
 // Fast pos -> (AL = line, AH = cycle in line) using self-healing cache
 // (gbf_lc_line, gbf_lc_pos); preserves DH, clobbers DL and SI.
-.macro POS_TO_LINE lbl
+// (par: AT_EVEN or AT_ODD for the stretch from the "next" way on, where
+// the routine that uses the macro has landings to speak of - patch 544)
+.macro POS_TO_LINE lbl, par
     mov si, ax
     sub ax, [gbf_lc_pos]
     cmp ax, 114
@@ -786,6 +830,7 @@ s_ly_e:
     mov [gbf_lc_pos], ax
     pop ax
     jmp .L\lbl\()_done
+    \par
 .L\lbl\()_next:
     sub al, 114
     inc byte ptr [gbf_lc_line]
@@ -800,7 +845,7 @@ s_ly:
     mov dh, ah
     mov ax, [gbf_ev_pos]
     sub ax, di
-    POS_TO_LINE ly
+    POS_TO_LINE ly, AT_EVEN
     cmp al, 153
     jb 1f
     ja 2f                       // (past the frame's end, the count gone over it: 0, as gbf_hw.c)
@@ -812,12 +857,13 @@ s_ly:
     mov ah, dh
     pop dx
     ret
+    AT_EVEN
 s_stat:
     push dx
     push ax
     mov ax, [gbf_ev_pos]
     sub ax, di
-    POS_TO_LINE st
+    POS_TO_LINE st, AT_ODD
     // the usual case: a line's cycle from 1 on, not line 153: the mode
     // from a table, LYC compared with the line
     test ah, ah
@@ -945,6 +991,7 @@ wait_ends:
 // so the loop goes round once. The modes of a line: 0 at its first
 // cycle, 2 from 1, 3 from 21, 0 from 64; the vertical blank is mode 1.
 // Called in STUB_KEEP (cycles left in DI on entry and exit).
+    AT_EVEN
 s_wait_stat:
     pop si
     inc si
@@ -953,6 +1000,7 @@ s_wait_stat:
     jne 1f
     mov si, 0xFF41
     jmp s_rd
+    AT_EVEN
 1:
     // (patch 466) The commonest wait, for the horizontal blank (round in
     // modes 2 and 3, and 1), in the line the counter is at, one of the
@@ -1004,6 +1052,7 @@ s_wait_stat:
     mov ah, bl
     pop bx
     ret
+    AT_EVEN
 .Lwst_gen:
     pop bx
     mov si, sp
@@ -1015,7 +1064,7 @@ s_wait_stat:
     push ax                     // save A and flags on stack (DI stays cycles)
     mov ax, [gbf_ev_pos]
     sub ax, di
-    POS_TO_LINE wst             // AL = line, AH = cycle in line, SI = frame's cycle
+    POS_TO_LINE wst, AT_ODD     // AL = line, AH = cycle in line, SI = frame's cycle
     // In a line of the picture but the last: where the wait ends is in
     // a table, by the modes and the part of the line this is
     cmp al, 143
@@ -1081,6 +1130,7 @@ s_wait_stat:
     pop cx
     pop bx
     ret
+    AT_EVEN
 .Lwst_plain_di:
     pop ax
     pop dx
@@ -1527,6 +1577,7 @@ s_wait_mode:
 // gbf_io_write and gbv_reg (gb_video.c) do, without the way through C. A
 // program that changes the scroll at every line (ZAS's logo, its
 // playfield) spent a quarter of that screen's time there.
+    AT_EVEN
 s_vreg:
     pop di
     add di, 2
@@ -1586,6 +1637,7 @@ s_vreg:
     mov [bx], al
     pop bx
     ret
+    AT_EVEN
 8:
     pop dx
     pop ax
@@ -2066,6 +2118,7 @@ s_delay_bc:
 // addition: 60h more if C or A over 99h (C set), 6 more if H or the low
 // digit over 9. After a subtraction: 60h less if C, 6 less if H. H
 // cleared, C set or kept, Z from the result.
+    AT_EVEN
 s_daa:
     push bx
     mov bl, ah
@@ -2089,6 +2142,7 @@ s_daa:
 3:
     add al, 6
     jmp 8f
+    AT_EVEN
 5:
     test ah, 1
     jz 6f
@@ -2118,6 +2172,7 @@ s_p1:
     pop bx
     ret
 
+    AT_EVEN
 s_rdt:
     push ax
     call s_rd
@@ -2140,6 +2195,7 @@ s_wrv:
     mov [si - 0x6000], al
     pop ax
     ret
+    AT_EVEN
 wrv_other:
     push bp
     mov bp, sp
@@ -2197,11 +2253,14 @@ wrt_pat_late:
 // STUB_KEEP. Every other way puts them in gbf_cyc first - it uses DI, and
 // what it calls reads gbf_cyc - and comes back through 9, which takes
 // them from there.)
+.Lwrt_cart_j:
+    jmp wrt_cart
+    AT_EVEN
 wrt_rest:
     cmp si, 0xC000
     jae wrt_high
     cmp si, 0xA000
-    jae wrt_cart                // (a program with its variables in the cartridge's RAM)
+    jae .Lwrt_cart_j            // (a program with its variables in the cartridge's RAM; patch 544: in reach)
     cmp si, 0x8000
     jb .Lwrt_low
     // (9800h-9FFFh: the maps; DI preserved without touching gbf_cyc)
@@ -2221,6 +2280,7 @@ wrt_rest:
     pop si
     add si, 2
     jmp si
+    AT_EVEN
 wrt_high:
     cmp si, 0xFE00
     jae 3f
@@ -2235,6 +2295,7 @@ wrt_high:
     pop si
     add si, 2
     jmp si
+    AT_EVEN
 9:
     pop si
     add si, 2
@@ -2260,6 +2321,7 @@ wrt_high:
 .Lwrt_mbc_save:
     mov [gbf_cyc], di
     jmp 6f
+    AT_EVEN
 3:
     cmp si, 0xFF80
     jb 8f
@@ -2267,12 +2329,14 @@ wrt_high:
     jne 2b                      // the high RAM
     mov [gbf_cyc], di
     jmp 6f                      // IE: through the dispatcher (an interrupt may be due now)
+    AT_EVEN
 8:
     cmp si, 0xFF00
     jae .Lwrt_io_reg
     cmp si, 0xFEA0
     jb 2b                       // the OAM
     jmp .Lwrt_ret_di            // FEA0h-FEFFh, as gbf_write
+    AT_EVEN
 .Lwrt_io_reg:
     // an I/O register written through a pointer: the sound's (FF10h-
     // FF3Fh) are kept as written, with a channel's start remembered
@@ -2306,6 +2370,7 @@ wrt_trig:
 wrt_snd_done:
     pop ax
     jmp .Lwrt_ret_di
+    AT_EVEN
 .Lwrt_io_save:
     mov [gbf_cyc], di
     jmp 6f
@@ -2372,6 +2437,7 @@ wrt_tq_new:
 // gbf_io_write, GB_LYC, here. (A program with an interrupt at every
 // line - X's title and its fades - writes the next line here 144 times
 // a frame.)
+    AT_EVEN
 wrt_lyc:
     cmp byte ptr [gb + GB_LCD_ON], 0
     je 6f
@@ -2445,6 +2511,7 @@ wrt_lyc:
     add sp, 2
     mov [gb + GB_PC], di
     jmp s_exit
+    AT_EVEN
 wrt_vsame:
     cmp si, 0xFF45
     jne .Lwrt_vs0
@@ -2547,6 +2614,7 @@ wrt_bank_al:
     pop dx
     pop ax
     jmp 9b
+    AT_ODD
 6:
     // the cartridge's registers or an I/O register: C (gb_drc.c:
     // gbd_write), which says whether the dispatcher is needed: 1 yes (an
@@ -2573,6 +2641,7 @@ wrt_bank_al:
     add sp, 2
     mov [gb + GB_PC], di
     jmp s_exit
+    AT_EVEN
 5:
 wrt_cart:
     // the cartridge's RAM
@@ -2606,6 +2675,7 @@ s_bankx:
 
 // the same from a block in the first ROM area, which goes on whatever the
 // second holds: no address after the call, back at once
+    AT_EVEN
 s_bank0:
     push ax
     push dx
@@ -2781,6 +2851,7 @@ far_no:
 // put in view (port C0h) - from a block of the first area (the same in
 // every region) or after the block's own bytes are read. Every register
 // and the flags kept
+    AT_EVEN
 reg_switch:
     pushf
     cmp byte ptr [drc_rx_seg], 0
@@ -3003,6 +3074,7 @@ s_pop_af:
 
 // INC (HL), DEC (HL): the flags in AH before and after (C kept). After the
 // call: the next instruction's address, as s_wrt
+    AT_EVEN
 s_inc_hl:
     push ax                     // (A and the flags from before)
     mov si, bx
@@ -3010,6 +3082,7 @@ s_inc_hl:
     shr ah, 1                   // CF = C
     inc al
     jmp 1f
+    AT_EVEN
 s_dec_hl:
     push ax
     mov si, bx
@@ -3128,6 +3201,7 @@ s_copye:    // LD A, (HL+) / LD (DE), A / INC E / DEC B / JR NZ
 9:
     pop ax
     ret
+    AT_EVEN                     // (the blocks start at even addresses: the routines' size is even)
     .global drc_stubs_end
 drc_stubs_end:
 

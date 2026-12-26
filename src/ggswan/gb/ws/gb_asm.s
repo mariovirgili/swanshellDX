@@ -8,6 +8,19 @@
 #include <wonderful.h>
 #include <ws.h>
 
+// As gb_drc_asm.s's AT_EVEN and AT_ODD (patch 544), and the other way
+// round: this file's code is in the near .text, which follows crt0's
+// .start and begins at an odd address - an even offset here is an odd
+// address (Makefile.ggswan checks it: gb_line_entry, AT_EVEN, is to be at
+// an even address).
+.macro AT_EVEN
+    .balign 2, 0x90
+    nop
+.endm
+.macro AT_ODD
+    .balign 2, 0x90
+.endm
+
     .arch   i186
     .code16
     .intel_syntax noprefix
@@ -53,6 +66,7 @@ gb_vblank_entry:
  * shows from the line after. Then the interrupt is set for the entry
  * after.
  */
+    AT_EVEN
     .global gb_line_entry
 gb_line_entry:
     push ax
@@ -200,6 +214,7 @@ gb_line_entry_ips:
 #define SPR_ORDER 0xCB00        /* 40 bytes: the sprites in last frame's order, as offsets into the OAM; CB2Eh: the word below the keys */
 #define SPR_TALL  0xCB80        /* 176 bytes, by a sprite's Y: 8 x 16 where its top line is (LCDC bit 2 there) */
 #define SPR_KEYS  0xCB30        /* 40 words being sorted: X (FFh: not on the screen), offset */
+    AT_EVEN
     .global gbv_sprites_asm
 gbv_sprites_asm:
     push si
@@ -247,7 +262,7 @@ gbv_sprites_asm:
     mov di, bp
     add bp, 2
     jmp 2f
-    .balign 2
+    AT_ODD
 4:
     mov [SPR_KEYS + di], dx
     sub di, 2
@@ -261,6 +276,7 @@ gbv_sprites_asm:
     cmp si, 40
     jb 1b
     jmp 7f
+    AT_EVEN
 5:
     mov bx, cx
     mov [SPR_ORDER + bx], dl
@@ -271,6 +287,7 @@ gbv_sprites_asm:
     xor si, si
     mov bx, cx
     jmp 9f
+    AT_EVEN
 8:
     mov al, [SPR_KEYS + si]
     mov [SPR_ORDER + bx], al
@@ -306,6 +323,7 @@ gbv_sprites_asm:
     stosw
     inc dx
     jmp 8f
+    AT_EVEN
 7:
     // 8 x 16: the even tile on top, the odd one below; the other way
     // round when flipped upside down
@@ -361,19 +379,26 @@ gbd_scan_fast:
     mov di, ax
     mov cl, [scan_total]
     mov ch, [scan_anyk]
+    jmp scf_loop
+// (patch 544: the loop's four ways out, in reach - each was a jump over a
+// jump, taken at every instruction looked at)
+.Lscf_slow_j:
+    jmp scf_slow
+.Lscf_jr_j:
+    jmp scf_jr
 scf_loop:
     cmp di, 40
-    jae scf_slow
+    jae .Lscf_slow_j
     cmp cl, 90
-    jae scf_slow
+    jae .Lscf_slow_j
     mov bx, si
     sub bx, [tbase]
     cmp bx, [scan_tl1]
-    jae scf_slow
+    jae .Lscf_slow_j
     mov bl, [tbuf + bx]
     xor bh, bh
     cmp bl, 0x18
-    je scf_jr
+    je .Lscf_jr_j
 scf_op:
     shl bx, 1
     mov ax, [op_inf + bx]       // AL: the flags (F_END, F_OUT), AH: length, cycles, bits 5-7
@@ -488,6 +513,7 @@ scf_out:
  * flags it sets, 3-5 those it reads, bit 7 it may leave the block), last
  * instruction first; after the block all three are needed.
  */
+    AT_EVEN
     .global gbd_scan_live
 gbd_scan_live:
     xor bx, bx
@@ -682,6 +708,7 @@ gbv_tq_copy_asm:
 #define LINE_MC 114
 #define FRAME_MC 17556
 #define VBL_MC (144 * 114 + 1)
+    AT_EVEN
     .global gbf_sched_asm
 gbf_sched_asm:
     xor al, al
@@ -1049,6 +1076,7 @@ sched_timer:
 .Levt4\@:
     mov [gbf_tim_last], dx
 .endm
+    AT_EVEN
     .global gbf_event_asm
 gbf_event_asm:
     xor al, al
