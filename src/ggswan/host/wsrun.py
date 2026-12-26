@@ -483,6 +483,7 @@ SOFT_RESET = syms.get('nile_soft_reset', -1)
 # WSRUN_STEPPC=1: the Z80 PCs of the instructions interpreted (z80_step),
 # printed at the end
 STEP_AT = syms.get('z80_step', -1) if os.environ.get('WSRUN_STEPPC') else -1
+STEP_HL = os.environ.get('WSRUN_STEPPC') == '2'   # (2: with HL - where an (HL) that is stepped points)
 # WSRUN_WRADDR=1: the addresses of the WRITE helper's calls (printed at the end)
 WRADDR_AT = syms.get('drc_helper_op', -1) if os.environ.get('WSRUN_WRADDR') else -1
 # WSRUN_HELPERS=frame: from that WonderSwan frame on, the helper's calls by
@@ -741,7 +742,10 @@ def h_code(uc, addr, size, ud):
         help_n[(_d[0], _d[2] | _d[3] << 8)] += 1
     if addr == STEP_AT:
         _b = uc.mem_read(syms['z80'] + 22, 2); _p = _b[0] | _b[1] << 8
-        step_pc[(_p, bytes(uc.mem_read(Z80MEM_AT(_p), 4)).hex() if Z80MEM_AT else '')] += 1
+        _k = bytes(uc.mem_read(Z80MEM_AT(_p), 4)).hex() if Z80MEM_AT else ''
+        if STEP_HL:
+            _b = uc.mem_read(syms['z80'] + 6, 2); _k += ' HL=%04X' % (_b[0] | _b[1] << 8)
+        step_pc[(_p, _k)] += 1
     if addr in WATCH:
         # WSRUN_WATCH=function,...: every call, with the Game Gear frame and
         # line, the bytes in the log of deferred VRAM writes and the caller
@@ -1120,8 +1124,11 @@ while st['frame'] < FRAMES:
     cs = uc.reg_read(UC_X86_REG_CS); ip = uc.reg_read(UC_X86_REG_IP)
     a = (cs << 4) + ip
     if remap_pend[0]:
+        # (an interrupt asked for at the OUT that moves the window is
+        # taken now too: its mark left set, no other was ever asked for -
+        # zxswan with a .z80 of version 2 waited for a VBlank for ever)
         remap_pend[0] = 0; remap(); start = a
-        continue
+        if not (RT and rt['pend']): continue
     if RT and rt['pend']:
         rt['pend'] = 0
         start = a

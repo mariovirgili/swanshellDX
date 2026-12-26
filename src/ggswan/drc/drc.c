@@ -4476,7 +4476,8 @@ static void decode(uint16_t pc, ins_t *I) {
         // opcode read as them. Aladdin's palette fades loop on LD IXL,A and
         // OR IXL: each ended its block, then the interpreter between blocks
         // (~20 dispatches a frame). LD r,IXh / LD IXh,r / ALU A,IXh native
-        // (drc_emit), INC/DEC/LD n and the rest stepped in the block.
+        // (drc_emit), INC, DEC and LD n too (patch 546); LD IXh,IXl and
+        // the rest stepped in the block.
         {
             uint8_t x2 = op2 >> 6, y2 = (op2 >> 3) & 7, z2 = op2 & 7;
             uint8_t hy = y2 == 4 || y2 == 5, hz = z2 == 4 || z2 == 5;
@@ -4490,8 +4491,11 @@ static void decode(uint16_t pc, ins_t *I) {
                 return;
             }
             if (x2 == 0 && hy && (z2 == 4 || z2 == 5 || z2 == 6)) {   // INC/DEC/LD IXh(,n)
-                I->step = 1;
-                if (z2 == 6) I->len = 3;
+                // in the block too since patch 546 (Chuckie Egg counts
+                // the columns and rows of everything it draws in IXL and
+                // IXH: DEC IXL / JR NZ, each turn an interpreted step)
+                if (z2 == 6) { I->nn = rd(pc + 2); I->len = 3; }
+                else I->fwrite = FS | FZ | FH | FP | FN;                // (as INC r, DEC r)
                 return;
             }
         }
@@ -7053,6 +7057,19 @@ static int emit1(int i) {
                 if (y2 == 1 || y2 == 3) need_cf();
                 B(alu_x86[y2] + 2); B(0x06); W(ixa + (z2 == 4));
                 alu_done(y2);
+                cyc += 8;
+                return 1;
+            }
+            if (x2 == 0 && hy && z2 == 6) {   // LD IXh,n
+                B(0xC6); B(0x06); W(ixa + (y2 == 4)); B((uint8_t) I->nn);   // mov byte [ixh], n
+                cyc += 11;
+                return 1;
+            }
+            if (x2 == 0 && hy && (z2 == 4 || z2 == 5)) {   // INC IXh, DEC IXh
+                uint8_t dec = z2 == 5;
+                inc_dec_flags(dec, live_out[i] & FC);
+                B(0xFE); B(dec ? 0x0E : 0x06); W(ixa + (y2 == 4));   // inc/dec byte [ixh]
+                fkind = dec ? K_DEC : K_INC;
                 cyc += 8;
                 return 1;
             }
