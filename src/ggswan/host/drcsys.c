@@ -284,22 +284,38 @@ void video_present(void);
 void sound_init(void);
 
 #ifndef GGSWAN_SF7000
+#if defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
+#define DYN_SP 0xFD                     // (main.c: the record of the game's SP)
+#endif
 // .dyn (main.c dyn_load): the blocks in the file translated now, as the
-// plugin does at the start; how many were there
+// plugin does at the start (cvswan, sgswan, msxswan: for the SP of the
+// file's last SP record); how many were there
 int sys_dyn(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     uint8_t h[4], e[3];
     int n = 0;
-    if (fread(h, 1, 4, f) == 4 && h[0] == 'D' && h[1] == 'Y' && h[2] == 'N')
+    if (fread(h, 1, 4, f) == 4 && h[0] == 'D' && h[1] == 'Y' && h[2] == 'N') {
+#ifdef DYN_SP
+        drc_sp_hint = 0;
+        while (fread(e, 1, 3, f) == 3)
+            if (e[2] == DYN_SP)
+                drc_sp_hint = (uint16_t) (e[0] | (e[1] << 8));
+        fseek(f, 4, SEEK_SET);
+#endif
         while (fread(e, 1, 3, f) == 3)
             n += drc_dyn_pre((uint16_t) (e[0] | (e[1] << 8)), e[2]);
+#ifdef DYN_SP
+        drc_sp_hint = 0;
+#endif
+    }
     fclose(f);
     return n;
 }
 // a .dyn written from the blocks translated so far, as main.c dyn_save:
 // the blocks an existing file of this kind has are kept, the others added
-// at its end (kind: the plugin's, ST_KIND); how many added
+// at its end (kind: the plugin's, ST_KIND), and after them the SP record
+// where the plugin writes one; how many added
 int sys_dyn_save(const char *path, int kind) {
     uint8_t b[510], h[4];
     uint16_t pos = 0, k;
@@ -319,9 +335,19 @@ int sys_dyn_save(const char *path, int kind) {
         fwrite(b, 3, k, f);
         n += k;
     }
+#ifdef DYN_SP
+    if (n) {
+        fputc((uint8_t) z80.sp, f); fputc((uint8_t) (z80.sp >> 8), f); fputc(DYN_SP, f);
+    }
+#endif
     fclose(f);
     return n;
 }
+// (z80dyn.py) the code cache: how far it is filled, what it holds
+uint32_t drc_rt_cache_pos(void);
+uint32_t drc_rt_cache_room(void);
+uint32_t sys_cache_pos(void) { return drc_rt_cache_pos(); }
+uint32_t sys_cache_room(void) { return drc_rt_cache_room(); }
 #endif
 
 int sys_init(const char *path, int use_drc, int every_line) {

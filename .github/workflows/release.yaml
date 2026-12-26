@@ -4,7 +4,7 @@ name: Release
 # SwanShellDX from this tree and publishes a GitHub release with:
 #   SwanShellDX-<tag>.zip         the contents of dist/, for the card's root
 #   SwanShellDX-extras-<tag>.zip  START+Y1 patches, icon sets, wallpapers, gbswan's border
-#   SwanShellDX-dyn-<tag>.zip     the Game Boy plugins' .dyn files of misc/dyn, for /NILESWAN/DYN
+#   SwanShellDX-dyn-<tag>.zip     the plugins' .dyn files of misc/dyn, for /NILESWAN/DYN
 #   SwanShellDX-tools-<tag>.zip   GbDyn and Gb2Wsc (sources, build scripts, unicorn.dll) and the
 #                                 Game Boy plugins' builds Gb2Wsc asks for
 # and in the notes the commits since the previous v* tag (@CHANGES@).
@@ -66,11 +66,12 @@ jobs:
           cp -r tools/gbdyn tools/gb2wsc tools-zip/
           cp build/gbswan.elf build/gbcswan.elf dist/NILESWAN/PLUG_GB.BIN dist/NILESWAN/PLUG_GBC.BIN tools-zip/plugin/
           (cd tools-zip && zip -r -9 "../out/SwanShellDX-tools-${TAG}.zip" .)
-          # the Game Boy plugins' .dyn files made without playing (misc/dyn),
-          # when there are any
-          if ls misc/dyn/*.dyn >/dev/null 2>&1; then
+          # the plugins' .dyn files made without playing (misc/dyn: the Game
+          # Boy plugins' in it, the Z80 plugins' in a folder each), when
+          # there are any
+          if [ -n "$(find misc/dyn -name '*.dyn' -print -quit)" ]; then
             mkdir -p dyn-zip/NILESWAN/DYN
-            cp misc/dyn/*.dyn dyn-zip/NILESWAN/DYN/
+            (cd misc/dyn && find . -name '*.dyn' -exec cp --parents {} ../../dyn-zip/NILESWAN/DYN/ \;)
             (cd dyn-zip && zip -r -9 -q "../out/SwanShellDX-dyn-${TAG}.zip" .)
           fi
           # the changes since the previous tag: one line per commit, the

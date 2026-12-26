@@ -2292,6 +2292,12 @@ uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max) {
     *pos = h;
     return n;
 }
+#ifdef GGSWAN_HOST
+// (host/z80dyn.py: how far the code cache is filled, the bank in the high
+// word and the place in it; and what one bank holds)
+uint32_t drc_rt_cache_pos(void) { return ((uint32_t) cache_bank << 16) | cache_top; }
+uint32_t drc_rt_cache_room(void) { return ((uint32_t) DRC_CACHE_BANKS << 16) | (uint16_t) (0xFFF0 - BUF_SIZE - CACHE_START); }
+#endif
 #endif
 
 #ifdef GGSWAN_MSX

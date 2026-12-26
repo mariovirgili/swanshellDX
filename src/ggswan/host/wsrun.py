@@ -454,13 +454,17 @@ state_file = [bytearray(open(STATE_F, 'rb').read()) if STATE_F and os.path.exist
 # the plugin writes it; wr_to: the file f_write goes to)
 DYN_F = os.environ.get('WSRUN_DYN')
 dyn_file = [bytearray(open(DYN_F, 'rb').read()) if DYN_F and os.path.exists(DYN_F) else None]
+# (WSRUN_DYND=file: the one that comes with SwanShellDX, /NILESWAN/DYN/<plugin>/
+# and the game's name, patch 554: only read)
+DYND_F = os.environ.get('WSRUN_DYND')
+dynd_file = open(DYND_F, 'rb').read() if DYND_F and os.path.exists(DYND_F) else None
 wr_to = [state_file]
 def sd(name):
     ax = uc.reg_read(UC_X86_REG_AX)
     if name == 'f_open':
         # (WSRUN_SYS=file: what sfswan finds at /NILESWAN/SF7000.SF, its
         # system disk; anything else opened is the ROM or disk given)
-        path = bytes(uc.mem_read(uc.reg_read(UC_X86_REG_DX), 64)).split(b'\0')[0]
+        path = bytes(uc.mem_read(uc.reg_read(UC_X86_REG_DX), 256)).split(b'\0')[0]
         if os.environ.get('WSRUN_STDBG'): print('f_open', path, uc.reg_read(UC_X86_REG_CX) & 255)
         if len(path) > 4 and path.upper()[-4:-1] == b'.PF':
             # (PROFILER SAVE: kept here, printed at the end)
@@ -470,6 +474,11 @@ def sd(name):
             # (the long bench's lines, ggswan with X3 held at the start -
             # keys "0:040,1:044,2:0": kept here, printed at the end)
             bench_file[0] = bytearray(); cur[0] = None; wr_to[0] = bench_file
+            uc.reg_write(UC_X86_REG_AX, 0); retf(); return
+        if path.upper().endswith(b'.DYN') and path.upper().startswith(b'/NILESWAN/DYN/'):
+            if dynd_file is None:
+                uc.reg_write(UC_X86_REG_AX, 4); retf(); return   # FR_NO_FILE
+            cur[0] = dynd_file; rom_pos[0] = 0
             uc.reg_write(UC_X86_REG_AX, 0); retf(); return
         if path.upper().endswith(b'.DYN'):
             # (FA_CREATE_ALWAYS: empty; FA_OPEN_ALWAYS: made if not there.

@@ -5254,13 +5254,48 @@ static uint8_t dyn_path(uint8_t on) {
         for (uint8_t i = 0; i < 4; i++) rom_path[dyn_dot + 1 + i] = dyn_ext[i];
     return 0;
 }
-static void dyn_load(void) {
+/*
+ * (patch 554) The .dyn files that come with SwanShellDX, made without
+ * playing (host/z80dyn.py): /NILESWAN/DYN/<plugin>/ and the game's name,
+ * read after the one next to the game - the played one, whose blocks go
+ * first and which alone gets the blocks translated new (dyn_save marks the
+ * blocks of both). The path is built after rom_path's own, in the room
+ * that has left (dyn_path(1) done: the name ends in "dyn"); 0 if it does
+ * not fit there.
+ */
+#if defined(GGSWAN_MSX)
+#define DYN_DIR "/NILESWAN/DYN/MSX/"
+#elif defined(GGSWAN_COLECO)
+#define DYN_DIR "/NILESWAN/DYN/CV/"
+#elif defined(GGSWAN_SG1000)
+#define DYN_DIR "/NILESWAN/DYN/SG/"
+#elif defined(GGSWAN_SMS)
+#define DYN_DIR "/NILESWAN/DYN/SMS/"
+#else
+#define DYN_DIR "/NILESWAN/DYN/GG/"
+#endif
+static const char *dyn_dist_path(void) {
+    static const char dir[] = DYN_DIR;
+    uint16_t s = 0, n;
+    for (n = 0; rom_path[n]; n++)
+        if (rom_path[n] == '/') s = n + 1;
+    // (2: dyn_path keeps the byte after the name's end as well)
+    if (n + 2 + sizeof(dir) + (n - s) > ROM_PATH_SIZE) return 0;
+    char *b = rom_path + n + 2;
+    memcpy(b, dir, sizeof(dir) - 1);
+    memcpy(b + sizeof(dir) - 1, rom_path + s, n - s + 1);
+    return b;
+}
+// a .dyn's blocks translated (dist: one of /NILESWAN/DYN, made with the
+// BIOS built in: its blocks of the BIOS left out when the BIOS is the
+// card's own, COLECO.ROM or MSX.ROM, where the code is elsewhere)
+static void dyn_read(const char *path, uint8_t dist) {
     UINT br;
-    if (gg_cpu_run != drc_z80_run || !dyn_path(1)) return;
+    (void) dist;
 #ifdef DYN_SP
     // (the last SP record first)
     drc_sp_hint = 0;
-    if (f_open(&st_fp, rom_path, FA_READ) == FR_OK) {
+    if (f_open(&st_fp, path, FA_READ) == FR_OK) {
         if (f_read(&st_fp, buf, 4, &br) == FR_OK && br == 4
                 && buf[0] == 'D' && buf[1] == 'Y' && buf[2] == 'N' && buf[3] == ST_KIND)
             while (f_read(&st_fp, buf, DYN_CHUNK, &br) == FR_OK && br >= 3)
@@ -5270,7 +5305,7 @@ static void dyn_load(void) {
         f_close(&st_fp);
     }
 #endif
-    if (f_open(&st_fp, rom_path, FA_READ) == FR_OK) {
+    if (f_open(&st_fp, path, FA_READ) == FR_OK) {
         if (f_read(&st_fp, buf, 4, &br) == FR_OK && br == 4
                 && buf[0] == 'D' && buf[1] == 'Y' && buf[2] == 'N' && buf[3] == ST_KIND) {
             while (f_read(&st_fp, buf, DYN_CHUNK, &br) == FR_OK && br >= 3) {
@@ -5278,18 +5313,30 @@ static void dyn_load(void) {
                 // reads the game's code through them)
                 st_windows_restore();
                 for (uint16_t i = 0; i + 3 <= br; i += 3) {
-                    drc_dyn_pre((uint16_t) (buf[i] | (buf[i + 1] << 8)), buf[i + 2]);
+                    uint16_t pc = (uint16_t) (buf[i] | (buf[i + 1] << 8));
+#if defined(GGSWAN_COLECO)
+                    if (dist && drc_cv_bios_own && pc < 0x2000) continue;
+#elif defined(GGSWAN_MSX)
+                    if (dist && drc_msx_bios_own && !buf[i + 2]) continue;
+#endif
+                    drc_dyn_pre(pc, buf[i + 2]);
                 }
             }
         }
         f_close(&st_fp);
     }
-    dyn_path(0);
-    st_windows_restore();
-    dyn_blocks = drc_stat_blocks;
 #ifdef DYN_SP
     drc_sp_hint = 0;
 #endif
+}
+static void dyn_load(void) {
+    if (gg_cpu_run != drc_z80_run || !dyn_path(1)) return;
+    dyn_read(rom_path, 0);
+    const char *d = dyn_dist_path();
+    if (d) dyn_read(d, 1);
+    dyn_path(0);
+    st_windows_restore();
+    dyn_blocks = drc_stat_blocks;
 }
 static void dyn_save(void) {
     uint16_t pos = 0, k;
@@ -5298,6 +5345,19 @@ static void dyn_save(void) {
     if (gg_cpu_run != drc_z80_run || drc_stat_blocks == dyn_blocks) return;
     st_windows_restore();
     if (!drc_dyn_sort() || !dyn_path(1)) return;   // (in the order they were translated)
+    // the blocks /NILESWAN/DYN's file has are not written to the game's
+    const char *d = dyn_dist_path();
+    if (d && f_open(&st_fp, d, FA_READ) == FR_OK) {
+        if (f_read(&st_fp, buf, 4, &br) == FR_OK && br == 4
+                && buf[0] == 'D' && buf[1] == 'Y' && buf[2] == 'N' && buf[3] == ST_KIND)
+            while (f_read(&st_fp, buf, DYN_CHUNK, &br) == FR_OK && br >= 3) {
+                st_windows_restore();
+                for (uint16_t i = 0; i + 3 <= br; i += 3)
+                    drc_dyn_mark((uint16_t) (buf[i] | (buf[i + 1] << 8)), buf[i + 2]);
+            }
+        f_close(&st_fp);
+        st_windows_restore();
+    }
     if (f_open(&st_fp, rom_path, FA_READ | FA_WRITE | FA_OPEN_ALWAYS) == FR_OK) {
         // the blocks the file has already marked, read to its end, where
         // the others are added (a file that is not one of this plugin's

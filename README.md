@@ -367,6 +367,9 @@ and runs the translation.
   the Game Boy plugins a PC tool, GbDyn, makes these files without playing
   (below, "Tools"), and each release has them ready-made for the games of
   the No-Intro sets, in its `SwanShellDX-dyn` zip ([misc/dyn](misc/dyn/README.md)).
+  For the Z80 plugins `src/ggswan/host/z80dyn.py` makes them on a PC with
+  the plugin's own translator; they go in a folder for each plugin
+  (`/NILESWAN/DYN/GG`, `SMS`, `SG`, `CV`, `MSX`).
 - **The hardware where the game waits on it.** Loops that wait for the video
   chip's status or a timer are recognised and their time passed at once, with
   the cycles counted exactly. Copies and fills of video memory are done in

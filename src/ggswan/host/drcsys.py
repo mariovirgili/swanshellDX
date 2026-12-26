@@ -23,13 +23,17 @@ import ctypes, sys, time
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UcError
 from unicorn.x86_const import *
 
-LIB, ROM, FRAMES, PREFIX = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-KEYS = sys.argv[5] if len(sys.argv) > 5 else ""
-EVERY = int(sys.argv[6]) if len(sys.argv) > 6 else 60
-CHECK = "--check" in sys.argv
-FLAGS_LEFT = "--flags-left" in sys.argv
-PCS = "--pcs" in sys.argv
-TRACE_AT = int(sys.argv[sys.argv.index("--trace") + 1]) if "--trace" in sys.argv else None
+# (the command line is read only when this is the program run: z80dyn.py
+# takes load and X86 from here)
+MAIN = __name__ == "__main__"
+if MAIN:
+    LIB, ROM, FRAMES, PREFIX = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+    KEYS = sys.argv[5] if len(sys.argv) > 5 else ""
+    EVERY = int(sys.argv[6]) if len(sys.argv) > 6 else 60
+    CHECK = "--check" in sys.argv
+    FLAGS_LEFT = "--flags-left" in sys.argv
+    PCS = "--pcs" in sys.argv
+    TRACE_AT = int(sys.argv[sys.argv.index("--trace") + 1]) if "--trace" in sys.argv else None
 def parse_key(v):
     if v == '-':
         return 0
@@ -40,7 +44,8 @@ def parse_key(v):
         if c == '#': return 0x1B00
         return 0
     return int(v, 16)
-keys = dict((int(k.split(':')[0]), parse_key(k.split(':')[1])) for k in KEYS.split(',')) if KEYS else {}
+if MAIN:
+    keys = dict((int(k.split(':')[0]), parse_key(k.split(':')[1])) for k in KEYS.split(',')) if KEYS else {}
 
 def load(path):
     lib = ctypes.CDLL(path)   # (two different copies: see main)
@@ -319,4 +324,5 @@ def main():
         kind = 'M' if '_msx' in LIB else 'F' if '_sf' in LIB else 'C' if '_cv' in LIB else '1' if '_sg' in LIB else 'S' if '_sms' in LIB else 'G'
         print("dyn: %d blocks added" % drc.sys_dyn_save(sys.argv[sys.argv.index("--dyn-save") + 1].encode(), ord(kind)))
 
-main()
+if MAIN:
+    main()

@@ -117,6 +117,52 @@ game made after it. A `.st0` file is that build's of the plugin only:
 another patch number does not read it. ggswan, smsswan and sgswan have
 states; sfswan has not.
 
+## The .dyn files
+
+A `.dyn` file lists the blocks of a game's code the plugin has translated:
+addresses and bank numbers, nothing of the game. The plugin writes one
+next to the game when a state is kept or START + Y1 (Y up) goes back to
+the menu, and translates its blocks before the game starts the next
+time, so that the game does not stop to translate them the first time it
+gets to a place. ggswan, smsswan, sgswan, cvswan and msxswan have them;
+sfswan and zxswan run their programs from RAM and have none.
+
+Since patch 554 a second file is read after that one, a file that comes
+with SwanShellDX: `/NILESWAN/DYN/GG/` and the game's file name with
+`.dyn` (`SMS`, `SG`, `CV`, `MSX` for the other plugins). What the game
+translates new still goes to the file next to it only. These files are
+made without playing, on a PC, by `host/z80dyn.py`:
+
+    cd src/ggswan/host
+    make libdrcsys.so libdrcsys_sms.so libdrcsys_sg.so libdrcsys_cv.so libdrcsys_msx.so
+    python3 z80dyn.py -o /path/to/NILESWAN/DYN -r -jobs 4 /path/to/games
+
+It runs each game with the plugin's own translator (the libraries above;
+the code it writes is run in Unicorn, as `drcsys.py` runs it: Python 3
+with the `unicorn` module), its keys pressed for it: a first pass as
+someone who starts the game and plays, then two at random, 6,000 frames
+each. The file is the one the plugin would write after the same keys:
+the same blocks, in the same order. `python3 z80dyn.py` alone lists the
+options.
+
+- Every block of a file is translated before the first frame: 3 to 4 ms
+  each on the console, 6 to 7 in cvswan. A file is cut to the blocks that
+  fill half of the plugin's code cache (`-fill`), which leaves the game
+  room for what it translates in play: 800 to 1,300 blocks for a big
+  game, some 3 to 6 seconds before it starts. `-max N` makes shorter
+  files (the first blocks are the first pass's: the start of the game).
+- cvswan's and msxswan's files are made with the BIOS built into the
+  plugin. With a BIOS of the card's own (`COLECO.ROM`, `MSX.ROM`) a
+  file's blocks of the BIOS are left out and the cartridge's translated.
+- Against the files of 56 games played on the console: the made file has
+  79% of the played one's blocks for the middle game - 86% for ggswan's
+  15 games, 93% for smsswan's 11, 96 to 98% for sgswan's 3, 83% for
+  cvswan's 14, 40% for msxswan's 13 (its played files are two to three
+  times what the plugin translates of a file at the start). Less where a
+  game waits for a key the tool does not press (l'Abbaye des Morts 12%,
+  Bump 'N' Jump 18%): a played file next to the game is the better one,
+  and it is read first.
+
 ## The numbers in the borders
 
 Without Y1 (Y up) at the start, the black borders show diagnostics,
@@ -1195,3 +1241,4 @@ say more). Some have no patch number in their subject.
 - ggswan, smsswan: the WS's own work for the scroll splits, shorter (`ws/main.c`, `ws/drc_asm.s`). Measured on Gio's states of OutRun and Super Monaco GP II in a race: the splits are served at every WS screen and a frame of these games lasts 3 to 4 of them, so the WS's line interrupts took 9% to 17% of the frame, and with smsswan's squeezed picture (48 more of them a screen) the list was made again at every frame by a loop over the 144 lines with a division and a multiplication a line. Three changes: the squeezed picture's list goes from entry to entry (`splits_convert`: 11,500 -> 4,500 cycles a frame in the end-of-frame work); the line the interrupt is set to after each entry is made once with the list (`act_next`) where the short path worked it out at every interrupt, and that path tests the priority screen once (106 -> 91 cycles an interrupt in ggswan, 129 -> 119 squeezed: nine port reads and writes of 7 cycles are what is left); the list is taken at the end of the screen with `memcpy` when it is long (2,700 -> 2,100 cycles with the copy). OutRun squeezed 164,800 -> 154,200 and 123,200 -> 113,100 cycles a frame (-6.4%, -8.2%), Super Monaco GP II 137,400 -> 134,900 and 135,500 -> 133,400 (-1.8%, -1.5%), OutRun not squeezed as before. Same emulated frames and video memory; the squeezed picture's lists are those of the old loop on 2,000,000 random lists (a test on the PC) and the seven Master System games squeezed draw the same 1,500 screens on the PC; `host/wsrun.py` `WSRUN_SCRCHK=1` (new) compares the scroll every line of a WS screen is drawn with against the list: a split's interrupt is served a line late as often as before in the two race states (26 lines of 750 screens in Super Monaco GP II, 243 against 497 in OutRun squeezed), on 2 lines of 990 screens in OutRun not squeezed where 550 had none. Not covered: the console (Gio). (patch 551)
 - smsswan: the squeezed picture's Y steps by the HBlank timer (`ws/main.c` `sq_timer_frame`, `ws/drc_asm.s` `hbl_irq_entry`; `host/wsrun.py`: the timer and its interrupt in the simulator). With STRETCH the Y scroll goes up by one every 3 WS lines: 48 entries of the list of splits, each a line interrupt of 119 cycles that also sets the next one's line and makes sure its match was not missed - 15% of OutRun's frame after patch 551. The HBlank timer, set to 3 with the repeat bit, asks for its interrupt every third line by itself, and that one only writes the Y scroll of the line it is served on (`act_vy` + (line + 1) / 3, a table: a step served late writes the value of where the screen is), 53 cycles; the list keeps the game's own splits and has no Y. At the end of every screen `sq_timer_frame` sees that the timer runs and runs out on the right lines - a frame of 159 or 201 lines is a multiple of 3, one of 239 (50 Hz) is set again at every screen - and stops it when the picture is not squeezed, as `to_menu` does. The menu's STRETCH switched on with X4 (X left) keeps the line interrupt's steps, shown as LINES, to compare. In the simulator OutRun squeezed goes 154,200 -> 137,200 and 113,100 -> 99,200 cycles a frame (-11%, -12%; from 164,800 and 123,200 before patch 551), with the same emulated frames and video memory, and the scroll of every line as the list and the steps say on more screens than before (a late line on 43 screens of 388, 79 of 434 with the line interrupt). NOT tried on the console when written (Gio: "prova anche hblank, ti dico io se funziona"): the simulator's timer counts as the line starts, where ares and Mednafen have it; if the console's counts as the line ends, the write falls in the next line's fetch and every third line could show a seam. (patch 552)
 - The Z80 plugins' translator: the rarely used tail of a run of `OUTI` or `LDI` came back to its own jump, not after it. Where such a run leaves instructions to the C helper (OUTIs to a port the fast routine does not do - the sound chip's in The Addams Family, Game Gear, three a frame - or LDIs outside the work RAM), the block jumps on carry to a tail at its end (the cold islands), which calls the helper and jumps back. The place to jump back to was taken in the same argument list as the call that writes the jump, and both compilers (gcc on the PC, gcc-ia16 for the console) took it first: the tail came back to the jump, and the carry was tested again as the helper had left it. On the console that is the carry of `drc_helper`'s last addition, to a 16-bit count of the WonderSwan's lines the helpers of that kind have taken (cleared each second only while the numbers are shown): once in 65,536 lines it is set, and the helper ran twice - the same count of OUTIs sent again from further on, B and HL moved twice. In the PC's test library the carry stays set and the block never ended: found there while making the `.dyn` files of patch 554, The Addams Family stuck in its 919th frame. Now the jump is written first, the place taken after it (`drc.c`, `run_flags` and the LDI run): 3,000 frames run on the PC, and the 36 games of the regular comparison give the same frames as before (patch 553)
+- ggswan, smsswan, sgswan, cvswan, msxswan: `.dyn` files made without playing, as the Game Boy plugins have (Gio asked for them). Each plugin reads, after the `.dyn` next to the game, `/NILESWAN/DYN/GG/` (`SMS`, `SG`, `CV`, `MSX`) and the game's file name with `.dyn`; the blocks a game translates new go to the file next to it only (`main.c`, `dyn_load`, `dyn_save`; with a BIOS of the card's own cvswan and msxswan leave that file's BIOS blocks out). The files are made on a PC by `host/z80dyn.py` with the plugin's own translator (the host libraries, the translated code in Unicorn), the game's keys pressed for it - three passes of 6,000 frames, the first as someone who starts the game and plays - and cut to the blocks that fill half of the code cache: above, "The .dyn files". For the 232 games of Gio's card (69 Game Gear, 55 Master System, 70 SG-1000, 25 ColecoVision, 13 MSX): files of 56 to 1,697 blocks, 700 KiB in all, some fifty minutes on two cores; against the 56 of them played on the console the made file has 79% of the played one's blocks for the middle game (msxswan's 40%). In the simulator each plugin translates the file's blocks before the first frame (OutRun 1,298 where 654 were translated in the first second without it, then none in the next seconds; Donkey Kong 956, Thexder 1,184, Star Force 852, Sonic 1,151) and ends 150 frames with the same Z80 state as without the file; after START + Y1 (Y up) the game's own `.dyn` holds the 11 blocks the other file has not (784 without it). The start is longer by the file's blocks: 3 to 4 ms each, 6 to 7 in cvswan. The release's dyn zip takes `misc/dyn`'s folders too. Not tried on the console (patch 554)
