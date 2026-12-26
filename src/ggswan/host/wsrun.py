@@ -322,9 +322,58 @@ def h_in(uc, port, size, ud):
     return ports[port] if size == 1 else ports[port] | ports[port + 1] << 8
 BANKPORT = {0xC1: 'ram', 0xC2: 'rom0', 0xC3: 'rom1', 0xD0: 'ram', 0xD2: 'rom0', 0xD4: 'rom1'}
 hbl_t = [0, 0, 0]
+# WSRUN_SCRCHK=1: the scroll each of the 144 lines of a WS screen is drawn
+# with (the writes to ports 10h and 11h, in effect from the line after the
+# one they are made on) against the list of splits the plugin holds for that
+# screen (act_line, act_val, act_y, act_sq, act_vy, read when the end of the
+# screen writes entry 0): the screens with a line that differs, and the
+# lines (a split served a line late, or a list not followed). From frame
+# 101 on. WSRUN_SCRCHK=2: the first three such screens, list and writes.
+SCRCHK = os.environ.get('WSRUN_SCRCHK'); scr = {'ev': [], 'exp': None, 'frames': 0, 'badf': 0, 'badx': 0, 'bady': 0, 'first': None, 'shown': 0}
+def scr_done():
+    e = scr['exp']
+    if e is None: return
+    n, line, val, ys, sq, vy, x0, y0, base = e
+    effx = [x0] * 144; effy = [y0] * 144
+    for (al, p_, v_) in scr['ev']:
+        l = al - base            # the line of that screen, 0 its first
+        if l < 0 or l >= 143: continue
+        tgt = effx if p_ == 0x10 else effy
+        for k in range(l + 1, 144): tgt[k] = v_
+    bx = by = 0; k = 0; wrong = []
+    for l in range(144):
+        while k + 1 < n and line[k + 1] <= l: k += 1
+        ex = val[k]; ey = ys[k] if (sq and k) else vy
+        if effx[l] != ex: bx += 1; wrong.append((l, 'X', effx[l], ex))
+        if effy[l] != ey: by += 1; wrong.append((l, 'Y', effy[l], ey))
+    scr['frames'] += 1; scr['badx'] += bx; scr['bady'] += by
+    if bx or by:
+        scr['badf'] += 1
+        if scr['first'] is None: scr['first'] = (st['frame'], bx, by, n, sq)
+        if SCRCHK == '2' and scr['shown'] < 3:
+            scr['shown'] += 1
+            print('SCRCHK frame %d: list of %d, lines %s' % (st['frame'], n, list(line[:n])))
+            print('   values %s' % list(val[:n]))
+            print('   writes (line, port, value): %s' % [(al - base, '%02X' % p_, v_) for (al, p_, v_) in scr['ev']][:60])
+            print('   lines (line, which, drawn with, the list\'s): %s' % wrong[:12])
+def scr_out(uc, p, v):
+    al = int(st['cyc'] // 256); l = al % rt_total()
+    if p == 0x10 and l >= 144:
+        # the end of the screen: the last screen's lines, then the list for the next
+        scr_done()
+        n = uc.mem_read(syms['act_n'], 1)[0]
+        scr['exp'] = [n, bytes(uc.mem_read(syms['act_line'], 112)), bytes(uc.mem_read(syms['act_val'], 112)),
+                      bytes(uc.mem_read(syms['act_y'], 112)) if 'act_y' in syms else bytes(112),
+                      uc.mem_read(syms['act_sq'], 1)[0] if 'act_sq' in syms else 0, uc.mem_read(syms['act_vy'], 1)[0], v, None, al - l + rt_total()]
+        scr['ev'] = []
+    elif p == 0x11 and l >= 144 and scr['exp'] is not None and scr['exp'][7] is None:
+        scr['exp'][7] = v
+    elif scr['exp'] is not None:
+        scr['ev'].append((al, p, v))
 def h_out(uc, port, size, value, ud):
     for i in range(size):
         p = (port + i) & 255; v = (value >> (8 * i)) & 255
+        if SCRCHK and p in (0x10, 0x11) and st['frame'] >= 101 and 'act_n' in syms: scr_out(uc, p, v)
         if p == 0xA2:
             # (the HBlank timer started, from its reload value, or stopped)
             if v & 1 and not ports[p] & 1:
@@ -575,6 +624,13 @@ def st_convert(uc):
                 if a2 <= v < a2 + s2 and nm2 in mine and a2 != mine[nm2][0]:
                     v2 = mine[nm2][0] + (v - a2); val = bytearray([v2 & 255, v2 >> 8]); break
         new[t[0]:t[0] + sz] = val; n += 1
+    # (a state kept before patch 551: the list of the splits has no act_next,
+    # made here as main.c's splits_prepare makes it)
+    if 'act_next' in mine and 'act_next' not in theirs and 'act_line' in mine and 'act_n' in mine:
+        n_ = new[mine['act_n'][0]]
+        for k in range(1, n_ + 1):
+            nx = (new[mine['act_line'][0] + k] - 1) & 255 if k < n_ else 144
+            new[mine['act_next'][0] + k] = min(nx, 144)
     ctypes.memmove(psram[pb[0]], bytes(new), 0x10000)
     print('WSRUN_STATE_FROM: %d variables taken from the other build\'s state' % n)
 def h_state(uc, a, sz, n):
@@ -1030,6 +1086,10 @@ def report(fr):
         print('   block code by instruction (%% of block code):')
         for k, v in mn_c.most_common(40): print('      %5.1f%%  %s' % (100 * v / tm, k))
         mn_c.clear()
+    if SCRCHK:
+        print('   scroll check: %d WS screens, %d with a line not as the list says (lines: X %d, Y %d)%s' % (scr['frames'], scr['badf'], scr['badx'], scr['bady'],
+              '; the first at frame %d: X %d, Y %d lines, list of %d, squeezed %d' % scr['first'] if scr['first'] else ''))
+        scr.update(frames=0, badf=0, badx=0, bady=0, first=None)
     DB = os.environ.get('WSRUN_DUMPBLK')
     if DB:
         # WSRUN_DUMPBLK=pc,pc...: the x86 code of those blocks, with counts

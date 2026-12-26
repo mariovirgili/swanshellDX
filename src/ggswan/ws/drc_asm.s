@@ -956,31 +956,31 @@ line_irq_entry:
     inc word ptr ss:[diag_calls]
 .Lli_again:
     mov al, ss:[act_val + bx]
+#ifdef GGSWAN_SMS
+    cmp byte ptr ss:[act_sq], 0
+    jz .Lli_x                           // not squeezed: X only
+    // the picture squeezed: Y too (one test of the priority screen for
+    // the two, patch 551; the port writes in the order they had)
+    mov ah, ss:[act_y + bx]
+    out 0x10, al                        // screen 1 X scroll
+    cmp byte ptr ss:[drc_st + DRC_ST_PRIO_ON], 0
+    jz .Lli_one
+    out 0x12, al                        // screen 2 with it
+    mov al, ah
+    out 0x11, al
+    out 0x13, al
+.Lli_y:
+#else
     out 0x10, al                        // screen 1 X scroll
     cmp byte ptr ss:[drc_st + DRC_ST_PRIO_ON], 0
     jz 1f
     out 0x12, al                        // screen 2 with it
 1:
-#ifdef GGSWAN_SMS
-    cmp byte ptr ss:[act_sq], 0
-    jz 1f
-    mov al, ss:[act_y + bx]             // the picture squeezed: Y too
-    out 0x11, al
-    cmp byte ptr ss:[drc_st + DRC_ST_PRIO_ON], 0
-    jz 1f
-    out 0x13, al
-1:
 #endif
     inc bx
-    mov ah, LI_VIEW_H
-    cmp bl, ss:[act_n]
-    jae 2f
-    mov ah, ss:[act_line + bx]
-    dec ah
-    cmp ah, LI_VIEW_H
-    jbe 2f
-    mov ah, LI_VIEW_H
-2:
+    // (the line before the next entry's, or the end of the screen: made
+    // with the list, main.c act_next - eight instructions here before)
+    mov ah, ss:[act_next + bx]
     in al, 0x02                         // the line being drawn
     cmp al, LI_VIEW_H
     jae .Lli_end
@@ -1003,6 +1003,18 @@ line_irq_entry:
     pop bx
     pop ax
     jmp line_irq_slow
+#ifdef GGSWAN_SMS
+.Lli_x:
+    out 0x10, al                        // screen 1 X scroll
+    cmp byte ptr ss:[drc_st + DRC_ST_PRIO_ON], 0
+    jz .Lli_y
+    out 0x12, al                        // screen 2 with it
+    jmp .Lli_y
+.Lli_one:                               // (no priority screen: screen 1 only)
+    mov al, ah
+    out 0x11, al
+    jmp .Lli_y
+#endif
 #endif
     IRQ_ENTRY vblank_irq_entry, vblank_irq
 

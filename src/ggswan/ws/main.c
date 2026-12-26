@@ -1015,6 +1015,11 @@ uint8_t spr_sq, spr_dy = 8, spr_224;                // (spr_build's, drc_asm.s)
 #endif
 // (also read by the line interrupt's short path, drc_asm.s)
 volatile uint8_t act_line[MAX_EVENTS], act_val[MAX_EVENTS], act_n = 1;
+// act_next[k], k from 1 to act_n: the line the interrupt is set to once
+// entry k - 1 is written - the line before entry k's, or the end of the
+// screen after the last. Made with the list (splits_prepare) for the short
+// path, which worked it out at every interrupt (patch 551)
+volatile uint8_t act_next[MAX_EVENTS + 1];
 // screen 1 Y scroll for the next WS frame (set by the line interrupt at the
 // end of the screen, like act_val[0]: no tear while the WS draws)
 static volatile uint8_t act_vy;
@@ -1027,10 +1032,23 @@ volatile uint8_t act_i;
 // for one WS screen: the road and the status bar of Super Monaco GP
 // jerking sideways now and then, half a screen of it.
 #ifndef GGSWAN_HOST
-static uint8_t pend_line[MAX_EVENTS], pend_val[MAX_EVENTS];
+static uint8_t pend_line[MAX_EVENTS], pend_val[MAX_EVENTS], pend_next[MAX_EVENTS + 1];
 #ifdef GGSWAN_SMS
 static uint8_t pend_y[MAX_EVENTS], pend_sq;
 #endif
+// n entries of a list, n at least 1: most frames have a few (a loop:
+// memcpy's call takes as long as some 30 of them), smsswan's squeezed
+// picture 49 to 72 (memcpy: an entry at a time they took 2,600 cycles in
+// the end-of-screen interrupt)
+static inline void list_copy(uint8_t *d, const uint8_t *s, uint8_t n) {
+    if (n > 32) {
+        memcpy(d, s, n);
+        return;
+    }
+    do
+        *d++ = *s++;
+    while (--n);
+}
 static volatile uint8_t pend_n;
 #endif
 static uint8_t next_vy;
@@ -1630,14 +1648,13 @@ void line_irq(void) {
         if (i == 0) {
             // the list of the frame presented, if one waits
             if (pend_n) {
-                for (uint8_t k = 0; k < pend_n; k++) {
-                    act_line[k] = pend_line[k];
-                    act_val[k] = pend_val[k];
+                uint8_t n = pend_n;
+                list_copy((uint8_t *) act_line, pend_line, n);
+                list_copy((uint8_t *) act_val, pend_val, n);
+                list_copy((uint8_t *) act_next + 1, pend_next + 1, n);
 #ifdef GGSWAN_SMS
-                    act_y[k] = pend_y[k];
-#endif
-                }
-#ifdef GGSWAN_SMS
+                if (pend_sq)
+                    list_copy((uint8_t *) act_y, pend_y, n);
                 act_sq = pend_sq;
 #endif
                 act_n = pend_n;
@@ -1744,6 +1761,7 @@ void line_irq(void) {
 // with the view in the middle, X 16); here for the view where it is now:
 // those above it give its first line's value, those below it are dropped
 static uint8_t cv_line[MAX_EVENTS], cv_val[MAX_EVENTS], cv_y[MAX_EVENTS], cv_n, cv_sq;
+static uint8_t cv_next[MAX_EVENTS + 1];   // (the squeezed picture's act_next)
 static uint8_t view_sq;   // (the frame being presented: video_present)
 static void splits_convert(void) {
     uint8_t dx = gg_view_x - 16, vy = gg_view_y, n = 1;
@@ -1795,20 +1813,37 @@ static void splits_convert(void) {
     if (view_sq) {
         // WS line L shows picture line L + L / 3: a split at picture line
         // p is at WS line ceil(3p / 4); the Y scroll one more every 3 lines
-        uint8_t x = cv_val[0], j = 1;
-        for (uint8_t l = 1; l < GG_VIEW_H; l++) {
-            uint8_t ev = (l % 3) == 0;
-            while (j < pn && (uint8_t) ((pl_line[j] * 3u + 3) >> 2) <= l) {
+        // From one entry to the next: l3 is the next Y step's line (3, 6,
+        // ... 141), sl the next split's (255 after the last), y the Y
+        // scroll so far. (Every WS line was looked at, with l % 3, l / 3
+        // and the split's line worked out each time: 9,500 cycles a frame,
+        // OutRun's frame is 165,000 - patch 551.)
+        uint8_t x = cv_val[0], j = 1, y = next_vy, l3 = 3;
+        uint8_t sl = pn > 1 ? (uint8_t) ((pl_line[1] * 3u + 3) >> 2) : 255;
+        for (;;) {
+            uint8_t l = l3;
+            if (sl < l3)
+                l = sl ? sl : 1;   // (a split on the first line: line 1's entry)
+            if (l >= GG_VIEW_H)
+                break;
+            // every split up to that line: the last one's value
+            while (sl <= l) {
                 x = pl_val[j++] + dx;
-                ev = 1;
+                sl = j < pn ? (uint8_t) ((pl_line[j] * 3u + 3) >> 2) : 255;
             }
-            if (ev && n < MAX_EVENTS) {
+            if (l == l3) {
+                y++;
+                l3 += 3;
+            }
+            if (n < MAX_EVENTS) {
                 cv_line[n] = l;
                 cv_val[n] = x;
-                cv_y[n] = next_vy + l / 3;
+                cv_y[n] = y;
+                cv_next[n] = l - 1;   // (act_next: the line before it)
                 n++;
             }
         }
+        cv_next[n] = GG_VIEW_H;
         cv_n = n;
         return;
     }
@@ -1844,18 +1879,24 @@ static void splits_prepare(void) {
     splits_convert();
 #endif
 #ifndef GGSWAN_HOST
+    list_copy(pend_line, SPL_LINE, SPL_N);
+    list_copy(pend_val, SPL_VAL, SPL_N);
 #ifdef GGSWAN_SMS
     if (cv_sq) {
-        for (uint8_t i = 0; i < SPL_N; i++) {
-            pend_line[i] = SPL_LINE[i];
-            pend_val[i] = SPL_VAL[i];
-            pend_y[i] = cv_y[i];
-        }
+        // (the squeezed picture: act_next made with the list)
+        list_copy(pend_y, cv_y, SPL_N);
+        list_copy(pend_next + 1, cv_next + 1, SPL_N);
     } else
 #endif
-    for (uint8_t i = 0; i < SPL_N; i++) {
-        pend_line[i] = SPL_LINE[i];
-        pend_val[i] = SPL_VAL[i];
+    {
+        // act_next: the line before each entry's, as line_irq works it out
+        for (uint8_t i = 1; i < SPL_N; i++) {
+            uint8_t next = SPL_LINE[i] - 1;
+            if (next > GG_VIEW_H)
+                next = GG_VIEW_H;
+            pend_next[i] = next;
+        }
+        pend_next[SPL_N] = GG_VIEW_H;
     }
 #endif
     prep_n = SPL_N;
