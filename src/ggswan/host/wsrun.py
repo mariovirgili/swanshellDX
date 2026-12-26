@@ -341,6 +341,7 @@ def h_out(uc, port, size, value, ud):
             src = ports[0x4A] | ports[0x4B] << 8 | (ports[0x4C] & 15) << 16
             n = ports[0x4E] | ports[0x4F] << 8
             sdma_chunks.append((st['cyc'] // 256, bytes(uc.mem_read(src, n))))
+            sdma_fr.append(st['frame'])
             sdma_n[0] += 1
     if 0xC0 <= port <= 0xD5:
         # (a window moved: not here, Unicorn may still run code of the
@@ -350,11 +351,19 @@ def h_out(uc, port, size, value, ud):
 SHOT = os.environ.get('WSRUN_SHOT'); shot = set()
 STUCK = int(os.environ.get('WSRUN_STUCK', '0'))
 SDMA = os.environ.get('WSRUN_SDMA')
-sdma_n = [0]; sdma_chunks = []
+sdma_n = [0]; sdma_chunks = []; sdma_fr = []
 def sdma_save():
     # what the WS plays: each chunk from the line its DMA started (12 kHz:
     # a sample a line), cut by the next one; the last level held in the gaps
     if not SDMA or not sdma_chunks: return
+    # (the chunks' bytes in order, whenever they started: two builds of
+    # different speed play the same samples)
+    import zlib
+    print('   sound DMA: %d chunks, %d bytes, CRC %08X' % (len(sdma_chunks), sum(len(d) for t, d in sdma_chunks),
+          zlib.crc32(b''.join(d for t, d in sdma_chunks))))
+    # (WSRUN_SDMA_LOG=file: a line a chunk - the frame, its length, its CRC)
+    if os.environ.get('WSRUN_SDMA_LOG'):
+        open(os.environ['WSRUN_SDMA_LOG'], 'w').write(''.join('%d %d %08X\n' % (f, len(d), zlib.crc32(d)) for f, (t, d) in zip(sdma_fr, sdma_chunks)))
     t0 = sdma_chunks[0][0]; out = bytearray([0x80]) * (sdma_chunks[-1][0] - t0 + len(sdma_chunks[-1][1]))
     for i, (t, d) in enumerate(sdma_chunks):
         end = sdma_chunks[i + 1][0] - t0 if i + 1 < len(sdma_chunks) else len(out)
@@ -767,7 +776,9 @@ def h_code(uc, addr, size, ud):
             i = bisect.bisect_left(blk_starts, base)
             blk_starts.insert(i, base); blk_info.insert(i, (base + ln, last_tr[0]))
         last_tr[0] = None
-    if addr == FRAME:
+    if addr == FRAME and st.pop('frame_again', 0):
+        pass
+    elif addr == FRAME:
         st['f0'] = st['cyc']
         st['frame'] += 1
         fr = st['frame']
@@ -1132,6 +1143,11 @@ while st['frame'] < FRAMES:
     if RT and rt['pend']:
         rt['pend'] = 0
         start = a
+        # (the run stopped before the instruction at a, and its hook is
+        # called again when it goes on, now or after the interrupt:
+        # gg_run_frame's first one was counted as two frames - Arkanoid,
+        # one frame in 450, patch 547)
+        if a == FRAME: st['frame_again'] = 1
         if rt_due() and uc.reg_read(UC_X86_REG_EFLAGS) & 0x200:
             rt_inject(cs, ip)
             start = (uc.reg_read(UC_X86_REG_CS) << 4) + uc.reg_read(UC_X86_REG_IP)

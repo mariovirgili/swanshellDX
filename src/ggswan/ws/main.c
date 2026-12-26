@@ -2815,10 +2815,15 @@ static void pcm_frame(void) {
     }
     uint8_t *out = PCM_OUT + (pcm_half ? PCM_OUT_MAX : 0);
     pcm_half ^= 1;
-    // pcm_n levels over n samples (10.6 fixed point: pcm_n <= 640)
-    uint16_t step = (pcm_n << 6) / n, pos = 0;
-    for (uint16_t i = 0; i < n; i++, pos += step)
-        out[i] = pcm_buf[pos >> 6];
+    // pcm_n levels over n samples (10.6 fixed point: pcm_n <= 640); as
+    // many as the samples (zxswan's beeper, always): copied
+    if (pcm_n == n) {
+        memcpy(out, pcm_buf, n);
+    } else {
+        uint16_t step = (pcm_n << 6) / n, pos = 0;
+        for (uint16_t i = 0; i < n; i++, pos += step)
+            out[i] = pcm_buf[pos >> 6];
+    }
     pcm_n = 0;
     outportb(WS_SDMA_CTRL_PORT, 0);
     outportw(WS_SDMA_SOURCE_L_PORT, (uint16_t) (uintptr_t) out);
@@ -2848,23 +2853,40 @@ static void zx_beep_frame(void) {
     // (in T-states / 4, 16 bits: a sample 73 of them, 17520 for the 240,
     // the frame's 17472 and a little more; its level 0-127 the time up
     // times 7 / 4)
-    uint16_t t0 = 0, k = 0;
-    const uint16_t *bt = zx.beep_t;
+    // (patch 547: the samples up to the one with the next change are all
+    // the same, 40h or BFh - a memset, where every sample went through
+    // the loop of the changes: 15,000 cycles a frame with a tone on,
+    // Sabre Wulf's menu half its time in here)
+    uint16_t t0 = 0;
+    const uint16_t *bt = zx.beep_t, *be = bt + n;
     uint8_t *out = pcm_buf;
-    for (uint16_t i = 0; i < ZX_SAMPLES; i++) {
+    uint8_t i = 0;
+    while (i < ZX_SAMPLES) {
+        if (bt == be || *bt >= t0 + 73) {
+            uint8_t run = (uint8_t) (ZX_SAMPLES - i);
+            if (bt != be) {
+                uint16_t r = (uint16_t) (*bt - t0) / 73;
+                if (r < run) run = (uint8_t) r;
+            }
+            memset(out, lv ? 0xBF : 0x40, run);
+            out += run;
+            i += run;
+            t0 += (uint16_t) run * 73;
+            continue;
+        }
         uint16_t t1 = t0 + 73, at = t0, up = 0;
-        while (k < n && bt[k] < t1) {
-            uint16_t e = bt[k];
+        do {
+            uint16_t e = *bt++;
             if (e > at) {
                 if (lv) up += e - at;
                 at = e;
             }
             lv ^= 1;
-            k++;
-        }
+        } while (bt != be && *bt < t1);
         if (lv) up += t1 - at;
         *out++ = (uint8_t) (0x40 + ((up * 7) >> 2));
         t0 = t1;
+        i++;
     }
     pcm_n = ZX_SAMPLES;
 }
