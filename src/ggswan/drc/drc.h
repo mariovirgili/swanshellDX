@@ -380,6 +380,14 @@ typedef struct {
     uint8_t psg_lo, psg_hi; // 0 -> 0x40..0x7F; CV: 0xE0..0xFF
     uint8_t vdp_pmask;      // 0 -> 0xC0; CV: 0xE0
     uint8_t vdp_pval;       // 0 -> 0x80; CV: 0xA0
+    // (patch 555)
+    uint16_t exit_c_off;   // the exits' common part itself, the registers
+                           // stored and back to the runtime with nothing
+                           // of the line routine (0: none; the RAM blocks'
+                           // changed-code exit goes there)
+    uint16_t ctl2_off;     // the routine of OUT (BFh),A past its test of
+                           // the first byte (0: none): the second byte's
+                           // entry, the first byte is done in the block
 } drc_env_t;
 
 #define DRC_OUTD_DELTA 0xD30   // (after the other routines: OUTI's has the room up to LDI's)
@@ -411,6 +419,7 @@ uint16_t drc_emit_ldi_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off,
 
 /// Write the routine for OUT (BFh),A; returns its length
 uint16_t drc_emit_ctl_stub(const drc_env_t *env, uint8_t *out, uint16_t out_off);
+extern uint16_t drc_ctl_second;   // (set by it: its second-byte part's offset)
 #ifdef GGSWAN_SG1000
 // sgswan (ws/sg_video.inc, and the routine for the TMS9918A's data port): what was written to the VRAM since the last frame shown: a
 // byte for 16 bytes of VRAM, a byte for 512 of them, a byte for all

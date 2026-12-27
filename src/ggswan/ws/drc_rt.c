@@ -644,8 +644,8 @@ static uint16_t put_line(uint8_t *stub, uint16_t *entry) {
     BAIL(0x7F);                                      // jg common
     PB(0x80); PB(0x3E); PW(S_(fl_off)); PB(0);       // cmp byte [fl_off], 0
     BAIL(0x75);                                      // jne common
-    PB(0x80); PB(0x3E); PW(S_(ram_fail)); PB(0);     // cmp byte [ram_fail], 0
-    BAIL(0x75);                                      // jne common
+    // (ram_fail: its exit goes straight to the common part since patch
+    // 555 - drc.c, env.exit_c_off - and is never here)
     PB(0x03); PB(0x36); PW(S_(left_base));           // add si, [left_base] (left)
     PB(0x8D); PB(0xBC); PW(GG_CYCLES_PER_LINE - 1);  // lea di, [si + 227]
     PB(0x81); PB(0xFF); PW(GG_CYCLES_PER_LINE);      // cmp di, 228
@@ -1698,6 +1698,7 @@ void drc_rt_init(uint16_t bank) {
         // (ggswan, smsswan: the routine's entry comes after its common part)
         uint16_t line_entry;
         uint16_t common = put_line(stub, &line_entry);
+        env.exit_c_off = common;
         *p++ = 0xE9; *p++ = (uint8_t) (line_entry - (STUB_EXIT + 8));           // jmp LINE stub
         *p++ = (uint8_t) ((line_entry - (STUB_EXIT + 8)) >> 8);
 #endif
@@ -1773,6 +1774,7 @@ void drc_rt_init(uint16_t bank) {
         env.ram_blocks = 1;
         env.ctl_off = STUB_CTL;
         uint16_t l5 = drc_emit_ctl_stub(&env, stub + STUB_CTL, STUB_CTL);
+        env.ctl2_off = STUB_CTL + drc_ctl_second;
 #ifdef GGSWAN_HOST
         if (STUB_CTL + l5 > CACHE_START) { printf("CTL stub too long\n"); exit(1); }
         if (getenv("GGSWAN_STUBS")) printf("CTL stub %X bytes\n", l5);
@@ -1912,6 +1914,7 @@ void drc_rt_init(uint16_t bank) {
     // its ports go to z80_out and z80_in, runs of OUTI to the interpreter
     env.vdp_addr = 0;
     env.ctl_off = 0;
+    env.ctl2_off = 0;
     env.cram_off = 0;
     env.cls_off = 0;
     env.nt_stub_off = 0;

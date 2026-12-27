@@ -4007,6 +4007,7 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
 }
 #endif
 
+uint16_t drc_ctl_second;   // (the routine's offset of its second-byte part, from its start)
 uint16_t drc_emit_ctl_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off) {
     env_cache(e);
     o = o_start = out; o_base = out_off;
@@ -4019,6 +4020,7 @@ uint16_t drc_emit_ctl_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off) {
     uint8_t *slow = o;
     B(0xF9); B(0xC3);                                // stc; ret
     land8(second);
+    drc_ctl_second = (uint16_t) (o - o_start);
     B(0x89); B(0xC6);                                // mov si, ax
     B(0x81); B(0xE6); W(0x00C0);                     // and si, C0h
     B(0x81); B(0xFE); W(0x0080);                     // cmp si, 80h (register)
@@ -7756,7 +7758,7 @@ unprefixed:;
                     cyc += 11;
                     return 1;
                 }
-                uint8_t *s1 = 0, *done = 0;
+                uint8_t *s1 = 0, *done = 0, *first = 0;
 #ifdef GGSWAN_SG1000
                 if (env->sg_out_off && (I->nn & (ENV_VDP_PMASK | 1)) == ENV_VDP_PVAL) {
                     call_near(env->sg_out_off);           // TMS9918A data port
@@ -7781,6 +7783,19 @@ unprefixed:;
                     }
                     done = jcc8(0xEB);
                     land8(s1);
+                } else if (env->ctl2_off && (I->nn & 0xC1) == 0x81) {
+                    // VDP control port: the first byte of a pair here (the
+                    // routine's own first lines, without its call and
+                    // return: patch 555), the second through the routine
+                    B(0x80); B(0x3E); W(VA(latch_full)); B(0);    // cmp byte [latch_full], 0
+                    uint8_t *second = jcc8(0x75);                 // jne second
+                    B(0xA2); W(VA(latch));                        // mov [latch], al
+                    B(0xA2); W(VA(addr));                         // mov [addr], al (low byte)
+                    B(0xC6); B(0x06); W(VA(latch_full)); B(1);    // latch_full = 1
+                    first = jcc8(0xEB);                           // jmp done
+                    land8(second);
+                    call_near(env->ctl2_off);
+                    done = jcc8(0x73);                            // jnc done
                 } else if (env->ctl_off && (I->nn & 0xC1) == 0x81) {
                     call_near(env->ctl_off);              // VDP control port
                     done = jcc8(0x73);                    // jnc done
@@ -7799,6 +7814,7 @@ unprefixed:;
 #endif
                 helper(DRC_H_OUT);
                 if (done) land8(done);
+                if (first) land8(first);
                 cyc += 11;
 #ifdef GGSWAN_MSX
                 if (I->term == T_END_AFTER) { force_nolink = 1; exit_const(next, 0); }   // (OUT (A8h),A)
@@ -8196,7 +8212,15 @@ checked:;
     for (int i = 0; i < nf; i++) land8(fail[i]);
     // changed: back to the runtime, which leaves this address to the interpreter
     B(0xC6); B(0x06); W(SA(ram_fail)); B(1);
-    exit_x(pc, 0);
+    if (env->exit_c_off) {
+        // (straight to the exits' common part: the line routine never sees
+        // ram_fail set, and has no test for it - patch 555)
+        B(0xC7); B(0x06); W(ZA(pc)); W(pc);              // mov word [pc], pc
+        set_link(0);
+        B(0xC6); B(0x06); W(SA(reason)); B(0);           // reason = 0 (as EXIT)
+        jmp_near(env->exit_c_off);
+    } else
+        exit_x(pc, 0);
     land8(body);
 }
 
