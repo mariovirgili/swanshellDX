@@ -2400,6 +2400,9 @@ __attribute__((noinline)) static void translate_block(void) {
         uint16_t pc = i_pc[i], next = i_pc[i + 1];
         if (ei_due) {
             ei_due = 0;
+            // (the flags this instruction needs, not the one before's: EI /
+            // XOR A / JR Z lost XOR's flags to ei_on's test - patch 563)
+            live = i_live[i];
             ei_on(pc);
         }
         // (an instruction's code is under 80 bytes; with more allowed
@@ -2423,6 +2426,9 @@ __attribute__((noinline)) static void translate_block(void) {
             uint16_t d = code_top - unr_patch;
             code[unr_patch - 2] = d; code[unr_patch - 1] = d >> 8;
             unr_end = 0;
+            // (the routine's way comes in here with ES as copy_do left it,
+            // not as the run's last access did - patch 563)
+            es_ram = 0;
         }
         // (has an instruction before this one put HL somewhere else: predicted)
         if (i) hl_moved |= hl_moves(prev_op, prev_b1);
@@ -4709,6 +4715,12 @@ void gbd_run_frame(void) {
         // that leaves a block, gb_drc_asm.s, s_exit: it comes back here
         // with the frame done and time left)
         while (gbf_cyc > 0 && !gb.frame_done) {
+            // (a write has changed what the blocks were translated for -
+            // gbd_write, or the interpreter's own: forgotten above before
+            // another is looked for. Patch 563: they were run on to the
+            // next event, the cartridge's RAM read by them after it was
+            // put off)
+            if (drc_key0_break | drc_cart_break) break;
             if (drc_ei) {
                 drc_ei = 0;
                 gb.ime = 1;
@@ -4746,7 +4758,14 @@ void gbd_run_frame(void) {
                 drc_interp = 0;
                 drc_link = 0; drc_dlink = 0;
                 to_gbf();
-                gb_step();
+                // (HALT's bug is the interpreter's to end, as below: the
+                // next instruction is its too. Patch 563: a block had it,
+                // gb.halt_bug stayed set, and the next HALT done here with
+                // the interrupts off and one asked for never got past
+                // itself)
+                do {
+                    gb_step();
+                } while ((gb.ei_delay || gb.halt_bug) && !gb.halted && !gb.stopped && !gb.locked);
                 from_gbf();
                 continue;
             }
@@ -4997,6 +5016,6 @@ void gbd_run_frame(void) {
             gb_phase = GB_PHASE_DISP;
         }
         drc_dlink = 0;
-        if (!gb.frame_done) gbf_host_event();
+        if (!gb.frame_done && gbf_cyc <= 0) gbf_host_event();
     }
 }
