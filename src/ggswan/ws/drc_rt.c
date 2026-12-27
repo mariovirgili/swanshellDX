@@ -3800,6 +3800,13 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
         "subw $0x6002, %%ax\n\t"
         "cmpw $0x1FFE, %%ax\n\t"
         "ja 8f\n\t"
+#elif defined(GGSWAN_ZX)
+        // (zxswan: no translated code with the stack in the picture, as
+        // SP_OK: its PUSH would not mark the cells - patch 562)
+        "movw %c[z_sp], %%ax\n\t"
+        "subw $0x4000, %%ax\n\t"
+        "cmpw $0x1B01, %%ax\n\t"
+        "jbe 8f\n\t"
 #elif !defined(GGSWAN_SF7000)
         "movw %c[z_sp], %%ax\n\t"
         "subw $0xC002, %%ax\n\t"
@@ -3916,6 +3923,8 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
           [nmi] "i" (&z80_nmi_pending),
           [z_sp] "i" (&z80.sp),
           [keys] "i" (drc_st.keys),
+#elif defined(GGSWAN_ZX)
+          [z_sp] "i" (&z80.sp),
 #elif !defined(GGSWAN_SF7000)
           [z_sp] "i" (&z80.sp),
           [keys] "i" (drc_st.keys),
@@ -3960,6 +3969,13 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
         "subw $0x6002, %%ax\n\t"
         "cmpw $0x1FFE, %%ax\n\t"
         "ja 8f\n\t"
+#elif defined(GGSWAN_ZX)
+        // (zxswan: no translated code with the stack in the picture, as
+        // SP_OK: its PUSH would not mark the cells - patch 562)
+        "movw %c[z_sp], %%ax\n\t"
+        "subw $0x4000, %%ax\n\t"
+        "cmpw $0x1B01, %%ax\n\t"
+        "jbe 8f\n\t"
 #elif !defined(GGSWAN_SF7000)
         "movw %c[z_sp], %%ax\n\t"
         "subw $0xC002, %%ax\n\t"
@@ -4157,6 +4173,9 @@ static __attribute__((noinline)) uint16_t drc_lookup_asm(void) {
           [mkeys] "i" (drc_st.msx_keys)
 #elif defined(GGSWAN_SF7000)
           , [sf_rom] "i" (&sf.rom_on)
+#ifdef GGSWAN_ZX
+          , [z_sp] "i" (&z80.sp)
+#endif
 #elif defined(GGSWAN_COLECO)
           , [nmi] "i" (&z80_nmi_pending),
           [z_sp] "i" (&z80.sp),

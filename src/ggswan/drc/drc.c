@@ -371,6 +371,12 @@ static uint16_t block_pc;
 // (the stack where the translated code can reach it: see sp_loaded_exit)
 #ifdef GGSWAN_MSX
 #define SP_IN_RAM(v) (LOW_SP ? MSX_SP_LOW(v) : (uint16_t) ((v) - 0xE002u) <= 0x1FFCu)
+#elif defined(GGSWAN_ZX)
+// (zxswan: anywhere but the picture, 4000h-5AFFh - SP_OK in drc_rt.c. The
+// PUSH written here stores in place and does not mark the picture's
+// cells: a stack there is the interpreter's. Patch 562: LD SP,nn into the
+// picture did not end the block, and what its PUSHes drew never showed)
+#define SP_IN_RAM(v) ((uint16_t) ((v) - 0x4000u) > 0x1B01u)
 #else
 #define SP_IN_RAM(v) (FLAT || (uint16_t) ((v) - (uint16_t) (ENV_RAM_BASE + 2u)) <= (uint16_t) (ENV_RAM_WIN - 2u))
 #endif
@@ -5058,6 +5064,21 @@ static void branch_to(uint16_t target, uint16_t extra) {
  */
 static void sp_loaded_exit(uint16_t next, uint8_t bad) {
     if (FLAT) {   // (the stack is reached wherever it is)
+#ifdef GGSWAN_ZX
+        // (zxswan: but not marked where it is the picture. There the exit
+        // is never linked, and the runtime goes on with the interpreter
+        // until SP is out of it - patch 562; a linked exit went straight
+        // on to translated PUSHes)
+        if (!bad) {
+            materialize();
+            B(0x8D); B(0xB6); W((uint16_t) (0u - 0x4000u));   // lea si, [bp - 4000h]
+            B(0x81); B(0xFE); W(0x1B01u);                    // cmp si, 1B01h
+            uint8_t *out = jcc8(0x76);                        // jbe out (in the picture)
+            exit_const(next, 0);
+            land8(out);
+        }
+        force_nolink = 1;
+#endif
         exit_const(next, 0);
         return;
     }
