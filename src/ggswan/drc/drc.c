@@ -6161,10 +6161,16 @@ static int emit1(int i) {
                      // a minute in Aladdin): R + 2 (the two opcode
                      // fetches, bit 7 kept), A = R, flags as LD A,I. The
                      // translated code does not count R otherwise: the
-                     // cycles left in the run (their low byte) stand for
-                     // the instructions since the last time, or R would
-                     // go 2, 4, 6... for a game that draws its random
-                     // numbers from it.
+                     // cycles left to the next event (their low byte)
+                     // stand for the instructions since the last time,
+                     // or R would go 2, 4, 6... for a game that draws
+                     // its random numbers from it. left_base + [cycles]
+                     // (patch 557), not [cycles] alone: a run of more
+                     // than 30,000 cycles starts its count at 30,000
+                     // wherever the dispatcher was last entered, so R
+                     // was one thing with the blocks linked and another
+                     // without (The Addams Family, Game Gear: its
+                     // random numbers from frame 2,012 of a test).
             clobber(live);
             B(0x50);                                  // push ax
             B(0xA0); W(ZA(r));                        // mov al, [r]
@@ -6172,6 +6178,7 @@ static int emit1(int i) {
             B(0x80); B(0xE4); B(0x80);                // and ah, 80h
             B(0x04); B(0x02);                         // add al, 2
             B(0x2A); B(0x06); W(SA(cycles));          // sub al, [cycles]
+            B(0x2A); B(0x06); W(SA(left_base));       // sub al, [left_base]
             B(0x24); B(0x7F);                         // and al, 7Fh
             B(0x08); B(0xE0);                         // or al, ah
             B(0xA2); W(ZA(r));                        // mov [r], al
