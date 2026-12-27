@@ -636,6 +636,24 @@ static uint16_t put_line(uint8_t *stub, uint16_t *entry) {
 #define LAND(j) (*(j) = (uint8_t) (p - ((j) + 1)))
 #endif
 #define BAIL(op) BACK(op, common)
+    // LATE (patch 558; before the entry, off its way): the event's line
+    // began 228 cycles ago or more - a block, or the game's own handler
+    // with its interrupts off, ran on past the next line's start (Super
+    // Monaco GP II's road, an interrupt on every line: 6 of them a
+    // frame). The dispatcher goes back to the start of the interrupt's
+    // line then (gg.c, event_step_slow: the cycles run over are not
+    // counted) when the Z80 takes the interrupt and none is waiting; the
+    // same here, for up to 16 lines. Anything else: the usual exit.
+    uint8_t *late = p;
+    PB(0x85); PB(0xF6);                              // test si, si
+    BAIL(0x7F);                                      // jg common (left above 0)
+    PB(0x81); PB(0xFE); PW((uint16_t) (0u - 16u * GG_CYCLES_PER_LINE));   // cmp si, -3648
+    BAIL(0x7C);                                      // jl common
+    PB(0x80); PB(0x3E); PW(Z_(iff1)); PB(0);         // cmp byte [iff1], 0
+    BAIL(0x74);                                      // je common
+    PB(0x80); PB(0x3E); PW(V_(line_pending)); PB(0); // cmp byte [line_pending], 0
+    BAIL(0x75);                                      // jne common
+    PB(0xEB); uint8_t *late_ok = p++;                // jmp ok
     // the entry (EXIT2): out of cycles, line routine on, and the checks
     // (nothing changed yet)
     *entry = (uint16_t) (p - stub);
@@ -649,7 +667,8 @@ static uint16_t put_line(uint8_t *stub, uint16_t *entry) {
     PB(0x03); PB(0x36); PW(S_(left_base));           // add si, [left_base] (left)
     PB(0x8D); PB(0xBC); PW(GG_CYCLES_PER_LINE - 1);  // lea di, [si + 227]
     PB(0x81); PB(0xFF); PW(GG_CYCLES_PER_LINE);      // cmp di, 228
-    BAIL(0x73);                                      // jae common (left above 0, or -228 and below)
+    BACK(0x73, late);                                // jae late (left above 0, or -228 and below)
+    LAND(late_ok);                                   // ok:
     PB(0xF6); PB(0x06); PW(V_(reg)); PB(0x10);       // test byte [reg0], 10h
     BAIL(0x74);                                      // jz common (no line interrupt)
     PB(0x83); PB(0x3E); PW(V_(frame_given) + 2); PB(0);   // cmp word [frame_given + 2], 0
