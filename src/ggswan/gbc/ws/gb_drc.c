@@ -2040,6 +2040,33 @@ static uint16_t cart_sp_slow(uint16_t j) {
     return done;
 }
 
+// (patch 564) The stack where PUSH and POP as written below are wrong: the
+// work RAM's echo (E000h-FDFFh would be the stack and the near data here),
+// the sprites' table, the registers. They test one side only - below the
+// work RAM: the routine - because a test of the other at every PUSH would
+// be paid by every program for the one that puts SP there. So no block
+// is run with SP there: an LD SP, nn with nn there ends its block for the
+// interpreter, LD SP, HL (and an LD SP, nn read from the RAM) leaves for
+// it when what was loaded is there, and the dispatcher goes on with the
+// interpreter until SP is back (gbd_run_frame). E001h-FF81h: with SP at
+// E000h or FF82h a PUSH writes below it, where it is right. A stack that
+// walks in (POP at the work RAM's end, PUSH from the high RAM down into
+// the registers) is not seen.
+#define SP_AWAY(v) ((uint16_t) ((v) - 0xE001u) <= 0x1F80u)
+static void sp_away_check(uint16_t next) {
+    clob();
+    nflush();
+    sub_cyc();
+    E(0x8D); E(0xB6); EW(0x1FFF);               // lea si, [bp - E001h]
+    E(0x81); E(0xFE); EW(0x1F80);               // cmp si, 1F80h
+    E(0x77); E(0);                              // ja: on
+    uint16_t j = code_top;
+    E(0xC7); E(0x06); EW(ADDR(gb) + GB_PC); EW(next);
+    E(0xC6); E(0x06); EW(ADDR(drc_interp)); E(1);
+    jmp_stub(ST_EXIT);
+    code[j - 1] = (uint8_t) (code_top - j);
+}
+
 // push the word in the x86 register r (0xFF: the constant v)
 static void push16(uint8_t r, uint16_t v) {
     clob();
@@ -2707,8 +2734,15 @@ __attribute__((noinline)) static void translate_block(void) {
                 break;
             case 1:
                 if (!(op & 8)) {                                // LD rr, nn
-                    if (operand(pc + 1, 2)) { uint16_t o = operand_at(pc + 1); E(0x8B); E(0x06 | R16[p] << 3); EW(o); }     // mov rr, [nn]
-                    else { E(0xB8 | R16[p]); EW(nn); }
+                    if (operand(pc + 1, 2)) {
+                        uint16_t o = operand_at(pc + 1);
+                        E(0x8B); E(0x06 | R16[p] << 3); EW(o);                      // mov rr, [nn]
+                        if (p == 3) sp_away_check(next);
+                    } else {
+                        E(0xB8 | R16[p]); EW(nn);
+                        // (the stack out of the RAM: the interpreter's - sp_away_check)
+                        if (p == 3 && SP_AWAY(nn)) { exit_interp(next); ended = 1; }
+                    }
                 } else {                                        // ADD HL, rr: Z kept, H and C the high byte's
                     uint8_t r = R16[p];     // CX, DX or BX: the low byte is register r, the high r + 4
                     // (H and C not looked at before they are next set -
@@ -2951,6 +2985,7 @@ __attribute__((noinline)) static void translate_block(void) {
                 ended = 1;
             } else {                                            // LD SP, HL
                 E(0x89); E(0xDD);
+                sp_away_check(next);
             }
             break;
         case 2:
@@ -4754,7 +4789,8 @@ void gbd_run_frame(void) {
                 drc_link = 0; drc_dlink = 0;
                 continue;
             }
-            if (drc_interp || gb.stopped || gb.locked) {
+            // (SP_AWAY: the stack out of the RAM, sp_away_check - patch 564)
+            if (drc_interp || gb.stopped || gb.locked || SP_AWAY(gb.sp)) {
                 drc_interp = 0;
                 drc_link = 0; drc_dlink = 0;
                 to_gbf();
