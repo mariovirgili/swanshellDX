@@ -1664,6 +1664,11 @@ int16_t gg_fast_line(int16_t left) {
     // where the line counter reloads and requests the interrupt; the next
     // one is r + 1 lines later (r: register 10), still inside the picture
     // (and r below 128, so that the cycles fit the 16-bit run budget).
+    // Patch 559: also when that next one is on one of the last two lines
+    // before the frame is presented, or on that line (next_event gives
+    // the same line then), if the Z80 takes the interrupt and none is
+    // waiting - where event_step_slow does not count the cycles run past
+    // the line's start either, so the result is the same.
     // The lines before e are started here too (nothing happens on them):
     // a wait loop ends its run early, lines before the interrupt's
     // (Sonic Spinball, one every 8 lines: each went back to the
@@ -1671,9 +1676,11 @@ int16_t gg_fast_line(int16_t left) {
     uint16_t e = started + gg.vdp.line_counter;
     uint8_t r = gg.vdp.reg[10];
     if (gg_every_line || left > 0 || left <= -GG_CYCLES_PER_LINE
-        || started == 0 || r >= 128 || e + r + 1 >= GG_PRESENT_LINE - 1
+        || started == 0 || r >= 128 || e + r + 1 > GG_PRESENT_LINE
         || !GG_LINE_IRQ
         || frame_given != (int32_t) (uint16_t) (e * (unsigned) GG_CYCLES_PER_LINE))
+        return 0;
+    if (e + r + 1 >= GG_PRESENT_LINE - 1 && (!z80.iff1 || gg.vdp.line_pending))
         return 0;
     // vdp_lines(started, e + 1) for this case, then next_event(e + 1) = e + 1 + r
     gg.vdp.line_pending = 1;

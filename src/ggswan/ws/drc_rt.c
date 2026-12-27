@@ -605,8 +605,9 @@ static uint8_t *put_line_start(uint8_t *p, uint8_t irq) {
     PB(0x8B); PB(0x3E); PW(V_(frame_given));         // mov di, [frame_given] (e * 228)
     PB(0x81); PB(0xC7); PW(GG_CYCLES_PER_LINE);      // add di, 228
     PB(0x89); PB(0x3E); PW(V_(line_pos));            // mov [line_pos], di
+    // (no carry to frame_given's high word, 0 here: the sum is the start
+    // of line e + r + 1, the 224th at most - 51,072)
     PB(0x01); PB(0x06); PW(V_(frame_given));         // add [frame_given], ax
-    PB(0x83); PB(0x16); PW(V_(frame_given) + 2); PB(0);   // adc word [frame_given + 2], 0
     // (the cycles run past the start of the line are not counted: left =
     // want, as gg_fast_line; see event_step in gg.c)
     PB(0x29); PB(0x36); PW(V_(irq_debt));            // sub [irq_debt], si (left, 0 or less)
@@ -701,7 +702,7 @@ static uint16_t put_line(uint8_t *stub, uint16_t *entry) {
 #else
     PB(0x3D); PW(GG_PRESENT_LINE - 2);               // cmp ax, 166 (e + r + 1 against 167)
 #endif
-    PB(0x73); uint8_t *b3 = p++;                     // jae bailp (next not in the view)
+    PB(0x73); uint8_t *b3 = p++;                     // jae EDGE (the next one in the last two lines, or past them)
     PB(0x80); PB(0x3E); PW(Z_(iff1)); PB(0);         // cmp byte [iff1], 0
     PB(0x75); uint8_t *to_irq = p++;                 // jne IRQ
     // NOIRQ: start the line, on at pc through DYN
@@ -715,12 +716,33 @@ static uint16_t put_line(uint8_t *stub, uint16_t *entry) {
     uint8_t *bail_sp = p;
     PB(0x8D); PB(0x6E); PB(0x02);                    // bail_sp: lea bp, [bp + 2]
     uint8_t *bailp = p;
-    LAND(b1); LAND(b2); LAND(b3);
+    LAND(b1); LAND(b2);
     PB(0x58);                                        // bailp: pop ax
     {
         uint16_t r_ = (uint16_t) (common - (p + 3));
         PB(0xE9); PW(r_);                            // jmp common
     }
+    // EDGE (patch 559; off the way of the other lines): the next
+    // interrupt is on one of the last two lines before the frame is
+    // presented, or on that line - which is the next event then whatever
+    // the counter says (gg.c, next_event), r + 1 lines on as here. Taken
+    // when the Z80 takes the interrupt and none is waiting: the case
+    // where the dispatcher does what this routine does with the cycles
+    // run past the line's start (event_step_slow: not counted); in the
+    // others it counts them, so they stay its own. OutRun's interrupts
+    // of lines 190 and 191 went through C every frame.
+    LAND(b3);
+#ifdef GGSWAN_SMS
+    PB(0x3B); PB(0x06); PW(V_(present_p1));          // cmp ax, [present + 1] (193 or 225)
+#else
+    PB(0x3D); PW(GG_PRESENT_LINE);                   // cmp ax, 168 (e + r + 1 against 169)
+#endif
+    BACK(0x73, bailp);                               // jae bailp (next past the frame's presenting)
+    PB(0x80); PB(0x3E); PW(V_(line_pending)); PB(0); // cmp byte [line_pending], 0
+    BACK(0x75, bailp);                               // jne bailp
+    PB(0x80); PB(0x3E); PW(Z_(iff1)); PB(0);         // cmp byte [iff1], 0
+    BACK(0x74, bailp);                               // je bailp
+    // (on into IRQ)
     // IRQ: IM 1 with the stack in work RAM only; then start the line,
     // take the interrupt
     LAND(to_irq);
