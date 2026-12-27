@@ -49,7 +49,9 @@ name.
   each on the console (6 to 7 in cvswan): a file is cut to the blocks that
   fill half of the plugin's code cache (800 to 1,300 blocks for a big game:
   some 3 to 6 seconds), so that the game has room for what it translates
-  in play.
+  in play. With OPTIONS > DYN LOAD set to IN PLAY (patch 556; not
+  msxswan) only the first 192 are translated at the start, the others in
+  play while the game has time to spare.
 - cvswan's and msxswan's files are made with the BIOS built into the
   plugin. With a BIOS of the card's own (`COLECO.ROM`, `MSX.ROM`) the
   blocks of the BIOS are left out, the cartridge's are translated.

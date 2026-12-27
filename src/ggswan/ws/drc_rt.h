@@ -185,6 +185,13 @@ extern uint16_t msx_lin_bank;
 #ifndef GGSWAN_SF7000
 /// .dyn (main.c): translate the block at pc of bank now (1: it is there)
 uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank);
+#if DRC_CHECK_BANK
+/// (patch 556) the .dyn's blocks that wait to be translated in play: n of
+/// them, i done; add k records of 3 bytes; translate the next (1: more wait)
+extern uint16_t drc_dynq_n, drc_dynq_i, drc_dynq_sp;
+void drc_dynq_add(const uint8_t *b, uint16_t k);
+uint8_t drc_dynq_step(void);
+#endif
 /// .dyn: the translated blocks put in the order they were translated (how
 /// many), those the file has marked, then the others listed from *pos on
 /// (3 bytes each)

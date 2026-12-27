@@ -676,6 +676,21 @@ static inline uint8_t wait_lines(uint8_t l0) {
     uint8_t l1 = inportb(WS_DISPLAY_LINE_PORT);
     return l1 >= l0 ? l1 - l0 : l1 + refresh_lines - l0;
 }
+#if !defined(GGSWAN_HOST) && !defined(GGSWAN_SF7000) && DRC_CHECK_BANK
+// (patch 556) OPTIONS > DYN LOAD, IN PLAY: the first of the .dyn's blocks
+// translated at the start, the others one a frame where the main loop
+// would wait for its next frame (a game at its full speed: "never faster
+// than the Game Gear"); AT START: all of them before the first frame, as
+// it was
+#define DYN_INPLAY 1
+#define DYN_Q_FIRST 192     // blocks translated at the start
+#define DYN_STEP_LINES 32   // a block is started with this many lines of the WS
+                            // screen left before its vertical blank, where the wait
+                            // can end (a block takes some 40 to translate, 80 the
+                            // long ones: one that runs past the blank starts the
+                            // next frame that much late)
+uint8_t dyn_inplay;         // (not static: for the tests' builds)
+#endif
 
 #if defined(GGSWAN_ZX)
 #include "zx_video.inc"
@@ -5312,6 +5327,25 @@ static void dyn_read(const char *path, uint8_t dist) {
                 // (the card's driver moves the windows; the translator
                 // reads the game's code through them)
                 st_windows_restore();
+#ifdef DYN_INPLAY
+                if (dyn_inplay && !drc_check) {
+                    // (IN PLAY: they wait - drc_rt.c, drc_dynq_add - the
+                    // records kept packed at the buffer's start)
+                    uint16_t k = 0;
+                    for (uint16_t i = 0; i + 3 <= br; i += 3) {
+#ifdef DYN_SP
+                        if (buf[i + 2] == DYN_SP) continue;
+#endif
+#if defined(GGSWAN_COLECO)
+                        if (dist && drc_cv_bios_own && (uint16_t) (buf[i] | (buf[i + 1] << 8)) < 0x2000) continue;
+#endif
+                        buf[k] = buf[i]; buf[k + 1] = buf[i + 1]; buf[k + 2] = buf[i + 2];
+                        k += 3;
+                    }
+                    drc_dynq_add(buf, k / 3);
+                    continue;
+                }
+#endif
                 for (uint16_t i = 0; i + 3 <= br; i += 3) {
                     uint16_t pc = (uint16_t) (buf[i] | (buf[i + 1] << 8));
 #if defined(GGSWAN_COLECO)
@@ -5326,16 +5360,29 @@ static void dyn_read(const char *path, uint8_t dist) {
         f_close(&st_fp);
     }
 #ifdef DYN_SP
+#ifdef DYN_INPLAY
+    if (drc_sp_hint && !drc_dynq_sp)
+        drc_dynq_sp = drc_sp_hint;   // (the first file's that has one: the played one's)
+#endif
     drc_sp_hint = 0;
 #endif
 }
 static void dyn_load(void) {
     if (gg_cpu_run != drc_z80_run || !dyn_path(1)) return;
+#ifdef DYN_INPLAY
+    drc_dynq_n = drc_dynq_i = drc_dynq_sp = 0;
+#endif
     dyn_read(rom_path, 0);
     const char *d = dyn_dist_path();
     if (d) dyn_read(d, 1);
     dyn_path(0);
     st_windows_restore();
+#ifdef DYN_INPLAY
+    // (IN PLAY: the first of them now - the game's start, its title -
+    // the others in play, where the main loop waits)
+    for (uint16_t i = 0; i < DYN_Q_FIRST && drc_dynq_step(); i++) {}
+    st_windows_restore();
+#endif
     dyn_blocks = drc_stat_blocks;
 }
 static void dyn_save(void) {
@@ -5593,7 +5640,7 @@ enum { MP_MAIN, MP_VIDEO, MP_AUDIO, MP_STATES, MP_OPTIONS, MP_ABOUT };
 enum { MI_NONE, MI_PAGE_VIDEO, MI_PAGE_AUDIO, MI_PAGE_STATES, MI_PAGE_OPTIONS, MI_PAGE_ABOUT,
        MI_FRAMESKIP, MI_STRETCH, MI_PROFILER, MI_SPRITES, MI_SAVE, MI_LOAD,
        MI_VOLUME, MI_SOUND, MI_SCOPE, MI_DEFAULTS, MI_BIOS_HLE,
-       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER, MI_REFRESH, MI_ZX_JOY, MI_PROF_SAVE };
+       MI_MSX_SCC, MI_MSX_STATES, MI_MSX_MAPPER, MI_REFRESH, MI_ZX_JOY, MI_PROF_SAVE, MI_DYN };
 // the settings saved per game (the ROM's .cfg) rather than for the
 // plugin (OPTIONS; below, cfg_*)
 static uint8_t cfg_game;
@@ -5646,6 +5693,9 @@ static uint8_t menu_items(uint8_t page, uint8_t *it) {
         it[n++] = MI_PAGE_ABOUT;
         break;
     case MP_OPTIONS:
+#ifdef DYN_INPLAY
+        it[n++] = MI_DYN;
+#endif
         it[n++] = MI_SCOPE;
         it[n++] = MI_DEFAULTS;
 #ifdef GGSWAN_COLECO
@@ -5759,6 +5809,11 @@ static void menu_change(uint8_t item, uint8_t back) {
     case MI_PROF_SAVE:
         pf_save_en ^= 1;
         break;
+#ifdef DYN_INPLAY
+    case MI_DYN:
+        dyn_inplay ^= 1;   // (the next start's: dyn_load)
+        break;
+#endif
     case MI_DEFAULTS:
         cfg_defaults();
         break;
@@ -5837,6 +5892,7 @@ static const char __far *menu_label(uint8_t item) {
     case MI_MSX_MAPPER: return "MAPPER";
     case MI_ZX_JOY: return "JOYSTICK";
     case MI_PROF_SAVE: return "PROFILER SAVE";
+    case MI_DYN: return "DYN LOAD";
     case MI_SAVE: return "SAVE";
     case MI_LOAD: return "LOAD";
     }
@@ -5919,6 +5975,10 @@ static void menu_draw_page(uint8_t page, uint8_t sel) {
             menu_text(row, 22, snd_mute ? "OFF" : "ON");
         } else if (it[i] == MI_PROF_SAVE) {
             menu_text(row, 22, pf_save_en ? "ON" : "OFF");
+#ifdef DYN_INPLAY
+        } else if (it[i] == MI_DYN) {
+            menu_text(row, 19, dyn_inplay ? "IN PLAY" : "AT START");
+#endif
 #ifdef GGSWAN_MSX
         } else if (it[i] == MI_MSX_MAPPER) {
             static const char __far map_names[] = "AUTO\0PLAIN\0KONAMI\0SCC\0ASCII8\0ASCII16";
@@ -6042,6 +6102,9 @@ static void cfg_get(struct cfg *c) {
     c->sprites = menu_on(MI_SPRITES);
     c->pad[4] = refresh_mode;
     c->pad[5] = pf_save_en;
+#ifdef DYN_INPLAY
+    c->pad[0] = dyn_inplay;   // (0, as in older files: all of the .dyn at the start)
+#endif
     c->pad[6] = 1;   // (pad[4] chosen since patch 352: refresh.h)
 #ifdef GGSWAN_MSX
     c->pad[0] = msx.mapper_override;
@@ -6064,6 +6127,9 @@ static void cfg_set(const struct cfg *c) {
     if (menu_on(MI_SPRITES) != c->sprites) menu_change(MI_SPRITES, 0);
     refresh_set(c->pad[6] ? c->pad[4] : REFRESH_75);   // (always: the screen still at 75 Hz at the start)
     pf_save_en = c->pad[5] ? 1 : 0;
+#ifdef DYN_INPLAY
+    dyn_inplay = c->pad[0] ? 1 : 0;
+#endif
 #ifdef GGSWAN_MSX
     msx_scc_en = c->pad[1] ? 1 : 0;
     msx_states_en = c->pad[2] ? 0 : 1;
@@ -7120,6 +7186,15 @@ int main(void) {
         {
             uint8_t w0 = inportb(WS_DISPLAY_LINE_PORT), v0 = vblanks;
             uint8_t waited = frame_credit < FRAME_COST;
+#ifdef DYN_INPLAY
+            // (patch 556) DYN LOAD, IN PLAY: the wait for the next frame
+            // starts with one of the .dyn's blocks that wait
+            if (waited && drc_dynq_i < drc_dynq_n
+                    && (uint8_t) (w0 <= GG_VIEW_H ? GG_VIEW_H - w0 : refresh_lines - w0 + GG_VIEW_H) >= DYN_STEP_LINES) {
+                drc_dynq_step();
+                prof_phase = PROF_IDLE;
+            }
+#endif
             while (frame_credit < FRAME_COST)
                 __asm__ volatile ("hlt");
             drc_stat_op_lines[0] += (uint8_t) (vblanks - v0);

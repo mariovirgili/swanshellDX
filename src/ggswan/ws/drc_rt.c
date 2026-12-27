@@ -2190,6 +2190,51 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
     return r;
 }
 
+#if DRC_CHECK_BANK
+/*
+ * (patch 556) The .dyn's blocks that wait: with OPTIONS > DYN IN PLAY the
+ * plugin translates the first of them at the start and the others one at a
+ * time in play, in the frames that have time to spare (main.c). They wait
+ * here, 3 bytes each as in the file, in the PSRAM bank of the self-check's
+ * copy (CHECK_SEG, read through the linear area): free while the check is
+ * off, and with the check on nothing waits (drc_dynq_step). msxswan has no
+ * such bank and reads its .dyn while C-BIOS starts: all at the start.
+ */
+#define DYNQ_SEG (DRC_TABLE_SEG + 0x1000)
+#define DYNQ_MAX 21000
+uint16_t drc_dynq_n, drc_dynq_i;
+uint16_t drc_dynq_sp;   // (sgswan, cvswan: the SP its blocks are translated for, drc_sp_hint)
+void drc_dynq_add(const uint8_t *b, uint16_t k) {
+    if (k > DYNQ_MAX - drc_dynq_n)
+        k = DYNQ_MAX - drc_dynq_n;
+    if (!k) return;
+    psram_write(DRC_CODE_BANKS + 1, drc_dynq_n * 3, b, k * 3);
+    drc_dynq_n += k;
+}
+// the next of them translated (if the cache has none for it yet); 1: more wait
+uint8_t drc_dynq_step(void) {
+    if (drc_dynq_i >= drc_dynq_n) return 0;
+    // (the check's copy would be written over them; and what a .dyn may
+    // fill of the cache, as drc_dyn_pre: nothing more to do past it)
+    if (drc_check || cache_bank >= DRC_CACHE_BANKS - 1) {
+        drc_dynq_i = drc_dynq_n;
+        return 0;
+    }
+    const uint8_t __far *r = MK_FP(DYNQ_SEG, drc_dynq_i * 3);
+    uint16_t pc = (uint16_t) (r[0] | (r[1] << 8));
+    uint8_t bank = r[2];
+    drc_dynq_i++;
+#if defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
+    drc_sp_hint = drc_dynq_sp;
+#endif
+    drc_dyn_pre(pc, bank);
+#if defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
+    drc_sp_hint = 0;
+#endif
+    return drc_dynq_i < drc_dynq_n;
+}
+#endif
+
 /*
  * drc_dyn_sort: the translated blocks put in the order they were
  * translated (code bank, offset in it: the cache is filled in order), so
