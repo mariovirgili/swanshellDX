@@ -1581,7 +1581,11 @@ static void stats_show(void) {
     }
     for (uint8_t i = 0; i < GB_PHASES; i++) {
         stat_put(2 + i * 2, names[i]);
-        stat_num(3 + i * 2, n[i] * 100 / total, 0);
+        // (n * 100 in 16 bits: both halved until it fits - the second
+        // after the menu has thousands of frames, patch 560)
+        uint16_t a = n[i], t = total;
+        while (t > 655) { a >>= 1; t >>= 1; }
+        stat_num(3 + i * 2, a * 100 / t, 0);
     }
     stat_put(12, "BLK");
     stat_num(13, drc_blocks, 1);

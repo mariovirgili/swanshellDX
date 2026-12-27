@@ -1880,6 +1880,7 @@ static void splits_convert(void) {
         cv_line[0] = 0;
         cv_val[0] = rec_val[0] + dx;
         cv_sq = 0;
+        cv_sqt = 0;   // (STRETCH turned off: the HBlank timer's steps too - left on until patch 560)
         for (uint8_t i = 1; i < rec_n; i++) {
             uint8_t y = rec_line[i];
             if (y <= vy) {
@@ -5511,6 +5512,7 @@ __attribute__((noinline)) static void state_save(void) {
 static void st_back(uint16_t a, uint16_t b) {
     if (b > a) st_get(0, a, MK_FP(0x0000, a), b - a);
 }
+static void refresh_set(uint8_t mode);
 __attribute__((noinline)) static void state_load(void) {
     if (st_mark_get() != ST_MAGIC) {
         st_show("NONE");
@@ -5520,6 +5522,15 @@ __attribute__((noinline)) static void state_load(void) {
     drc_keep_t keep;
     drc_keep_get(&keep);
     uint32_t keep_dyn = dyn_blocks;
+#ifdef DYN_INPLAY
+    // (and DYN LOAD's list, which is this session's: with the state's own
+    // counts drc_dynq_step would go on from where another session's list
+    // was, in a bank that may not hold one - patch 560)
+    uint16_t keep_qn = drc_dynq_n, keep_qi = drc_dynq_i, keep_qsp = drc_dynq_sp;
+#endif
+    // (and the screen's refresh, which is the LCD's as it is now: the
+    // state's variables would count the frames for another one)
+    uint8_t keep_refresh = refresh_mode;
 #ifdef GGSWAN_SG_STAT_LAZY
     // (and the blocks kept were made with this answer to "are the status'
     // sprite bits looked at", gg.c: the state's own may be an earlier one)
@@ -5582,6 +5593,10 @@ __attribute__((noinline)) static void state_load(void) {
     sg_spr_dirty = 1;      // refresh WS sprite ports even right after a reboot
     cv_kp_prev = 0xFFFF;   // no spurious key edge if saved with keypad open
 #endif
+#ifdef DYN_INPLAY
+    drc_dynq_n = keep_qn; drc_dynq_i = keep_qi; drc_dynq_sp = keep_qsp;
+#endif
+    refresh_set(keep_refresh);
     st_req = 0;
     st_held = 2;
     st_wait = 1;
@@ -7243,12 +7258,15 @@ int main(void) {
 #ifdef ST_STATES
             if (st_note && !--st_note && !stats_hide) put_text(3, 0, "    ");
 #endif
+            // (the second's numbers for PROFILER SAVE first: put between
+            // the keyboard's test and what it is there for, patch 350 to
+            // 559, it left the numbers drawn over the keyboard's tiles)
+            pf_capture(frames);
 #ifdef GGSWAN_SF7000
             if (!kb_open)   // (the keyboard has the font's tiles)
 #elif defined(GGSWAN_MSX)
             if (!msx_kp_open)
 #endif
-            pf_capture(frames);
             if (!stats_hide) {
             show_fps(frames);
             if (!diag_mode)

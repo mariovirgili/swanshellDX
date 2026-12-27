@@ -1622,7 +1622,10 @@ static void read_const16(uint16_t addr, uint8_t dst) {
         return;
     }
 #endif
-    if (ENV_SEGTAB_1K && (addr & 0x03FF) == 0x03FF) {
+    // (the two bytes on two pages of the segment table - 1 KiB ones in
+    // cvswan, 8 KiB elsewhere (patch 560: LD HL,(DFFFh) took its second
+    // byte from past the page's segment): one at a time)
+    if ((addr & (ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu)) == (ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu)) {
         B(0x50);                                         // push ax
         read_const(addr, 0);                             // mov al, [addr]
         read_const((uint16_t) (addr + 1), 4);            // mov ah, [addr + 1]

@@ -1424,7 +1424,10 @@ psg_run:
     inc bx
     mov word ptr [pcm_n], bx
 .Lpcm_next:
-    or ch, 0x07                 // (volumes to write when the samples end)
+    // (the noise's too, bit 3: a latch for its volume is taken by this
+    // loop as the tones' are, and with 07h it stayed unwritten until
+    // something else marked it - patch 560)
+    or ch, 0x0F                 // (volumes to write when the samples end)
     dec di
     jnz .Lpcm_loop
     jmp .Lpsg_end

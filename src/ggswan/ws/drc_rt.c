@@ -3181,8 +3181,20 @@ static void drc_helper_op(void) {
 #endif
 #endif
         z80.irq = irq;
-        drc_st.cycles -= (int16_t) (before - z80.cycles);
-        z80.cycles = block_left;
+        {
+            // (in 32 bits, patch 560: a repeating instruction run here
+            // to its end - an LDIR of 1,561 bytes - takes 32,768 cycles
+            // and more, and only the low 16 bits of that were taken; or
+            // the run's count went below -32,768 and came back positive.
+            // What the count cannot hold comes off the frame's own.)
+            int32_t c = (int32_t) drc_st.cycles - (before - z80.cycles);
+            z80.cycles = block_left;
+            if (c < -30000) {
+                z80.cycles -= -30000 - c;
+                c = -30000;
+            }
+            drc_st.cycles = (int16_t) c;
+        }
         in_block = 1;
         break;
     }
@@ -4246,11 +4258,18 @@ static __attribute__((noinline)) uint8_t drc_dispatch_post_asm(void) {
     "2:\n\t"
         "addw $1, %c[s_disp]\n\t"
         "adcw $0, %c[s_disp]+2\n\t"
+        // (z80.cycles -= block_start - drc_st.cycles, each of the two
+        // widened first: their difference in 16 bits passes 32,767 when
+        // a run that began at 30,000 ends below -2,767, and the frame
+        // got 65,536 cycles - patch 560; drc_z80_run's line the same)
         "movw %c[bstart], %%ax\n\t"
-        "subw %c[st_cyc], %%ax\n\t"
         "cwd\n\t"
         "subw %%ax, %c[z_cyc]\n\t"
         "sbbw %%dx, %c[z_cyc]+2\n\t"
+        "movw %c[st_cyc], %%ax\n\t"
+        "cwd\n\t"
+        "addw %%ax, %c[z_cyc]\n\t"
+        "adcw %%dx, %c[z_cyc]+2\n\t"
         "movb $1, %%al\n\t"
         "jmp 9f\n\t"
     "1:\n\t"
@@ -4777,7 +4796,7 @@ int32_t drc_z80_run(int32_t cycles) {
 #endif
             && io_before == drc_stat_helper[1] + drc_stat_helper[2] + drc_stat_helper[3] + drc_stat_helper[4])
             check_end(pc, start - drc_st.cycles);
-        z80.cycles -= start - drc_st.cycles;
+        z80.cycles -= (int32_t) start - drc_st.cycles;   // (in 32 bits: drc_dispatch_post_asm)
     }
 #ifdef GGSWAN_MSX
     msx_drc_sync_out();

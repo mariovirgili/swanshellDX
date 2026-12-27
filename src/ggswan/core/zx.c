@@ -369,6 +369,7 @@ const char *zx_load_sna(const uint8_t ZXFAR *d, uint32_t n) {
     uint16_t sp = (uint16_t) (d[23] | d[24] << 8);
     z80.im = d[25] & 3;
     zx.border = d[26] & 7;
+    zx.fe = zx.border;   // (zx_run_frame takes the border from zx.fe: black after a frame, until patch 560)
     // (RETN: the PC from the stack)
     z80.pc = (uint16_t) (zx_mem[sp] | zx_mem[(uint16_t) (sp + 1)] << 8);
     z80.sp = (uint16_t) (sp + 2);
@@ -410,6 +411,7 @@ const char *zx_load_z80(const uint8_t ZXFAR *d, uint32_t n32) {
     uint8_t b12 = d[12] == 0xFF ? 1 : d[12];
     z80.r = (uint8_t) ((d[11] & 0x7F) | ((b12 & 1) << 7));
     zx.border = (b12 >> 1) & 7;
+    zx.fe = zx.border;   // (as zx_load_sna)
     z80.e = d[13]; z80.d = d[14];
     z80.c_ = d[15]; z80.b_ = d[16];
     z80.e_ = d[17]; z80.d_ = d[18];
