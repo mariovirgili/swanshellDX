@@ -5454,12 +5454,20 @@ static int sg_block_io(int i) {
     if (!in && !down && (rep_ || I->count >= 2) && env->sg_out_run_off) {
         // Fast bulk VRAM run (repe cmpsb + rep movsw); CF = 1 falls through
         // into the byte-by-byte loop with BX/CX/DI untouched.
+        // (k over the call on the stack, not read back from [arg]: patch
+        // 561. msxswan's routine on the console keeps its own sum there -
+        // the run staged from the RAM window, drc_emit_sg_stubs - so B
+        // lost nothing, or the wrong count, after a run of OUTI: four of
+        // them left B at 4. Not on the PC, where that part is off.)
+        B(0x57);                                         // push di (k)
         call_near(env->sg_out_run_off);
         uint8_t *bulk_fb = jcc8(0x72);                   // jc fallback
-        B(0xA1); W(SA(arg));                             // mov ax, [arg] (k)
+        B(0x58);                                         // pop ax (k)
         B(0x28); B(0xC5);                                // sub ch, al (B -= k)
         bulk_done = jcc8(0xEB);                          // jmp bulk_done
         land8(bulk_fb);
+        B(0x5F);                                         // pop di (k)
+        B(0x89); B(0x3E); W(SA(arg));                    // mov [arg], di (the loop's count again)
     }
     uint8_t *loop = o;
     if (in) {
