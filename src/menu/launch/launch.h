@@ -52,7 +52,18 @@ typedef struct {
 
 bool launch_is_battery_required(launch_rom_metadata_t *meta);
 int16_t launch_get_rom_metadata_psram(launch_rom_metadata_t *meta);
-int16_t launch_get_rom_metadata(const char *path, launch_rom_metadata_t *meta);
+/**
+ * Fetch cartridge metadata for a cartridge image stored in a file.
+ *
+ * @param path Path to cartridge image file.
+ * @param meta Pointer to ROM metadata result.
+ * @param entry Optional: the file's first cluster and size, for the
+ * bootstub - taken from the file as it is opened here, so that a launch
+ * does not look the file up by name a second time
+ * (launch_set_bootstub_file_entry; as upstream swanshell b3937913).
+ * @return Error code, or 0 on success.
+ */
+int16_t launch_get_rom_metadata(const char *path, launch_rom_metadata_t *meta, bootstub_file_entry_t *entry);
 int16_t launch_backup_save_data(void);
 int16_t launch_restore_save_data(char *path, const launch_rom_metadata_t *meta);
 bool launch_ui_handle_battery_missing_error(launch_rom_metadata_t *meta);

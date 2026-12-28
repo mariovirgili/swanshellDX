@@ -48,13 +48,12 @@ int16_t launch_plugin_via_ipc(const char __far *plugin_path, const char *filenam
     // Load plugin as ROM
     strcpy(filepath, plugin_path);
     launch_rom_metadata_t meta;
-    result = launch_get_rom_metadata(filepath, &meta);
+    // (the plugin's place on the card with its header: one lookup of the
+    // file by name, not two)
+    result = launch_get_rom_metadata(filepath, &meta, (bootstub_file_entry_t*) &bootstub_data->prog);
     if (result == FR_OK) {
-        result = launch_set_bootstub_file_entry(filepath, (bootstub_file_entry_t*) &bootstub_data->prog);
-        if (result == FR_OK) {
-            bootstub_data->prog_patches |= BOOTSTUB_PROG_PATCH_IPC_RESERVED;
-            result = launch_rom_via_bootstub(&meta);
-        }
+        bootstub_data->prog_patches |= BOOTSTUB_PROG_PATCH_IPC_RESERVED;
+        result = launch_rom_via_bootstub(&meta);
     }
     return result;
 }

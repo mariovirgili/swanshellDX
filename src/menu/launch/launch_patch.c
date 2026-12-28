@@ -408,7 +408,7 @@ int16_t launch_patched_rom(const char *patch_path) {
         return FR_NO_FILE;
 
     // Validates the original ROM; also gives its type (WS/WSC/PCv2/Freya)
-    result = launch_get_rom_metadata(rom_path, &file_meta);
+    result = launch_get_rom_metadata(rom_path, &file_meta, NULL);
     if (result != FR_OK)
         return result;
     if (file_meta.rom_type == ROM_TYPE_FREYA)

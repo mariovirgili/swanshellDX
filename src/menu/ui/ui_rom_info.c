@@ -212,7 +212,7 @@ void ui_rom_info(const char __far *filename) {
     strncpy(path, filename, sizeof(path) - 1);
     path[sizeof(path) - 1] = 0;
 
-    int16_t result = launch_get_rom_metadata(path, &meta);
+    int16_t result = launch_get_rom_metadata(path, &meta, NULL);
     if (result != FR_OK) {
         ui_dialog_error_check(result, lang_keys[LK_UI_ROM_INFO_TITLE], 0);
         return;

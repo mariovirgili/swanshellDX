@@ -824,7 +824,7 @@ static bool ui_file_selector_status_text(struct ui_selector_config *config, uint
     strncpy(status_path, fno->fno.fname, sizeof(status_path) - 1);
     status_path[sizeof(status_path) - 1] = 0;
     launch_rom_metadata_t meta;
-    if (launch_get_rom_metadata(status_path, &meta) != FR_OK)
+    if (launch_get_rom_metadata(status_path, &meta, NULL) != FR_OK)
         return false;
 
     char num[16];

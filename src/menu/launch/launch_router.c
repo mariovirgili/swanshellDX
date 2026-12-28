@@ -23,7 +23,11 @@ int16_t launch_router_file(char *path, const char *ext, uint16_t flags) {
     if (ext != NULL) {
         if (!strcasecmp(ext, s_file_ext_ws) || !strcasecmp(ext, s_file_ext_wsc) || !strcasecmp(ext, s_file_ext_pc2)) {
             launch_rom_metadata_t meta;
-            int16_t result = launch_get_rom_metadata(path, &meta);
+            // (the file's place on the card, kept for the launch from the
+            // card below: not in bootstub_data yet - the launch from
+            // PSRAM sets its own)
+            bootstub_file_entry_t entry;
+            int16_t result = launch_get_rom_metadata(path, &meta, &entry);
             if (result == FR_OK) {
                 result = launch_restore_save_data(path, &meta);
                 if (result == ERR_MCU_COMM_FAILED) {
@@ -57,10 +61,9 @@ int16_t launch_router_file(char *path, const char *ext, uint16_t flags) {
                         && launch_keypad_patch(path, &meta) == FR_OK) {
                         result = launch_rom_via_bootstub(&meta);
                     } else {
-                        result = launch_set_bootstub_file_entry(path, (bootstub_file_entry_t*) &bootstub_data->prog);
-                        if (result == FR_OK) {
-                            result = launch_rom_via_bootstub(&meta);
-                        }
+                        bootstub_data->prog.cluster = entry.cluster;
+                        bootstub_data->prog.size = entry.size;
+                        result = launch_rom_via_bootstub(&meta);
                     }
                 }
             }
