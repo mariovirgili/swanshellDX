@@ -1544,6 +1544,13 @@ static void menu_run(void) {
     ia16_disable_irq();
     gbv_menu = 1;
     outportb(WS_INT_ENABLE_PORT, ints & ~WS_INT_ENABLE_LINE_MATCH);
+    // (patch 567) Screen 1 is its own map while the menu is up: with a
+    // window that starts further right and is not a strip, the frame's
+    // list leaves the window's map there (gb_video.c, emit: what 2), and
+    // the menu, written to screen 1's map, was not seen - the window's
+    // map filled the screen. The first list entry sets the port again
+    // when the game goes on.
+    outportb(WS_SCR_BASE_PORT, (inportb(WS_SCR_BASE_PORT) & 0xF0) | GB_BASE_SCR1);
     ia16_enable_irq();
     if (refresh_split) gbv_refresh();   // (one run while the menu is up: no line interrupt makes two)
     outportb(WS_SOUND_CH_CTRL_PORT, 0);

@@ -501,6 +501,15 @@ static void emit(uint8_t line, const raw_t *s, uint8_t what, uint8_t win_y) {
 // the same all the way.
 static uint8_t strip_c, strip_r, strip_n, strip_ok, strip_bad;
 static uint8_t strip_wx, strip_lcdc, strip_top;
+// (patch 567) The panel may end before the picture does, where a row of
+// cells ends and for good: Metal Gear Solid's is on lines 0-135, and the
+// last 8 lines are a bar of the background with the window moved off the
+// screen. It was "not a strip" then: screen 1 showed the window's whole
+// map, over the black at the sides and over what the plugin writes there
+// (its menu, the profiler's column). strip_end: the line this frame's
+// window ends at (0: at the picture's end); strip_e: the row the cells
+// now in screen 1's map end before.
+static uint8_t strip_end, strip_e;
 __attribute__((noinline)) static void strip_clear(void) {
     for (uint8_t r = strip_r; r < 18; r++)
         for (uint8_t c = strip_c; c < strip_c + strip_n; c++)
@@ -509,12 +518,13 @@ __attribute__((noinline)) static void strip_clear(void) {
 }
 __attribute__((noinline)) static void strip_put(void) {
     uint8_t c0 = 4 + ((strip_wx - 7) >> 3), n = 24 - c0, r0 = strip_top >> 3;
-    if (strip_n && (strip_c != c0 || strip_r != r0)) strip_clear();
+    uint8_t r1 = strip_end ? strip_end >> 3 : 18;
+    if (strip_n && (strip_c != c0 || strip_r != r0 || strip_e != r1)) strip_clear();
     const uint16_t *m = (strip_lcdc & 0x10 ? MAPS : MAPS_88) + (strip_lcdc & 0x40 ? 0x400 : 0);
-    for (uint8_t r = r0; r < 18; r++)
+    for (uint8_t r = r0; r < r1; r++)
         for (uint8_t c = 0; c < n; c++)
             SCR1[r * 32 + c0 + c] = m[(r - r0) * 32 + c];
-    strip_c = c0; strip_r = r0; strip_n = n;
+    strip_c = c0; strip_r = r0; strip_n = n; strip_e = r1;
 }
 /* ---- the frame in two runs: the list (refresh.h, GB-IPS.md) ----
    An entry is done at WonderSwan line L and shows from the picture's row
@@ -574,6 +584,7 @@ static void make_list(void) {
     strip_bad = 0;
 again:
     out = list_made;
+    strip_end = 0;
     uint8_t win_at = 0xFF;      // the line WY was met at
     uint8_t win_y = 0;          // the window's own line counter
     bool plain = false;         // the entry before: the background alone
@@ -583,11 +594,16 @@ again:
         if (win_at == 0xFF && s->wy >= from && s->wy < to) win_at = s->wy;
         bool shown = (s->lcdc & 0x21) == 0x21 && s->wx < 167 && win_at != 0xFF;
         if (!shown) {
-            if (strip_ok) {
-                // (the window gone before the picture's end: not a strip)
-                strip_bad = 1;
-                strip_ok = 0;
-                goto again;
+            if (strip_ok && !strip_end) {
+                // (the window gone before the picture's end: a shorter
+                // strip if a row of cells ends here - and it stays gone,
+                // below - else not a strip)
+                if (from & 7) {
+                    strip_bad = 1;
+                    strip_ok = 0;
+                    goto again;
+                }
+                strip_end = from;
             }
             if (plain && s->lcdc == s[-1].lcdc && s->bgp == s[-1].bgp) {
                 // Only the scroll has changed (a wave: ZAS's logo, a
@@ -609,6 +625,12 @@ again:
             emit(from, s, 0, 0);
             plain = true;
         } else {
+            if (strip_ok && strip_end) {
+                // (the window back after the strip's end: not a strip)
+                strip_bad = 1;
+                strip_ok = 0;
+                goto again;
+            }
             plain = false;
             uint8_t w = win_at > from ? win_at : from;
             if (w > from) emit(from, s, 0, 0);
