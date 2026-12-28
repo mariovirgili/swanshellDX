@@ -1546,6 +1546,8 @@ static void sf_maps_clear(void) {
     memset(sf_cmap_ptr, 1, 0x4000u >> SF_CMAP_SHIFT);
     memset(sf_cmap_ptr + (0x4000u >> SF_CMAP_SHIFT), 2, 0x1B00u >> SF_CMAP_SHIFT);
 #endif
+    // (the PSRAM in the RAM window, said here: see drc_rt_init)
+    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, SF_VRAM_BANK);
     _fmemset(MK_FP(0x1000, SF_CBITS_OFF), 0, 0x2000);
     ws_ram_window_restore();
@@ -1715,8 +1717,18 @@ void drc_rt_init(uint16_t bank) {
     env.sf_vbank = SF_VRAM_BANK;
 #endif
     sf_cmap = sf_cmap_ptr;
-    // (nothing seen written yet)
+    // (nothing seen written yet. Patch 570: the PSRAM in the RAM window
+    // said here. This runs before video_init, which is where the window
+    // is put on the PSRAM for good - main() has it on the cartridge's
+    // SRAM until then - so the two bitmaps were cleared in the SRAM's
+    // second bank, 4000h-7FFFh of it, and the PSRAM's kept what the
+    // program before had left there: on the console any instruction of
+    // a page with one written byte could come out as written, an
+    // interpreted step each time it ran, a different set every start -
+    // Sabre Wulf and Atic Atac at 2 to 4 frames a second, half the time
+    // in steps. The simulator's PSRAM starts as zeros: nothing there)
     memset(sf_smc_page, 0, 256);
+    outportb(WS_CART_BANK_FLASH_PORT, WS_CART_BANK_FLASH_ENABLE);
     outportw(WS_CART_EXTBANK_RAM_PORT, SF_VRAM_BANK);
     _fmemset(MK_FP(0x1000, SF_SMCBITS_OFF), 0, 0x2000);
     ws_ram_window_restore();
