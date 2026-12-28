@@ -193,6 +193,10 @@ const uint8_t GGFAR *z80_read_span(uint16_t a, uint16_t *len) {
     return sf_ram + a;
 }
 void z80_write(uint16_t a, uint8_t v) {
+    // (a byte it has already is not a write over translated code: patch
+    // 565, zx.c)
+    if (sf_ram[a] == v)
+        return;
     sf_ram[a] = v;
     if (sf_cmap && sf_cmap[a >> 4])
         gg_platform_code_write(a);

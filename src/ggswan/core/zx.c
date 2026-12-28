@@ -73,13 +73,16 @@ uint8_t z80_read(uint16_t a) {
 void z80_write(uint16_t a, uint8_t v) {
     if (a < 0x4000)
         return;                         // (the ROM)
-    if (a >= 0x5B00) {
-        zx_mem[a] = v;
-    } else if (zx_mem[a] != v) {
-        // (the picture: a byte it has already leaves its cell as it is)
-        zx_mem[a] = v;
+    // (a byte it has already: nothing changes. For the picture its cell
+    // is left as it is, patch 548; for translated code it is not a write
+    // over it - patch 565: Atic Atac stores a NOP on the NOP in its
+    // sprites' loops at every sprite, and each was the interpreter's for
+    // good after the first)
+    if (zx_mem[a] == v)
+        return;
+    zx_mem[a] = v;
+    if (a < 0x5B00)
         zx_platform_screen_write(a);
-    }
 #ifdef GGSWAN_SF7000
     // (the picture's too: code may be run from there)
     if (sf_cmap && sf_cmap[a >> SF_CMAP_SHIFT])

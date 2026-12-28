@@ -50,6 +50,8 @@ typedef struct {
     uint8_t trace;     // 1: JP nn / JR e followed inside the block (no
                        // code); 2: CALL nn whose routine follows inline;
                        // 3: its RET (nn: the expected return address)
+    uint8_t tmpl;      // sfswan, zxswan: JR e whose e the program rewrites
+                       // (not its opcode): translated, e read as it runs
     uint8_t dyn;       // LD A,(nn) whose nn an earlier instruction of the
                        // block rewrites (code in RAM): read nn at run time
 } ins_t;
@@ -7321,6 +7323,19 @@ unprefixed:;
                     exit_const(next, 8);
                     return 1;
                 }
+#ifdef GGSWAN_SF7000
+                if (y == 3 && I->tmpl) {
+                    // JR e, e as the memory has it now (I->tmpl): the
+                    // address after it and e, signed
+                    materialize();
+                    B(0x26); B(0x8B); B(0x36); W((uint16_t) (I->pc + 1));     // mov si, es:[pc + 1]
+                    B(0x81); B(0xE6); W(0x00FF);                               // and si, 00FFh
+                    B(0x81); B(0xF6); W(0x0080);                               // xor si, 0080h
+                    B(0x81); B(0xC6); W((uint16_t) (I->pc + 2 - 0x80));        // add si, pc + 2 - 80h
+                    exit_reg(X_SI, 12);
+                    return 1;
+                }
+#endif
                 if (y == 3) { branch_to(target, 12); return 1; }   // JR
                 if (target == block_pc) {
                     // a loop: going on (the common case) falls through
@@ -12162,15 +12177,28 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
 #endif
         K->dyn = 0;
         K->trace = 0;
+        K->tmpl = 0;
 #ifdef GGSWAN_SF7000
         if (env->smc && env->smc(p, K->len)) {
-            // sfswan: a byte of it gets written by the program: the
-            // interpreter's, in the block if it is a plain one (each LDI
-            // or OUTI of a run one step), else between blocks
-            if (K->term != T_NONE)
-                break;
-            K->step = 1;
-            K->dyn = 2;
+            if (K->pre == 0 && K->op == 0x18 && !env->smc(p, 1) && !env->no_fast) {
+                // JR e, its e written and not its opcode (patch 565: a
+                // jump into a row of shifts or copies, the distance set
+                // before each use - Sabre Wulf's and Atic Atac's sprites;
+                // between blocks it was the dispatcher's and the
+                // interpreter's every time): translated, e read from the
+                // memory as it runs and the place looked up (exit_reg's
+                // four ways). Its e is not marked as code (translate's
+                // end), so writing it again is a helper's call, no more
+                K->tmpl = 1;
+            } else {
+                // sfswan: a byte of it gets written by the program: the
+                // interpreter's, in the block if it is a plain one (each LDI
+                // or OUTI of a run one step), else between blocks
+                if (K->term != T_NONE)
+                    break;
+                K->step = 1;
+                K->dyn = 2;
+            }
         }
 #endif
         if (ram) {
@@ -12266,7 +12294,7 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
         if (K->term == T_END_AFTER) break;
         // K->term == T_END
         if (!ram && K->pre == 0) {
-            if (!env->no_trace && (K->op == 0xC3 || K->op == 0x18) && n < max_n - 1) {
+            if (!env->no_trace && (K->op == 0xC3 || K->op == 0x18) && !K->tmpl && n < max_n - 1) {
                 // JP nn / JR e: go on at the target, unless it leaves slot 0 and
                 // the block's slot, or is already in the block (a loop)
                 uint16_t t = K->op == 0xC3 ? K->nn : (uint16_t) (K->pc + 2 + (int8_t) K->nn);
@@ -12802,7 +12830,7 @@ done:
     if (env->mark)
         for (int k = 0; k < i; k++)
             if (!ins[k].step)
-                env->mark(ins[k].pc, ins[k].len);
+                env->mark(ins[k].pc, ins[k].tmpl ? 1 : ins[k].len);   // (not the e that is read as it runs)
 #endif
     res->length = (uint16_t) (o - o_start);
     res->z80_instr = i;

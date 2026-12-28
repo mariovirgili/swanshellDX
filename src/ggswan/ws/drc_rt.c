@@ -2566,13 +2566,11 @@ static uint8_t zx_block_copy(uint16_t pc, uint8_t count) {
         // copy stops after that byte, for the flush)
         v = mem[hl];
         n++;
-        if (de >= 0x4000) {
-            if (de >= 0x5B00) {
-                mem[de] = v;
-            } else if (mem[de] != v) {
-                // (the picture: a byte it has already leaves its cell
-                // as it is, patch 548)
-                mem[de] = v;
+        // (a byte it has already: nothing to do - the picture's cell left
+        // as it is, patch 548; no write over code, patch 565)
+        if (de >= 0x4000 && mem[de] != v) {
+            mem[de] = v;
+            if (de < 0x5B00) {
                 dirty[de >= 0x5800 ? de - 0x5800 : (((de & 0x1800) >> 3) | (de & 0xFF))] = 1;
                 scr = 1;
             }

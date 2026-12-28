@@ -3647,6 +3647,10 @@ static const char __far zx_joy_keys[ZX_JOY_MODES - 1][5] = {
 // the keyboard for translated code)
 static void zx_keys_table(void);
 static uint8_t kb_frame_keys(uint16_t k);
+static void kb_show(uint8_t on);
+// (patch 565: B shuts the keyboard, as cvswan's keypad; the press that
+// shut it is not the joystick's SPACE until B is let go)
+static uint8_t kb_b_wait;
 static uint8_t kb_frame(uint16_t k) {
     uint8_t g = kb_frame_keys(k);
     zx_keys_table();
@@ -3662,6 +3666,10 @@ static uint8_t kb_frame_keys(uint16_t k) {
     if (zx_joy == ZX_JOY_NONE)
         zx.kempston = 0xFF;   // (no interface: the port reads FFh)
     if (!kb_open) {
+        if (kb_b_wait) {
+            if (k & WS_KEY_B) k &= (uint16_t) ~WS_KEY_B;
+            else kb_b_wait = 0;
+        }
         uint8_t j = 0;
         if (k & WS_KEY_X2) j |= 0x01;
         if (k & WS_KEY_X4) j |= 0x02;
@@ -3679,6 +3687,11 @@ static uint8_t kb_frame_keys(uint16_t k) {
             kb_char(zx_joy == ZX_JOY_QAOP ? '\n' : ' ');
         return 0;
     }
+    if (pressed & WS_KEY_B) {
+        kb_b_wait = 1;
+        kb_show(0);
+        return 0;
+    }
     uint8_t cols = kb_row == 4 ? KB_ROW4 : 10, moved = 0;
     if (pressed & WS_KEY_X2) { kb_col = kb_col + 1 < cols ? kb_col + 1 : 0; moved = 1; }
     if (pressed & WS_KEY_X4) { kb_col = kb_col ? kb_col - 1 : cols - 1; moved = 1; }
@@ -3692,9 +3705,7 @@ static uint8_t kb_frame_keys(uint16_t k) {
     }
     if (kb_cs) zx_key(0, 0, 1);
     if (kb_ss) zx_key(7, 1, 1);
-    if (k & WS_KEY_B) {
-        kb_char('\n');
-    } else if (k & WS_KEY_A) {
+    if (k & WS_KEY_A) {
         uint8_t edge = !kb_was_a;
         if (kb_row < 4) {
             char ch = kb_keys[kb_row * 10 + kb_col];
