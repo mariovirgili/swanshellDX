@@ -189,6 +189,12 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank);
 /// (patch 556) the .dyn's blocks that wait to be translated in play: n of
 /// them, i done; add k records of 3 bytes; translate the next (1: more wait)
 extern uint16_t drc_dynq_n, drc_dynq_i, drc_dynq_sp;
+// (patch 566) how many of the translated blocks the list's steps have
+// seen, each once: the .dyn's own among those translated since the start
+// (main.c keeps dyn_save's count with it; drc_dynq_reset: an empty list)
+extern uint16_t drc_dynq_there;
+void drc_dynq_reset(void);
+void drc_dynq_saved(void);
 void drc_dynq_add(const uint8_t *b, uint16_t k);
 uint8_t drc_dynq_step(void);
 #endif

@@ -5382,7 +5382,7 @@ static void dyn_read(const char *path, uint8_t dist) {
 static void dyn_load(void) {
     if (gg_cpu_run != drc_z80_run || !dyn_path(1)) return;
 #ifdef DYN_INPLAY
-    drc_dynq_n = drc_dynq_i = drc_dynq_sp = 0;
+    drc_dynq_reset();
 #endif
     dyn_read(rom_path, 0);
     const char *d = dyn_dist_path();
@@ -5455,8 +5455,14 @@ static void dyn_save(void) {
         (void) added;
 #endif
         f_close(&st_fp);
-        if (!bad)
+        if (!bad) {
             dyn_blocks = drc_stat_blocks;
+#ifdef DYN_INPLAY
+            // (patch 566: the list's steps still to come count from here)
+            st_windows_restore();
+            drc_dynq_saved();
+#endif
+        }
     }
     dyn_path(0);
     st_windows_restore();
@@ -7217,7 +7223,14 @@ int main(void) {
             // starts with one of the .dyn's blocks that wait
             if (waited && drc_dynq_i < drc_dynq_n
                     && (uint8_t) (w0 <= GG_VIEW_H ? GG_VIEW_H - w0 : refresh_lines - w0 + GG_VIEW_H) >= DYN_STEP_LINES) {
+                // (patch 566: a block of the .dyn is not a new one for
+                // dyn_save, whether this step translated it or the game
+                // had before the list got to it - drc_rt.c, DYNQ_BITS.
+                // Without this every way out of the plugin read the two
+                // files again and found nothing to add)
+                uint16_t t0 = drc_dynq_there;
                 drc_dynq_step();
+                dyn_blocks += (uint16_t) (drc_dynq_there - t0);
                 prof_phase = PROF_IDLE;
             }
 #endif

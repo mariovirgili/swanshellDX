@@ -2243,8 +2243,43 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
  */
 #define DYNQ_SEG (DRC_TABLE_SEG + 0x1000)
 #define DYNQ_MAX 21000
+// (patch 566) After the list in its bank, a bit for each entry of the
+// blocks' table: set by the first step of the list that sees the entry's
+// block translated - by itself, or by the game before the list got to it.
+// drc_dynq_there counts them, so a block that is twice in the list (in the
+// game's file and in /NILESWAN/DYN's) counts once, and main.c can tell
+// "every block translated since the start was one of the .dyn's" (nothing
+// to add to the file) from the two counts alone. A bit left set by a block
+// that the table has since put out only makes the count short: the file is
+// then read as before. Never cleared in play (a flush leaves them: what is
+// translated again after it is counted by nobody). When the file is
+// written with the list not yet at its end, every block there is becomes
+// one of the file's: drc_dynq_saved sets the bits of them all, so that the
+// steps still to come count only what is translated after it.
+#define DYNQ_BITS 0xFC00u
+_Static_assert((uint32_t) DYNQ_MAX * 3 <= DYNQ_BITS && HASH_SIZE / 8 <= 0x10000ul - DYNQ_BITS,
+               ".dyn: the list and its bits in one bank");
 uint16_t drc_dynq_n, drc_dynq_i;
 uint16_t drc_dynq_sp;   // (sgswan, cvswan: the SP its blocks are translated for, drc_sp_hint)
+uint16_t drc_dynq_there;
+void drc_dynq_reset(void) {
+    drc_dynq_n = drc_dynq_i = drc_dynq_sp = 0;
+    if (!drc_check)   // (the bank is the check's copy with it on: nothing waits)
+        psram_write(DRC_CODE_BANKS + 1, DYNQ_BITS, NULL, HASH_SIZE / 8);
+}
+void drc_dynq_saved(void) {
+    if (drc_check || drc_dynq_i >= drc_dynq_n)
+        return;
+    const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
+    uint8_t b[32];
+    for (uint16_t h = 0; h < HASH_SIZE; h += 256) {
+        memset(b, 0, sizeof(b));
+        for (uint16_t k = 0; k < 256; k++)
+            if (tw[(T_OFF / 2) + h + k])
+                b[k >> 3] |= (uint8_t) (1 << (k & 7));
+        psram_write(DRC_CODE_BANKS + 1, DYNQ_BITS + (h >> 3), b, sizeof(b));
+    }
+}
 void drc_dynq_add(const uint8_t *b, uint16_t k) {
     if (k > DYNQ_MAX - drc_dynq_n)
         k = DYNQ_MAX - drc_dynq_n;
@@ -2268,7 +2303,24 @@ uint8_t drc_dynq_step(void) {
 #if defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
     drc_sp_hint = drc_dynq_sp;
 #endif
-    drc_dyn_pre(pc, bank);
+    if (drc_dyn_pre(pc, bank)) {
+        // (patch 566: there now - its entry's bit, counted when it was 0)
+        const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
+        const uint8_t __far *tb = (const uint8_t __far*) tw;
+        uint16_t h0 = hash(pc, bank) & ~3, h;
+        for (h = h0; h < h0 + 4; h++)
+            if (tw[(T_OFF / 2) + h] && tw[(T_PC / 2) + h] == pc && tb[T_BANK + h] == bank)
+                break;
+        if (h < h0 + 4 && tw[(T_OFF / 2) + h] != DRC_NOT_TRANSLATED) {
+            uint8_t v = *(const uint8_t __far*) MK_FP(DYNQ_SEG, DYNQ_BITS + (h >> 3));
+            uint8_t m = (uint8_t) (1 << (h & 7));
+            if (!(v & m)) {
+                v |= m;
+                psram_write(DRC_CODE_BANKS + 1, DYNQ_BITS + (h >> 3), &v, 1);
+                drc_dynq_there++;
+            }
+        }
+    }
 #if defined(GGSWAN_COLECO) || defined(GGSWAN_SG1000)
     drc_sp_hint = 0;
 #endif
