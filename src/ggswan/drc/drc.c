@@ -51,7 +51,10 @@ typedef struct {
                        // code); 2: CALL nn whose routine follows inline;
                        // 3: its RET (nn: the expected return address)
     uint8_t tmpl;      // sfswan, zxswan: JR e whose e the program rewrites
-                       // (not its opcode): translated, e read as it runs
+                       // (not its opcode): translated, e read as it runs.
+                       // 2: LD rr,nn / LD r,n whose nn / n is rewritten -
+                       // "step" for every analysis, emitted as a load
+                       // of the instruction's own bytes (patch 569)
     uint8_t dyn;       // LD A,(nn) whose nn an earlier instruction of the
                        // block rewrites (code in RAM): read nn at run time
 } ins_t;
@@ -5752,6 +5755,24 @@ static int emit1(int i) {
     }
 #endif
     if (I->step) {
+#ifdef GGSWAN_SF7000
+        if (I->tmpl == 2) {
+            // (the operand as the memory has it now: ES is the Z80's 64
+            // KiB in these builds. A load: no flag, nothing to settle)
+            if ((op & 0xC7) == 0x06) {
+                uint8_t r = (op >> 3) & 7;
+                B(0x26); B(0x8A); B(0x06 | (r8x[r] << 3)); W((uint16_t) (I->pc + 1));   // mov r8, es:[pc + 1]
+                if (r == 4) hl_es = 0;
+                cyc += 7;
+            } else {
+                uint8_t rr = (op >> 4) & 3;
+                B(0x26); B(0x8B); B(0x06 | (r16x[rr] << 3)); W((uint16_t) (I->pc + 1)); // mov r16, es:[pc + 1]
+                if (rr == 2) hl_es = 0;
+                cyc += 10;
+            }
+            return 1;
+        }
+#endif
         materialize();
         B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
         B(0xC6); B(0x06); W(SA(val)); B(I->count);   // instructions
@@ -12198,6 +12219,17 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                     break;
                 K->step = 1;
                 K->dyn = 2;
+                // (patch 569) LD BC/DE/HL,nn and LD r,n with the operand
+                // written and not the opcode - a variable kept in the
+                // instruction that loads it, Jet Pac's end of its list
+                // of objects at 69B4h, nine times a frame. Still a step
+                // for whoever looks at the block (nothing is taken for
+                // known: its value is not), but emit() loads the
+                // register from the instruction's bytes, no helper
+                if (K->pre == 0 && !env->smc(p, 1) && !env->no_fast
+                        && (((K->op & 0xCF) == 0x01 && K->op != 0x31)
+                            || ((K->op & 0xC7) == 0x06 && K->op != 0x36)))
+                    K->tmpl = 2;
             }
         }
 #endif
@@ -12829,8 +12861,8 @@ done:
     // (what the interpreter runs where it is, is not translated code)
     if (env->mark)
         for (int k = 0; k < i; k++)
-            if (!ins[k].step)
-                env->mark(ins[k].pc, ins[k].tmpl ? 1 : ins[k].len);   // (not the e that is read as it runs)
+            if (!ins[k].step || ins[k].tmpl)
+                env->mark(ins[k].pc, ins[k].tmpl ? 1 : ins[k].len);   // (not the e, nn or n that is read as it runs)
 #endif
     res->length = (uint16_t) (o - o_start);
     res->z80_instr = i;
