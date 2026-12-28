@@ -54,7 +54,10 @@ typedef struct {
                        // (not its opcode): translated, e read as it runs.
                        // 2: LD rr,nn / LD r,n whose nn / n is rewritten -
                        // "step" for every analysis, emitted as a load
-                       // of the instruction's own bytes (patch 569)
+                       // of the instruction's own bytes (patch 569).
+                       // 3: a one-byte instruction whose opcode is
+                       // rewritten among NOP, XOR (HL) and OR (HL): the
+                       // opcode looked at as it runs (patch 571)
     uint8_t dyn;       // LD A,(nn) whose nn an earlier instruction of the
                        // block rewrites (code in RAM): read nn at run time
 } ins_t;
@@ -5772,6 +5775,26 @@ static int emit1(int i) {
             }
             return 1;
         }
+        uint8_t *t_done[3] = { 0, 0, 0 };
+        if (I->tmpl == 3) {
+            // (the flags in AH first: each way leaves them there, the
+            // NOP's as they were. The cycles are taken off here, as the
+            // step takes its own: 4, or 7)
+            static const uint8_t t_ops[3] = { 0x00, 0xAE, 0xB6 };
+            materialize();
+            for (uint8_t k = 0; k < 3; k++) {
+                B(0x26); B(0x80); B(0x3E); W(I->pc); B(t_ops[k]);    // cmp byte es:[pc], the opcode
+                uint8_t *no = jcc8(0x75);                             // jne the next one
+                B(0x83); B(0x2E); W(SA(cycles)); B(k ? 7 : 4);        // sub word [cycles], n
+                if (k) {
+                    B(0x26); B(k == 1 ? 0x32 : 0x0A); B(0x07);        // xor / or al, es:[bx]
+                    fkind = K_OR;
+                    materialize();
+                }
+                B(0xE9); W(0); t_done[k] = o - 2;                     // jmp done
+                land8(no);
+            }
+        }
 #endif
         materialize();
         B(0xC7); B(0x06); W(SA(arg)); W(I->pc);
@@ -5794,6 +5817,14 @@ static int emit1(int i) {
             jmp_near(env->exit_off);
             land8(on);
         }
+#ifdef GGSWAN_SF7000
+        for (uint8_t k = 0; k < 3; k++)
+            if (t_done[k]) {
+                uint16_t rel = (uint16_t) (o - (t_done[k] + 2));
+                t_done[k][0] = (uint8_t) rel;
+                t_done[k][1] = (uint8_t) (rel >> 8);
+            }
+#endif
         if (I->term == T_END_AFTER) { force_nolink = 1; exit_const(next, 0); }
         return 1;
     }
@@ -12230,6 +12261,17 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
                         && (((K->op & 0xCF) == 0x01 && K->op != 0x31)
                             || ((K->op & 0xC7) == 0x06 && K->op != 0x36)))
                     K->tmpl = 2;
+                // (patch 571) ...or the opcode itself, of a one-byte
+                // instruction that is now a NOP, an XOR (HL) or an OR
+                // (HL): Atic Atac draws the pictures of a room through
+                // loops whose third instruction is one of the three,
+                // stored there before the loop by how the picture is
+                // to be drawn (99D7h and seven more). emit() tests
+                // which it is now and does it in place; anything else
+                // found there is the step, as before
+                else if (K->pre == 0 && K->len == 1 && !env->no_fast
+                         && (K->op == 0x00 || K->op == 0xAE || K->op == 0xB6))
+                    K->tmpl = 3;
             }
         }
 #endif
@@ -12861,8 +12903,8 @@ done:
     // (what the interpreter runs where it is, is not translated code)
     if (env->mark)
         for (int k = 0; k < i; k++)
-            if (!ins[k].step || ins[k].tmpl)
-                env->mark(ins[k].pc, ins[k].tmpl ? 1 : ins[k].len);   // (not the e, nn or n that is read as it runs)
+            if (!ins[k].step || ins[k].tmpl == 2)
+                env->mark(ins[k].pc, ins[k].tmpl ? 1 : ins[k].len);   // (not the e, nn or n that is read as it runs; nor an opcode that is, tmpl 3)
 #endif
     res->length = (uint16_t) (o - o_start);
     res->z80_instr = i;
