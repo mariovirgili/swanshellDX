@@ -787,8 +787,9 @@ static bool zx_status_text(const char __far *ext, char *buf, uint16_t buf_len) {
 // tape all of it, to see whose loader it has - and with the usual wait of
 // a tenth of a second the list stopped at each of them while going
 // through a folder (Gio). Asked only when the selection has stayed on the
-// file for a second (75 frames).
-#define ZX_STATUS_DELAY 75
+// file for half a second (38 frames; a second in patch 573: half is
+// enough, Gio).
+#define ZX_STATUS_DELAY 38
 static uint16_t ui_file_selector_status_delay(struct ui_selector_config *config, uint16_t idx) {
     file_selector_entry_t __far *fno = ui_file_selector_open_fno(idx);
     if ((fno->fno.fattrib & AM_DIR) || !FILE_SELECTOR_ENTRY_HAS_EXTENSION(fno))
