@@ -379,7 +379,7 @@ static void scc_write(uint16_t a, uint8_t v) {
             msx.scc_wave_dirty |= (uint8_t) (1u << w);
             /* SCC channels 3 and 4 share waveform 3. Keep active writes immediate. */
             if (scc_channel_audible(w) || (w == 3 && scc_channel_audible(4)))
-                gg_platform_msx_scc_sync();
+                gg_platform_msx_scc_reg();
         }
     } else if (r < 0x8Au) {
         uint8_t ch = (uint8_t) ((r - 0x80u) >> 1);
@@ -390,20 +390,20 @@ static void scc_write(uint16_t a, uint8_t v) {
             f = (uint16_t) ((f & 0x0F00u) | v);
         if (msx.scc_freq[ch] != f) {
             msx.scc_freq[ch] = f;
-            gg_platform_msx_scc_sync();
+            gg_platform_msx_scc_reg();
         }
     } else if (r < 0x8Fu) {
         uint8_t ch = (uint8_t) (r - 0x8Au);
         uint8_t vol = v & 0x0Fu;
         if (msx.scc_vol[ch] != vol) {
             msx.scc_vol[ch] = vol;
-            gg_platform_msx_scc_sync();
+            gg_platform_msx_scc_reg();
         }
     } else if (r == 0x8Fu) {
         uint8_t m = v & 0x1Fu;
         if (msx.scc_mask != m) {
             msx.scc_mask = m;
-            gg_platform_msx_scc_sync();
+            gg_platform_msx_scc_reg();
         }
     }
 }

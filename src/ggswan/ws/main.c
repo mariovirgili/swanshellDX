@@ -3405,6 +3405,18 @@ void gg_platform_msx_scc_sync(void) {
     msx_psg_sync_vols();
 }
 
+// (patch 581) An SCC register changed (msx.c: a wave's byte, a frequency,
+// a volume, the mask). With SCC AUDIO off - as it starts - the SCC has no
+// part in what msx_psg_sync_vols sets (scc_ok is 0 there), and the AY's
+// own changes come to it by gg_platform_msx_psg and the envelope: nothing
+// to do. It was called all the same, the three channels and the noise
+// worked out and their ports written, at every such write: Salamander and
+// Gradius 2 write tens of them a frame.
+void gg_platform_msx_scc_reg(void) {
+    if (msx_scc_en)
+        msx_psg_sync_vols();
+}
+
 void gg_platform_msx_psg(uint8_t reg, uint8_t val) {
     if (reg < 6) {
         msx_psg_sync_tone(reg >> 1);

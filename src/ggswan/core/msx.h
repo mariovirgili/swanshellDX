@@ -82,6 +82,7 @@ void gg_platform_msx_map_page(uint8_t page8);
 void gg_platform_msx_psg(uint8_t reg, uint8_t val);
 void gg_platform_msx_psg_frame(void);
 void gg_platform_msx_scc_sync(void);
+void gg_platform_msx_scc_reg(void);      // (an SCC register changed: as gg_platform_msx_scc_sync, or nothing with the SCC not heard)
 
 /* Core MSX1 functions */
 void msx_init(uint8_t rom_banks8);

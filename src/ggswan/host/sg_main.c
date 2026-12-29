@@ -46,6 +46,7 @@ static uint32_t msx_scc_writes;
 void gg_platform_msx_psg(uint8_t reg, uint8_t val) { (void) reg; (void) val; msx_psg_writes++; }
 void gg_platform_msx_psg_frame(void) { }
 void gg_platform_msx_scc_sync(void) { msx_scc_writes++; }
+void gg_platform_msx_scc_reg(void) { msx_scc_writes++; }
 #endif
 
 #ifndef GGSWAN_SG1000
