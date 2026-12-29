@@ -3019,20 +3019,64 @@ wrt_lyc:
     push si
     push di
     mov si, sp
-    mov si, ss:[si + 6]
-    mov si, cs:[si]             // n
+    mov si, ss:[si + 6]         // the three words after the call
+    // (patch 584) How many: the block's share (the first word), or, when
+    // the run goes on past the block (the second word, the triplets from
+    // here on in the ROM), as many of it as there is time for before the
+    // next event - 5 cycles a triplet, DI the cycles left, twice as many
+    // at double speed - and never fewer than the block's.
+    mov ax, cs:[si + 2]
+    cmp ax, cs:[si]
+    je .Lunr_n_\@
+    mov ax, di
+    dec ax
+    jle .Lunr_r_\@
+    cmp byte ptr [gb_dbl], 0
+    je 0f
+    shl ax, 1
+0:
+    cmp ax, 5 * 255
+    jb 0f
+    mov ax, 5 * 255
+0:
+    div byte ptr cs:[unr_five - drc_stubs]
+    xor ah, ah
+    cmp ax, cs:[si + 2]
+    jb 0f
+    mov ax, cs:[si + 2]
+0:
+    cmp ax, cs:[si]
+    jae .Lunr_n_\@
+.Lunr_r_\@:
+    mov ax, cs:[si]
+.Lunr_n_\@:
+    // AX the count wanted. E (or C) stays in its page: lo + count is 100h
+    // at most - with more than the block's share, what fits; with the
+    // block's share itself too many, one by one as before
+    mov di, ax
     mov al, \lo
     xor ah, ah
-    add ax, si
+    add ax, di
     cmp ax, 0x100
-    ja .Lunr9_\@
-    mov ax, si
+    jbe .Lunr_go_\@
+    mov ax, 0x100
+    sub al, \lo
+    sbb ah, 0
+    mov di, ax
+    cmp di, cs:[si]
+    jb .Lunr9_\@
+.Lunr_go_\@:
+    mov ax, di
+    push si
     mov di, \reg
     mov si, bx
     call copy_do
+    pop si
     jc .Lunr9_\@
     add bx, ax
     add \lo, al
+    cmp ax, cs:[si]
+    jne .Lunr_far_\@
     pop di
     pop si
     pop ax
@@ -3045,7 +3089,7 @@ wrt_lyc:
 .Lunr2_\@:
     push si
     mov si, sp
-    add word ptr ss:[si + 2], 2
+    add word ptr ss:[si + 2], 6
     pop si
     clc
     ret
@@ -3061,11 +3105,50 @@ wrt_lyc:
     pop ax
     push si
     mov si, sp
-    add word ptr ss:[si + 2], 2
+    add word ptr ss:[si + 2], 6
     pop si
     stc
     ret
+    // More than the block's share done (AX of them): A, the flags, N and
+    // the time as after them all, and on at the instruction after the
+    // last - the run's first address is the third word - by s_exit_dyn:
+    // its block if there is time left (there is: the count was by the
+    // time), else the event. The block's own code after the call is not
+    // come back to.
+.Lunr_far_\@:
+    mov di, ax
+    shl ax, 1
+    add ax, di
+    add ax, cs:[si + 4]
+    mov si, ax                  // the address to go on at
+    mov ax, di
+    shl ax, 1
+    shl ax, 1
+    add ax, di                  // 5 cycles a triplet
+    cmp byte ptr [gb_dbl], 0
+    je 0f
+    inc ax
+    shr ax, 1
+0:
+    pop di
+    sub di, ax
+    add sp, 2                   // (SI as it came)
+    pop ax
+    add sp, 2                   // (the call's return)
+    mov al, [copy_last]
+    and ah, 0x01
+    test \lo, 0x0F
+    jnz 0f
+    or ah, 0x10
+    test \lo, \lo
+    jnz 0f
+    or ah, 0x40
+0:
+    mov byte ptr [drc_n], 0
+    jmp s_exit_dyn
 .endm
+unr_five:
+    .byte 5
     AT_EVEN
 s_unr_de:
     UNR_RUN dx, dl

@@ -2578,8 +2578,24 @@ __attribute__((noinline)) static void translate_block(void) {
                     uint16_t t = 0;
                     for (uint16_t k = 0; k < 3u * r; k++) t += ds_cyc((i_inf[i + k] >> 2) & 7);
                     ds_frac = f;
+                    // (patch 584) The triplets from here on in the ROM, the
+                    // block's and those after it in the same area: with two
+                    // or more past the block's, the routine does as many of
+                    // them as there is time for before the next event and
+                    // goes on at the place after the last (gb_drc_asm.s,
+                    // UNR_RUN). Toki Tori's 127 were ten blocks and ten
+                    // calls a time; they are one or two.
+                    uint8_t nf = r;
+                    {
+                        uint16_t p0 = i_pc[i], lim = p0 < 0x4000 ? 0x4000 : 0x8000;
+                        while (nf < 250 && (uint16_t) (p0 + 3u * nf + 3) <= lim && rb(p0 + 3u * nf) == 0x2A
+                               && rb(p0 + 3u * nf + 1) == o2 && rb(p0 + 3u * nf + 2) == o3) nf++;
+                        if (nf < r + 2 || after_ei) nf = r;     // (after EI: the block's own way out)
+                    }
                     call_stub(o2 == 0x12 ? ST_UNR_DE : ST_UNR_BC);
                     EW(r);
+                    EW(nf);
+                    EW(i_pc[i]);
                     E(0x72); E(12);                                 // jc: one by one
                     E(0xC6); E(0x06); EW(ADDR(drc_n)); E(0);        // N = 0
                     E(0x81); E(0xEF); EW(t);                        // sub di, cycles
