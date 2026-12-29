@@ -324,6 +324,16 @@ about their speed (the list below has each one's figures): on the model
 of the console the three scenes take 23%, 10% and 14% fewer cycles a
 frame than with patch 506. Not measured on the console again.
 
+Patches 543 and 577 to 585 are about speed too: 1.7 MiB for translated
+code where there were 426 KiB (543), the waits that run from RAM and a
+wait for STAT through HL (577, 578), no event at every line for a request
+of STAT's kept masked (582), the copies written out one by one and the
+DMA's loops (579, 580, 583, 584), the palette's data through HL (585). On
+the model, cycles a Game Boy frame: Toki Tori 136,983 → 107,722 (patch
+578 → 584), Mario Tennis 136,730 → 115,049 (578 → 582), Crystalis in play
+106,861 → 78,327 (581 → 583), Crystalis' opening 1,049,351 → 699,169
+(584 → 585).
+
 ## smsswan: the Master System plugin
 
 `PLUG_SMS.BIN` is built from the same sources with `-DGGSWAN_SMS`
@@ -556,7 +566,8 @@ cartridge's linear area and are read straight; larger ones go through a
 cache of 8 KiB slots.
 
 What makes it fast, besides the recompiler's own work: the mappers' bank
-switches, the VDP's ports (`OUT (C),r` too) and the PSG's register 15 in the
+switches, the VDP's ports (`OUT (C),r` too), the PSG's register 15 and,
+from patch 545, the PSG through `OUT (C),r` and `OUTI` in the
 translated code; writes to the low RAM (C000h-DFFFh) and the shifts on it in
 the translated code (patches 361-364); VRAM uploads from the low RAM in bulk;
 blocks for a stack in the low RAM (SDCC's homebrew); the `.dyn` file's blocks
@@ -592,10 +603,14 @@ the beeper on a sound channel, the keyboard's half-rows, the
 Kempston port and the floating bus.
 
 What makes it faster: LDIR, LDDR and their kind done at once, with the
-screen's cells marked; `IN r,(C)` through the helper's short way; waits on
-the floating bus skipped to the line they wait for; only the cells whose
-bytes were written (or whose FLASH changed phase) converted again, each to a
-WonderSwan tile of its own.
+screen's cells marked; `IN r,(C)` through the helper's short way, and from
+the floating bus by a routine of its own (patch 576); waits on the
+floating bus skipped to the line they wait for; only the cells whose
+bytes changed (patch 548: a byte stored with the value it has marks
+nothing) or whose FLASH changed phase converted again, each to a
+WonderSwan tile of its own; an instruction whose operand or opcode the
+program rewrites translated all the same (patches 565, 569, 571); the
+beeper's samples written by runs (patch 547).
 
 | Keys | Function |
 |---|---|
@@ -1285,3 +1300,4 @@ say more). Some have no patch number in their subject.
 - gbcswan: `copy_do` finds a copy to the work RAM first and moves its bytes itself; `s_unr_*` tests the low nibble first. Nearly every copy the routines do at once goes to the work RAM (the part in the internal RAM, or the bank mapped at D000h) from the ROM or from the work RAM; `copy_do` looked for the patterns, the mapped bank, the cartridge's RAM and then the work RAM for the destination, and likewise for the source, each a jump taken, then called `copy_movs` for the bytes: 128 cycles and 35 around a dozen bytes. Now a destination from C000h up is looked at first (the internal part by `gbc_wtop`, else the mapped bank), the source among four (the ROM's two areas, the internal work RAM, the mapped bank), and the bytes are moved there as `copy_movs`' plain way moves them (words, the odd byte, byte by byte when the destination is the byte after the source); anything else goes on as before from the same place in the old code (`.Lcopy_gen`, `.Lcopy_src_checked`). In `s_unr_*` the flags INC E leaves are worked out with the low nibble tested first: when it is not zero, 15 times in 16, neither Z nor H is set. Both were proposals of an outside review of the routines (the copy's two commonest ways first; here it is the four sources and both destinations). A test ROM (UNRRUN, patch 579): the same results and the same memory at every frame as patch 582's build, 82,371 → 81,307 cycles a Game Boy frame (17 copies a frame, 63 cycles each). The regression's 14 games on gbcswan, 900 Game Boy frames each, the memory at every frame against patch 582's build: the same in all. Toki Tori from its start, frames 600 to 900: 123,218 → 121,393 cycles a Game Boy frame (1.5% less: 43 copies a frame there, 41 cycles each), the same memory at every frame. The review's other findings: a copy of no bytes would go round 65,536 times in the patterns' loops - no caller passes none (`copy_k` leaves on zero, a run of written-out copies is four or more); `gbv_pat_dirty` is set also when the source is then refused - a redrawing more, nothing wrong. Not taken: the division by a constant in `copy_k` (238 bytes a bank), the way out for an interrupt (12 cycles), `s_lookup`'s hit (1 or 2). (patch 583)
 - gbcswan: a run of written-out copies longer than the block's share is done at once, as far as the time before the next event allows. Patch 579 gave a block 13 of Toki Tori's 127 `LD A, (HL+)` / `LD (DE), A` / `INC E`; the run was still ten blocks and ten calls of `s_unr_de`, each with its 150 cycles around the bytes and an instruction or two done one by one between them. The translator now counts the same triplets on in the ROM past the block's (to 250, within the ROM's area) and gives the routine three words: the block's share, the run's, the run's first address. With two or more past the block's, `UNR_RUN` does as many of the run as there is time for before the next event (5 cycles a triplet against the cycles left, twice as many at double speed - as `copy_k` for the loops), never fewer than the block's and never past E's page; when that is more than the block's it sets A, the flags, N and the time as after them all and goes on at the instruction after the last by `s_exit_dyn`, the block's own code after the call left. With the block's share alone (no time, or no longer run) all is as before. Not after EI, where the block's own way out sees to the delay. A test ROM (UNRRUN, patch 579): sum 90h, A 6Ch, F 00h, LY 150, 0, 0, 1 as with patch 583's build and the same memory at every frame; `copy_do` entered 17 → 3 times a frame (one a copy), 81,307 → 69,944 cycles a Game Boy frame. Toki Tori from its start, frames 600 to 900: `copy_do` entered 44 → 10 times a frame, 121,393 → 107,722 cycles a Game Boy frame (11.3% less); the memory the same at every frame but the work RAM at two (728, 729). The regression's games on gbcswan, 900 Game Boy frames each, the memory at every frame against patch 583's build: the same in all for 11 of the 14; Toki Tori as said; Mario Tennis in runs of frames that end the same (the work RAM in 269 frames, the high RAM in 120, the picture in one), as with patch 579; Shantae two bytes of the work RAM (C381h-C382h, a number that follows the time: at double speed the run's cycles are halved once for the run, the block's an instruction at a time) and nothing else in 900 frames. (patch 584)
 - gbcswan: the palette's data written through HL goes to its routine at once. Crystalis' opening changes the colours at every line of the picture: `LD L, 69h` and then `LD (HL), E` / `LD (HL), D` / `LD (HL), C` / `LD (HL), B` with `POP DE` / `POP BC` between, some 3,500 bytes of BCPD a frame for 40 frames. Each went the long way of a write through a pointer whose place is not known: the work RAM tried, then the high RAM and the patterns, then `s_wrt` and its places one after the other down to the palettes - about 300 cycles a byte, 1,049,000 cycles a Game Boy frame over frames 1,165 to 1,206 from the game's start (2 to 3 frames a second, 13 seconds of the console for less than one of the game). The translator now keeps what L holds as the block is come to (the writes are three blocks long) or the n of an `LD L, n` in it, while only `LD (HL), r`, `PUSH`, `POP` of BC, DE, AF or `NOP` follow, and for `LD (HL), r` with 69h or 6Bh so kept and H found FFh as the block is translated it writes a test of HL first: FF69h or FF6Bh as it runs, the byte goes to `s_cpd` (what `LD (C), A` uses since patch 405), else the usual way follows. A guess that is wrong costs the test. A test ROM (CPDHL: a routine `LD L, 69h` and seven `LD (HL), r`, another with 6Bh, called with H = FFh after BCPS / OCPS = 80h and then with H = C1h / C2h; the palettes' bytes read back, the indexes after, the work RAM's bytes; 20 frames): the same results as patch 584's build (78 56 34 12 AD 69 FF, C7h, C2h; C169h C1h, C26Bh 56h) and the same memory at every frame. Crystalis, that stretch: 1,049,351 → 699,169 cycles a Game Boy frame (a third less: the 13 seconds come to under 9), `s_wrt` entered 3,605 → 161 times a frame, the same memory at every one of the 1,206 frames from the start. The regression's games on gbcswan, 900 Game Boy frames each, the memory at every frame against patch 584's build: the same in all. (patch 585)
+- README: the two READMEs brought up to patch 585 (Gio: a patch for the README of SwanShellDX and the plugins' with the latest changes, before an upload). The main one has a new part, "New since patch 516": what patches 517 to 585 changed, plugin by plugin, with figures taken from their entries here (each number cited was checked against its entry by a script). Its other parts say what those patches added where they speak of it: the on-screen menu's lines (OPTIONS > DYN LOAD for the Z80 plugins, what `PROFILER SAVE` names), the Color plugin's (patches 543 and 577 to 585), "How the plugins are made fast" (DYN LOAD, the model fitted to the bench on the console, the other plugins' jumps), and "Speed on the console" says that its table is older than all of this. Here: gbcswan's part (the same patches, with the model's cycles for Toki Tori, Mario Tennis and Crystalis), msxswan's (the PSG, patch 545) and zxswan's (patches 547, 548, 565, 569, 571, 576). Not done: the table itself - it is to be made again from profiles taken on the console with FRAMESKIP OFF in every plugin, the Game Boy ones too (Gio's choice), in a patch of its own. No code is changed; the nine plugins build with no warnings (patch 586)

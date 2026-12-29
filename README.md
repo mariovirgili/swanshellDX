@@ -110,7 +110,13 @@ on the microSD card.
     SC-3000 and Spectrum plugins it takes half the time it took: 4% of the
     console's, patches 513 and 514);
   - the profiler: frames a second, where the time goes, and **PROFILER
-    SAVE**, which writes the numbers to a `.pf` file to send in a report;
+    SAVE**, which writes the numbers to a `.pf` file to send in a report
+    (from patch 572 the Z80 plugins' file also names the instructions that
+    are still interpreted);
+  - OPTIONS > DYN LOAD (the Game Boy plugins; from patch 556 ggswan,
+    smsswan, sgswan and cvswan too): the code listed in a game's `.dyn`
+    file translated all AT START, or IN PLAY - a little at the start and
+    the rest while the frames wait;
   - ABOUT, with the plugin's patch number and a way back to the menu even
     when a game runs slowly.
 - START + Y1 (Y up) held: back to the menu.
@@ -213,6 +219,14 @@ pointers, the Color's palettes, where the routines' jumps land. On the model
 of the console those three scenes take 23%, 10% and 14% fewer cycles a frame
 than they did with patch 506; they have not been measured on the console
 again.
+
+Patches 543 and 577 to 585 went on from there: four times the room for
+translated code, no event at every line for an interrupt that a game asks
+for and never takes, the copies a game writes out instruction by
+instruction, the DMA's loops, the palette's data written through HL. By
+the model Toki Tori takes 21% fewer cycles a frame than with patch 578,
+Mario Tennis 16% fewer, and Crystalis in play 27% fewer than with patch
+581 (below, "New since patch 516").
 
 Both Game Boy plugins keep a `.dyn` file next to a game (below, "Translation
 kept between sessions"); OPTIONS > DYN LOAD says when its blocks are
@@ -348,6 +362,84 @@ Disk BASIC on it, copied as `/NILESWAN/SF7000.SF` (not included).
 <img src="docs/images/sf-bomber.png" alt="SC-3000: Bomber, from the disk" width="224">
 </p>
 
+### New since patch 516
+
+What patches 517 to 585 changed, plugin by plugin. Each patch has its entry,
+with what was measured, in the plugins'
+[changelog](src/ggswan/README.md#changelog). The cycles are those of the
+model of the console (below, "Measured, not guessed"), not frames a second
+counted on the console.
+
+- **The Z80 plugins.** `.dyn` files made on a PC without playing, read
+  from `/NILESWAN/DYN` (patch 554: the Game Gear, Master System, SG-1000,
+  ColecoVision and MSX plugins), and for the first four OPTIONS > DYN
+  LOAD, AT START or IN PLAY, as the Game Boy plugins have (patch 556). The
+  end of a block builds only the flags that the code it goes on to reads
+  (patch 524: 3 to 5% of a frame in five games, 1.5% in a sixth).
+  PROFILER SAVE names the instructions that are still interpreted (patch
+  572). Nine mends from an outside audit of the code (patch 560), and a
+  block that could run on for 32,767 cycles with no line started (patch
+  533).
+- **Game Gear, Master System.** Ayrton Senna's Super Monaco GP II no longer
+  crawls at its titles' picture of the helmet, which is two pictures shown
+  in turn for more colours: 195,000 → 43,900 cycles a frame, and the
+  colours are right (patches 549, 550). For games with an interrupt at
+  every line of the picture (OutRun, Super Monaco GP II in a race) the
+  line's routine is shorter and takes more of the lines without going back
+  to C (patches 541, 558, 559), the WonderSwan's own work for the scroll
+  splits is shorter (patch 551), and the Master System's squeezed picture
+  is stepped by the HBlank timer (patch 552: OutRun squeezed, 11 to 12%
+  fewer cycles a frame). Batman & Robin takes a quarter fewer cycles a
+  frame (patch 528), and GG Aleste 3's sound no longer goes through the C
+  helper (patch 530). A line interrupt turned on with the frame under way
+  came lines late (patch 534).
+- **SG-1000, ColecoVision.** The video chip's sprite bits are worked out
+  only for a game that looks at them (patch 518: Donkey Kong and
+  Burgertime 12 to 13% fewer cycles a frame, Star Force 32%). Three games'
+  loops are done in one go: Pitfall II's bytes to the video chip (patch
+  525, 12% fewer), Congo Bongo's delay (patch 526, 17%), Cabbage Patch
+  Kids' text (patch 527, 15%). With STRETCH, Popeye has its last rows
+  (patch 537).
+- **MSX.** The sound chip written with `OUT (C),r` and `OUTI` without the
+  C helper (patch 545: L'Abbaye des Morts 67,000 → 53,200, 41,700 → 26,300
+  and 31,600 → 15,800 cycles a frame in three stretches). On the console
+  an `OTIR` or a run of `OUTI` to the video chip counted its bytes wrong
+  (patch 561).
+- **ZX Spectrum.** Save states (patch 575). On the console the plugin ran
+  on what the program before it had left in two of its tables: Sabre Wulf
+  at 4 frames a second, Atic Atac at 2 (patch 570). Ultimate's games write
+  over their own code as they draw, and those instructions are now
+  translated, not interpreted (patches 565, 569, 571). A byte the picture
+  already has leaves its cell alone (patch 548: Atic Atac 44% fewer cycles
+  a frame, Jet Pac 45%), the beeper's samples go by runs (patch 547), and
+  the floating bus is read by a routine (patch 576: Arkanoid 252,000 →
+  161,600 cycles a frame). In the menu a Spectrum file is read for its
+  status line only once the selection has stayed on it for half a second
+  (patches 573, 574).
+- **Game Boy, Game Boy Color.** A wait for a line or for STAT is passed at
+  once when the loop runs from RAM too (patch 577: infinity.gb 513,400 →
+  237,700 cycles a frame). A STAT interrupt whose routine does nothing at
+  a line costs no blocks (gbswan, patch 540: G-ZERO). The `.dyn` no longer
+  leaves blocks out (gbswan, patch 538) and a `JR` to the next instruction
+  no longer ends a block (patch 539): Black Castle and Retroid paused to
+  translate at the same places every time they were started. Metal Gear
+  Solid's side panel no longer covers the borders and the menu (patch
+  567). Four mends from the audit, a HALT that stuck among them (patch
+  563), and a stack outside the RAM (patch 564).
+- **Game Boy Color.** Room for 1.7 MiB of translated code where there were
+  426 KiB (patch 543: Mario Tennis threw its translation away five times
+  in a minute). No event at every line for a STAT interrupt that a game
+  asks for and keeps masked (patch 582: Mario Tennis 12% fewer cycles a
+  frame). Copies written out instruction by instruction, and the Color's
+  DMA loops (patches 579, 580, 583, 584: Toki Tori 136,983 → 107,722
+  cycles a frame, 21% fewer). Crystalis in play 106,861 → 78,327 (27%
+  fewer, patches 582 and 583); the palette's data written through HL
+  (patch 585: Crystalis' opening, 1,049,351 → 699,169).
+- **The model of the console.** Its cycles were fitted to a bench of 182
+  loops timed on the console (patches 520 to 523).
+- **Menu.** A launch looks its file up by name once, not twice (patch
+  568).
+
 ## How the plugins are made fast
 
 The WonderSwan's V30MZ runs at 3.072 MHz; a Z80 at 3.58 MHz, and the Game
@@ -371,7 +463,10 @@ and runs the translation.
   the No-Intro sets, in its `SwanShellDX-dyn` zip ([misc/dyn](misc/dyn/README.md)).
   For the Z80 plugins `src/ggswan/host/z80dyn.py` makes them on a PC with
   the plugin's own translator; they go in a folder for each plugin
-  (`/NILESWAN/DYN/GG`, `SMS`, `SG`, `CV`, `MSX`).
+  (`/NILESWAN/DYN/GG`, `SMS`, `SG`, `CV`, `MSX`). OPTIONS > DYN LOAD says
+  when a file's blocks are translated: all AT START, or IN PLAY - the
+  first ones at the start and the others one a frame, while the game has
+  time to spare.
 - **The hardware where the game waits on it.** Loops that wait for the video
   chip's status or a timer are recognised and their time passed at once, with
   the cycles counted exactly. Copies and fills of video memory are done in
@@ -385,13 +480,15 @@ and runs the translation.
   that counts its real costs (fetch, wait states, jumps), and checked by
   running each game with the recompiler and with a plain interpreter side by
   side, comparing memory and screens. Proposals that measured slower, or no
-  faster, were left out.
+  faster, were left out. The model's cycles were fitted to the console's
+  own: a bench of 182 loops of instructions, timed there (patches 520 to
+  523).
 - **The V30MZ's small costs.** A jump to an odd address takes it a cycle
   more than one to an even address, and a conditional jump that does not
   reach is assembled, without a word, as two. The Color plugin's hand-written
   routines are laid out from where the jumps of real games were counted to
   land, and their busiest tests reach in one jump (patch 515: 1 to 2% of a
-  frame).
+  frame); the other plugins' routines followed (patches 519 and 544).
 - **Test modes** for finding a problem: the recompiler without links, without
   fast paths, or checking every block against the interpreter.
 
@@ -450,6 +547,9 @@ second (the Spectrum at 50). The Game Boy Color's rows are of games
 compiled ahead of time with patch 500 (Wario Land 3: patch 493), the same
 screen and frame skip, one profile each (Wario Land 3: four, two a run); the
 Color plugin's patches since then, 501 to 515, are not in them.
+
+The table has not been made again since: what the later patches gained -
+those of "New since patch 516", above, among them - is not in it.
 
 | Plugin | Game | Frames a second |
 |---|---|---|
