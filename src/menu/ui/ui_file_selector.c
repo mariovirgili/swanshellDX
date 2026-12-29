@@ -783,6 +783,22 @@ static bool zx_status_text(const char __far *ext, char *buf, uint16_t buf_len) {
     return true;
 }
 
+// zxswan's files: what one is for is read from the file itself - for a
+// tape all of it, to see whose loader it has - and with the usual wait of
+// a tenth of a second the list stopped at each of them while going
+// through a folder (Gio). Asked only when the selection has stayed on the
+// file for a second (75 frames).
+#define ZX_STATUS_DELAY 75
+static uint16_t ui_file_selector_status_delay(struct ui_selector_config *config, uint16_t idx) {
+    file_selector_entry_t __far *fno = ui_file_selector_open_fno(idx);
+    if ((fno->fno.fattrib & AM_DIR) || !FILE_SELECTOR_ENTRY_HAS_EXTENSION(fno))
+        return 0;
+    const char __far *ext = FILE_SELECTOR_ENTRY_GET_EXTENSION(fno);
+    if (!strcasecmp(ext, s_file_ext_sna) || !strcasecmp(ext, s_file_ext_z80) || !strcasecmp(ext, s_file_ext_tap))
+        return ZX_STATUS_DELAY;
+    return 0;
+}
+
 static bool ui_file_selector_status_text(struct ui_selector_config *config, uint16_t idx, char *buf, uint16_t buf_len) {
     file_selector_entry_t __far *fno = ui_file_selector_open_fno(idx);
     if ((fno->fno.fattrib & AM_DIR) || !FILE_SELECTOR_ENTRY_HAS_EXTENSION(fno))
@@ -1602,6 +1618,7 @@ rescan_directory:
     ui_icons_recover();
     config.draw = ui_file_selector_draw;
     config.status_text = ui_file_selector_status_text;
+    config.status_delay = ui_file_selector_status_delay;
     config.idle = ui_file_selector_idle;
     config.key_mask = WS_KEY_A | WS_KEY_B | WS_KEY_START | KEY_ALEFT | KEY_ARIGHT | KEY_ADOWN;
     // a game picture shown behind the list: back to the wallpaper

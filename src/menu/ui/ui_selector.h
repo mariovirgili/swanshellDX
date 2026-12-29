@@ -45,6 +45,12 @@ typedef struct ui_selector_config {
     /// selection last changed (1, 2, ...). Return true if the background
     /// changed: every row of the page is then redrawn.
     bool (*idle)(struct ui_selector_config *config, uint16_t idx, uint16_t ticks);
+    /// Optional: how many frames the selection must stay on entry idx
+    /// before status_text() is asked for it, for an entry whose details
+    /// cost more to get than the usual short wait allows (0: the usual
+    /// wait). Asked when the selection gets to the entry; must not read
+    /// the storage card.
+    uint16_t (*status_delay)(struct ui_selector_config *config, uint16_t idx);
 } ui_selector_config_t;
 
 #define UI_SELECTOR_RELOAD_REQUESTED 0x4001

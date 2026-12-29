@@ -136,11 +136,21 @@ static void ui_selector_draw_statusbar(const char __far *text, const char __far 
 // Frames the selection must stay on an entry before status_text() is asked
 // (avoids storage card reads while scrolling quickly through the list).
 #define STATUS_TEXT_DELAY 10
+// ...or the wait the list asks for that entry (status_delay)
+static uint16_t ui_selector_status_delay(ui_selector_config_t *config) {
+    if (config->status_delay != NULL && config->offset < config->count) {
+        uint16_t d = config->status_delay(config, config->offset);
+        if (d)
+            return d;
+    }
+    return STATUS_TEXT_DELAY;
+}
 
 uint16_t ui_selector(ui_selector_config_t *config) {
     char sbuf[33];
     char status_buf[48];
     uint16_t status_ticks = 0;
+    uint16_t status_delay = ui_selector_status_delay(config);
     bool status_custom = false;
     uint16_t prev_offset = 0xFFFF;
     uint16_t scroll_ticks = 0;
@@ -183,6 +193,7 @@ uint16_t ui_selector(ui_selector_config_t *config) {
     while (true) {
         if (prev_offset != config->offset) {
             status_ticks = 0;
+            status_delay = ui_selector_status_delay(config);
             idle_ticks = 0;
             if ((settings.accent_color_high & SETTING_THEME_SCROLL_LONG_NAMES) && scroll_ticks > SCROLL_TICKS_MIN)
                 prev_row_dirty = true; // its name was scrolled: redraw from the start
@@ -228,7 +239,7 @@ uint16_t ui_selector(ui_selector_config_t *config) {
             return UI_SELECTOR_RELOAD_REQUESTED;
 
         // Selection settled: ask for entry details for the status bar
-        if (config->status_text != NULL && status_ticks < STATUS_TEXT_DELAY && ++status_ticks == STATUS_TEXT_DELAY) {
+        if (config->status_text != NULL && status_ticks < status_delay && ++status_ticks == status_delay) {
             if (config->offset < config->count
                 && config->status_text(config, config->offset, status_buf, sizeof(status_buf))) {
                 ui_selector_draw_statusbar(status_buf, config->info_str);
