@@ -35,12 +35,14 @@ uint8_t ZXFAR *zx_mem;
 static const uint8_t ZXFAR *zx_rom;
 
 // the current slice of z80_run: its start in the frame and its length
-static uint32_t slice_start;
-static int32_t slice_len;
+// (not static from patch 576: the recompiler's routine for the floating
+// bus works the time out from them as zx_now does, drc_rt.c put_zxfb)
+uint32_t zx_slice_start;
+int32_t zx_slice_len;
 
 uint32_t zx_now(void) {
     int32_t left = gg_cpu_left ? gg_cpu_left() : z80.cycles;
-    return slice_start + (uint32_t) (slice_len - left);
+    return zx_slice_start + (uint32_t) (zx_slice_len - left);
 }
 
 __attribute__((weak)) void zx_platform_screen_write(uint16_t a) {
@@ -194,14 +196,14 @@ void z80_out(z80_port_t port, uint8_t v) {
 static void run_to(uint32_t t) {
     if (t <= zx.frame_t)
         return;
-    slice_start = zx.frame_t;
-    slice_len = (int32_t) (t - zx.frame_t);
+    zx_slice_start = zx.frame_t;
+    zx_slice_len = (int32_t) (t - zx.frame_t);
     zx_e2 = (uint16_t) (t >> 1);
     // (z80_run returns the cycles left: 0 or less, the last instruction's
     // overrun, carried on)
-    int32_t left = gg_cpu_run(slice_len);
+    int32_t left = gg_cpu_run(zx_slice_len);
     zx.frame_t = (uint32_t) ((int32_t) t - left);
-    slice_len = 0;
+    zx_slice_len = 0;
     z80.cycles = 0;
 }
 

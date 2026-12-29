@@ -291,6 +291,7 @@ typedef struct {
     uint16_t cls_off;      // routine for a VRAM byte outside tile data (0: inline)
     uint8_t pad_in;        // IN from 00h and C0h-FFh: drc_state_t keys_in (0: helper)
     uint16_t vcnt_off;     // routine for IN A,(7Eh) (drc_emit_vcnt_stub; 0: helper)
+    uint16_t zxfb_off;     // zxswan: routine for a read of the floating bus (drc_rt.c put_zxfb; 0: helper)
     uint16_t map1_off;     // routines for a bank change of slot 1 (FFFE) and
     uint16_t map2_off;     // slot 2 (FFFF), [val] the bank (0: the helper)
     uint8_t psg_queue;     // OUT (n),A to the PSG: queued in drc_state_t

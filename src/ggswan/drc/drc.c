@@ -6161,9 +6161,27 @@ static int emit1(int i) {
                 clobber(live);
                 B(0x80); B(0xE4); B(0x01);                      // and ah, 1 (C)
                 B(0x50);                                        // push ax
+                uint8_t *fb_have = 0;
+                if (env->zxfb_off) {
+                    // (patch 576) the floating bus - C odd and its bit 5
+                    // set, zx.c z80_in - by the routine in the stubs,
+                    // which works out the ULA's byte as z80_in does and
+                    // calls nothing: Arkanoid's sound routine reads it
+                    // 90 times a frame (84AEh), each the helper's 600
+                    // cycles before. Carry from it: not now (the cycles
+                    // are being counted another way: the helper)
+                    B(0x88); B(0xC8);                           // mov al, cl
+                    B(0x24); B(0x21);                           // and al, 21h
+                    B(0x3C); B(0x21);                           // cmp al, 21h
+                    uint8_t *fb_no = jcc8(0x75);                // jne the helper
+                    call_near(env->zxfb_off);
+                    fb_have = jcc8(0x73);                       // jnc have
+                    land8(fb_no);
+                }
                 B(0x89); B(0x0E); W(SA(arg));                   // mov [arg], cx
                 helper(DRC_H_IN);
                 B(0xA0); W(SA(val));                            // mov al, [val]
+                if (fb_have) land8(fb_have);
                 if (dst) { B(0x88); B(0xC0 | dst); }            // mov r, al
                 B(0x84); B(0xC0);                               // test al, al
                 B(0x9F);                                        // lahf (S Z P: as the Z80's)

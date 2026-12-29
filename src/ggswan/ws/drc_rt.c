@@ -67,6 +67,7 @@ uint16_t drc_entry[2];   // far pointer used by drc_enter: offset, segment
 #define STUB_HCALL  0x0730   // helpers called without leaving the block
 #define STUB_LINE   0x0780   // the exits' common part, the line routine
 #define STUB_CTL    0x0920   // OUT (BFh),A
+#define STUB_ZXFB   STUB_CTL // zxswan: a read of the floating bus (put_zxfb; no SG-1000 build calls CTL's)
 #define STUB_MAP    0x0B80   // a bank change of slot 1 or 2 (put_map)
 #ifdef GGSWAN_SG1000
 #define STUB_VCNT   0x0BF8   // IN A,(7Eh) (drc_emit_vcnt_stub)
@@ -1601,6 +1602,63 @@ void drc_rt_known_starts(uint8_t on) {
 #ifdef GGSWAN_SG1000
 static uint16_t sg_at[6];   // (the offsets of drc_emit_sg_stubs' routines)
 #endif
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+/*
+ * zxswan (patch 576): IN r,(C) from the floating bus, for translated code
+ * (drc.c, the call's place): AL the byte the ULA is fetching at this
+ * T-state, FFh when it fetches none, carry clear; carry set: not worked
+ * out here (the block's cycles are being counted from another start
+ * after a write over code: drc_cycles_left's "remapped"), the helper
+ * then. The same sums as zx.c's zx_now and floating_bus with
+ * drc_cycles_left inside a block, in the registers translated code has
+ * free (AX - A is on the stack there - SI, DI; BX, CX, DX kept; DS the
+ * C data, ES the Spectrum's memory):
+ *   t = zx_slice_start + zx_slice_len - z80.cycles + block_start
+ *       - drc_st.cycles, less the 14,336 T-states before the picture;
+ *   out of 0-43,007 (192 lines of 224): FFh;
+ *   line = t / 224, x = t % 224 (one DIV by the byte at the routine's
+ *   end); x from 128 on, or the second half of its 8 T-states: FFh;
+ *   else the bitmap's byte or the attribute's (x's bit 0) of column
+ *   (x >> 2) | ((x >> 1) & 1).
+ * Written with the assembler (182 bytes) and kept as its bytes; the ten
+ * addresses are put in below. It was the helper each time: the stub,
+ * drc_helper, z80_in and floating_bus in C with two 32-bit divisions,
+ * 600 cycles for Arkanoid's sound routine 90 times a frame (84AEh).
+ */
+static int16_t block_start;
+static uint8_t remapped;
+static void put_zxfb(uint8_t *p) {
+    static const uint8_t __far code[] = {
+        0x80, 0x3E, 0x00, 0x00, 0x00, 0x74, 0x03, 0xE9, 0xA9, 0x00, 0x8B, 0x36, 0x00, 0x00, 0x8B, 0x3E,
+        0x00, 0x00, 0x03, 0x36, 0x00, 0x00, 0x13, 0x3E, 0x00, 0x00, 0x2B, 0x36, 0x00, 0x00, 0x1B, 0x3E,
+        0x00, 0x00, 0xA1, 0x00, 0x00, 0x01, 0xC6, 0x83, 0xD7, 0x00, 0x09, 0xC0, 0x79, 0x01, 0x4F, 0xA1,
+        0x00, 0x00, 0x29, 0xC6, 0x83, 0xDF, 0x00, 0x09, 0xC0, 0x79, 0x01, 0x47, 0x81, 0xEE, 0x00, 0x38,
+        0x83, 0xDF, 0x00, 0x75, 0x6A, 0x81, 0xFE, 0x00, 0xA8, 0x73, 0x64, 0x89, 0xF0, 0x2E, 0xF6, 0x36,
+        0x00, 0x00, 0x80, 0xFC, 0x80, 0x73, 0x58, 0xF6, 0xC4, 0x04, 0x75, 0x53, 0x89, 0xC6, 0x88, 0xE0,
+        0x30, 0xE4, 0x89, 0xC7, 0xC1, 0xE8, 0x02, 0xD1, 0xEF, 0x83, 0xE7, 0x01, 0x09, 0xC7, 0x89, 0xF0,
+        0xF6, 0xC4, 0x01, 0x75, 0x28, 0x30, 0xE4, 0x89, 0xC6, 0x83, 0xE6, 0x38, 0xC1, 0xE6, 0x02, 0x09,
+        0xF7, 0x89, 0xC6, 0x81, 0xE6, 0xC0, 0x00, 0xC1, 0xE6, 0x05, 0x09, 0xF7, 0x24, 0x07, 0x88, 0xC4,
+        0x30, 0xC0, 0x09, 0xC7, 0x81, 0xCF, 0x00, 0x40, 0x26, 0x8A, 0x05, 0xF8, 0xC3, 0x30, 0xE4, 0x24,
+        0xF8, 0xC1, 0xE0, 0x02, 0x01, 0xC7, 0x81, 0xC7, 0x00, 0x58, 0x26, 0x8A, 0x05, 0xF8, 0xC3, 0xB0,
+        0xFF, 0xF8, 0xC3, 0xF9, 0xC3, 0xE0,
+    };
+    _Static_assert(sizeof(code) == 0xB6, "put_zxfb");
+    _fmemcpy(p, code, sizeof(code));
+#define ZXFB_W(off, v) do { uint16_t w_ = (uint16_t) (v); p[off] = (uint8_t) w_; p[(off) + 1] = (uint8_t) (w_ >> 8); } while (0)
+    ZXFB_W(0x02, (uint16_t) &remapped);              // cmp byte [remapped], 0
+    ZXFB_W(0x0C, (uint16_t) &zx_slice_start);        // mov si, [..] / mov di, [.. + 2]
+    ZXFB_W(0x10, (uint16_t) &zx_slice_start + 2);
+    ZXFB_W(0x14, (uint16_t) &zx_slice_len);          // add si, [..] / adc di, [.. + 2]
+    ZXFB_W(0x18, (uint16_t) &zx_slice_len + 2);
+    ZXFB_W(0x1C, (uint16_t) &z80.cycles);            // sub si, [..] / sbb di, [.. + 2]
+    ZXFB_W(0x20, (uint16_t) &z80.cycles + 2);
+    ZXFB_W(0x23, (uint16_t) &block_start);           // mov ax, [block_start]: + its sign's word
+    ZXFB_W(0x30, (uint16_t) &drc_st.cycles);         // mov ax, [cycles]: - its sign's word
+    ZXFB_W(0x50, STUB_ZXFB + 0xB5);                  // div byte cs:[the 224 at the end]
+#undef ZXFB_W
+}
+#endif
+
 void drc_rt_init(uint16_t bank) {
     code_bank = bank;
 #ifdef GGSWAN_HOST
@@ -1733,6 +1791,9 @@ void drc_rt_init(uint16_t bank) {
     env.sf_vbank = SF_VRAM_BANK;
 #endif
     sf_cmap = sf_cmap_ptr;
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    env.zxfb_off = drc_no_fast ? 0 : STUB_ZXFB;
+#endif
     // (nothing seen written yet. Patch 570: the PSRAM in the RAM window
     // said here. This runs before video_init, which is where the window
     // is put on the PSRAM for good - main() has it on the cartridge's
@@ -1974,6 +2035,9 @@ void drc_rt_init(uint16_t bank) {
             (void) ls;
 #endif
         }
+#endif
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+        put_zxfb(stub + STUB_ZXFB);
 #endif
         code_write(0, stub, CACHE_START);
     }

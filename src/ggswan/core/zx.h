@@ -42,6 +42,8 @@ extern zx_t zx;
 // the end of the CPU's slice running, in T-states / 2 (the recompiler's
 // OUT (FEh),A: the beeper's T-state, drc.c)
 extern uint16_t zx_e2;
+extern uint32_t zx_slice_start;   // (zx.c: the slice being run, for zx_now)
+extern int32_t zx_slice_len;
 // the Z80's 64 KiB: 0000h-3FFFh the ROM (writes ignored), 4000h-FFFFh RAM
 extern uint8_t ZXFAR *zx_mem;
 
