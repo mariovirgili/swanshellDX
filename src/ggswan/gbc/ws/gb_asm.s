@@ -1315,6 +1315,43 @@ ev_m0:
  * byte for a tile below 128: the 8800h numbering); gbc_dma_m1: bytes as
  * the attributes (the entry's high byte, its bit 0 kept)
  */
+// (a row of a pattern: the pair of bytes, and the solid layer, gb_video.c:
+// plane 3 = NOT (plane 0 OR plane 1))
+.macro DMA_PAT_ROW
+    movsw
+    ss mov ax, [di - 2]
+    or al, ah
+    not al
+    ss mov [di + 1], al
+    add di, 2
+.endm
+// (an entry of gbc_dma_c0, of gbc_dma_c1: to \out when it would change)
+.macro DMA_C0_ENT out
+    lodsb
+    mov ah, es:[di + 1]
+    and ah, 0xFE
+    cmp al, 0x80
+    jae 0f
+    or ah, bh
+0:
+    cmp ax, es:[di]
+    jne \out
+    add di, 2
+.endm
+.macro DMA_C1_ENT out
+    lodsb
+    or bl, al
+    and bh, al
+    mov ah, al
+    and ax, 0x0867
+    shl ax, 1                   // AL: palette, flips; AH: the bank, bit 4
+    shl ah, 1
+    or al, ah
+    xor al, es:[di + 1]
+    test al, 0xFE               // (the tile's bit 8 is not this bank's)
+    jnz \out
+    add di, 2
+.endm
     AT_ODD
     .global gbc_dma_pat
 gbc_dma_pat:
@@ -1332,15 +1369,25 @@ gbc_dma_pat:
     push ss
     pop es
     cld
+    // (patch 580: four rows to a LOOP, the odd ones first - LOOP is 5 of
+    // a row's 17 cycles, and Toki Tori sends 100 patterns a frame)
+    mov dx, cx
+    and cx, 3
+    jz 2f
 1:
-    movsw
-    // (the solid layer, gb_video.c: plane 3 = NOT (plane 0 OR plane 1))
-    ss mov ax, [di - 2]
-    or al, ah
-    not al
-    ss mov [di + 1], al
-    add di, 2
+    DMA_PAT_ROW
     loop 1b
+2:
+    mov cx, dx
+    shr cx, 2
+    jz 9f
+3:
+    DMA_PAT_ROW
+    DMA_PAT_ROW
+    DMA_PAT_ROW
+    DMA_PAT_ROW
+    loop 3b
+9:
     pop di
     pop es
     pop si
@@ -1398,18 +1445,26 @@ gbc_dma_c0:
     push ss
     pop es
     cld
+    // (patch 580: four entries to a LOOP, the odd ones first, in the
+    // order they come - Toki Tori and Crystalis send their whole screen
+    // every frame, and it is here that it is found unchanged)
+    mov dx, cx
+    and cx, 3
+    jz 2f
 1:
-    lodsb
-    mov ah, es:[di + 1]
-    and ah, 0xFE
-    cmp al, 0x80
-    jae 2f
-    or ah, bh
-2:
-    cmp ax, es:[di]
-    jne 8f
-    add di, 2
+    DMA_C0_ENT 8f
     loop 1b
+2:
+    mov cx, dx
+    shr cx, 2
+    jz 7f
+3:
+    DMA_C0_ENT 8f
+    DMA_C0_ENT 8f
+    DMA_C0_ENT 8f
+    DMA_C0_ENT 8f
+    loop 3b
+7:
     xor ax, ax
     jmp 9f
 8:
@@ -1438,20 +1493,24 @@ gbc_dma_c1:
     pop es
     cld
     mov bx, 0xFF00              // (patch 499: the bytes gone through, or-ed in BL and and-ed in BH - their priority bit, gbv_pri_or)
+    // (patch 580: four entries to a LOOP, as gbc_dma_c0)
+    mov dx, cx
+    and cx, 3
+    jz 2f
 1:
-    lodsb
-    or bl, al
-    and bh, al
-    mov ah, al
-    and ax, 0x0867
-    shl ax, 1                   // AL: palette, flips; AH: the bank, bit 4
-    shl ah, 1
-    or al, ah
-    xor al, es:[di + 1]
-    test al, 0xFE               // (the tile's bit 8 is not this bank's)
-    jnz 8f
-    add di, 2
+    DMA_C1_ENT 8f
     loop 1b
+2:
+    mov cx, dx
+    shr cx, 2
+    jz 7f
+3:
+    DMA_C1_ENT 8f
+    DMA_C1_ENT 8f
+    DMA_C1_ENT 8f
+    DMA_C1_ENT 8f
+    loop 3b
+7:
     xor ax, ax
     jmp 9f
 8:
