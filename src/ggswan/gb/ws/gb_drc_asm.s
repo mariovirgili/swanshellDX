@@ -430,6 +430,11 @@ s_exit_top:
     je .Ls_exit_halt
 .Ls_exit_slow_j:
     jmp s_exit_slow
+// (patch 582: .Ls_exit_m0's look at IF, out of its way)
+.Ls_exit_m0_chk:
+    test byte ptr [0x9F0F], 2
+    jz .Ls_exit_m0_go
+    jmp .Ls_exit_evc
 // An event that is mode 0's interrupt at a line's end and nothing else
 // (gbf_m0_ev, gbf_m0_pos and gbf_m0_lim: gb_asm.s, sched_any), not the
 // picture's last line's: done here - the interrupt asked for, the next event a line
@@ -441,6 +446,12 @@ s_exit_top:
 // (Here, for the jumps to and from it to be short ones.)
     AT_EVEN
 .Ls_exit_m0:
+    // (patch 582) not enabled in IE: if its request is still there from
+    // a line before, the long way, which then leaves STAT's events out
+    // (gb_asm.s, sched_any) - no line's event after this one
+    test byte ptr [0x9FFF], 2
+    jz .Ls_exit_m0_chk
+.Ls_exit_m0_go:
     mov si, [gbf_ev_pos]
     cmp si, [gbf_m0_pos]
     jne .Ls_exit_evc

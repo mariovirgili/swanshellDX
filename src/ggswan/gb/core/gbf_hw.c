@@ -45,6 +45,7 @@ uint8_t gbf_vbl_done;           // this frame's vertical blank was begun
 // is mode 0's interrupt at a line's end and nothing else; cleared here
 // wherever what it rests on changes and sched_any is not come to)
 uint8_t gbf_m0_ev;
+uint8_t gbf_stat_off;       // (patch 582) the last schedule left STAT's events out (STAT_MASKED below; gb_asm.s sets it too)
 uint16_t gbf_m0_pos, gbf_m0_lim;
 #define M0_EV_OFF() (gbf_m0_ev = 0)
 #else
@@ -148,6 +149,16 @@ uint16_t gbf_stat_done;         // the frame's cycle up to which the STAT interr
 uint8_t gbf_sched_asm(void);
 #endif
 
+// (patch 582) STAT's interrupt asked for already (IF's bit 1) and not
+// enabled (IE's): whatever its signal does cannot be seen - the bit is
+// set as it is - until IF or IE is written. No event is made for it then
+// (schedule, and gb_asm.s's; gbf_stat_off says so), and the write that
+// ends it brings them back (stat_wake). Crystalis has mode 0's interrupt
+// chosen in STAT and not in IE: an event at every line, 141 a frame, each
+// a way out of the translated code and back to set a bit that was set,
+// and its copies and its wait for the vertical blank cut at every line.
+#define STAT_MASKED() ((gb_io[GB_IF] & GB_INT_STAT) && !(gb_ie & GB_INT_STAT))
+
 // the next event after now
 static void schedule(void) {
 #ifdef GB_WS
@@ -163,7 +174,9 @@ static void schedule(void) {
         // 2, and mode 0 after the vertical blank), the vertical blank's
         // second cycle (modes 1 and 2), LYC's line
         uint8_t stat = gb_io[GB_STAT];
-        if (stat & 0x78) {
+        if ((stat & 0x78) && STAT_MASKED()) {
+            gbf_stat_off = 1;
+        } else if (stat & 0x78) {
             // (from the last cycle the signal was looked at, not from now:
             // the recompiled code runs a block to its end, past an event's
             // cycle, and a rise between that cycle and now would not be
@@ -234,6 +247,15 @@ static void schedule(void) {
 static void sync(void) {
     timer_sync();
     serial_sync();
+    schedule();
+}
+
+// (patch 582) IF or IE written with STAT's events left out, and its
+// request no longer pending and masked: they are wanted again, from now -
+// what the signal did until now went to a request already there
+static void stat_wake(void) {
+    gbf_stat_off = 0;
+    stat_done = POS();
     schedule();
 }
 
@@ -412,6 +434,7 @@ void gbf_io_write(uint8_t r, uint8_t v) {
         break;
     case GB_IF:
         gb_io[r] = v & 0x1F;
+        if (gbf_stat_off && !STAT_MASKED()) stat_wake();
         break;
     case GB_LCDC:
         gbv_reg(r, v);
@@ -564,7 +587,10 @@ void gbf_write(uint16_t a, uint8_t v) {
         if (a < 0xFE00) {
             gb_wram[a & 0x1FFF] = v;
         } else if (a >= 0xFF80) {
-            if (a == 0xFFFF) gb_ie = v;
+            if (a == 0xFFFF) {
+                gb_ie = v;
+                if (gbf_stat_off && !STAT_MASKED()) stat_wake();
+            }
             else gb_hram[a - 0xFF80] = v;
         } else if (a >= 0xFF00) {
             gbf_io_write(a & 0xFF, v);

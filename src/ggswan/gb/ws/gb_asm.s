@@ -716,6 +716,13 @@ gbf_sched_asm:
     je 1f
     IA16_RET
 1:
+    // (patch 582: STAT's request pending and not enabled - none of its
+    // events, gbf_hw.c's STAT_MASKED; the general way leaves them out)
+    test byte ptr [0x9F0F], 2
+    jz 3f
+    test byte ptr [0x9FFF], 2
+    jz sched_any
+3:
     // the commonest case by itself: the LCD on, LYC's interrupt the only
     // one of STAT's asked for, the timer off
     mov al, [0x9F41]
@@ -782,6 +789,18 @@ sched_any:
     mov di, VBL_MC
 1:
     mov al, [0x9F41]                 // STAT
+    // (patch 582: as above - and no event is mode 0's for the
+    // recompiler's routines)
+    test byte ptr [0x9F0F], 2
+    jz 2f
+    test byte ptr [0x9FFF], 2
+    jnz 2f
+    test al, 0x78
+    jz 2f
+    mov byte ptr [gbf_m0_ev], 0
+    mov byte ptr [gbf_stat_off], 1
+    jmp sched_timer
+2:
     test al, 0x78
     jnz 1f
     jmp sched_timer
