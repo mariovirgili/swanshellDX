@@ -3464,6 +3464,25 @@ uint16_t scan_pc, scan_tl1, scan_cdir[3];
 // out, and what does not fit is the interpreter's: GB-AOT.md)
 uint16_t scan_min = 6;
 uint8_t scan_total, scan_anyk, scan_cok, scan_ccls[3];
+// (patch 579) What scan_total may come to before the block ends: 90, or
+// SCAN_LIM_RUN for a block that starts in a run of the copies s_unr_* does
+// at once (gb_asm.s, gbd_scan_fast, reads it too)
+#define SCAN_LIM 90
+#define SCAN_LIM_RUN 160
+uint8_t scan_lim = SCAN_LIM;
+// 1 when pc is in a run of LD A, (HL+) / LD (DE), A / INC E (or (BC) / INC
+// C) with four of them whole from there on: at its first, second or third
+// byte
+__attribute__((noinline)) static uint8_t unr_run_at(uint16_t pc) {
+    for (uint8_t p = 0; p < 3; p++) {
+        uint8_t o2 = rb(pc + p + 1), o3 = rb(pc + p + 2), r = 1;
+        if (rb(pc + p) != 0x2A || !((o2 == 0x12 && o3 == 0x1C) || (o2 == 0x02 && o3 == 0x0C))) continue;
+        if ((p >= 1 && rb(pc + p - 1) != o3) || (p == 2 && rb(pc) != o2)) continue;
+        while (r < 4 && rb(pc + p + 3 * r) == 0x2A && rb(pc + p + 3 * r + 1) == o2 && rb(pc + p + 3 * r + 2) == o3) r++;
+        if (r == 4) return 1;
+    }
+    return 0;
+}
 void gbd_scan_live(void);       // (gb_asm.s: i_live from i_fa, last to first)
 #define i_fa ((uint8_t*) 0xFDD8)
 #define fa i_fa
@@ -3485,7 +3504,15 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
     if (edge && tl1 > (uint16_t) (0x3FFD - pc)) tl1 = pc < 0x3FFD ? 0x3FFD - pc : 0;
     scan_tl1 = tl1;
     scan_min = drc_aot == 2 ? 1 : 6;
-    while (n_ins < MAXI && total < 90) {
+    // (patch 579) Toki Tori's copies are 127 of those written out, come
+    // into at a place worked out. A triplet weighs 11 in the total, so a
+    // block held 8 of them and each call of s_unr_* did 7 or 8 bytes: 153
+    // calls a frame, 255 cycles each, 224 of them the same whatever the
+    // bytes. Such a block now goes on to MAXI instructions, 13 of them
+    // and one instruction more: 67 cycles of the Game Boy at most, where
+    // 15 PUSH in a row were 60 already.
+    scan_lim = !in_ram && pc < 0x7FF0 && unr_run_at(pc) ? SCAN_LIM_RUN : SCAN_LIM;
+    while (n_ins < MAXI && total < scan_lim) {
         if (edge && pc >= 0x3FFD && n_ins) break;
         if (!after_ei) {
             scan_pc = pc;
@@ -3510,7 +3537,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                 scan_cok = 1;
                 continue;
             }
-            if (!(n_ins < MAXI && total < 90)) break;
+            if (!(n_ins < MAXI && total < scan_lim)) break;
         }
         uint8_t op, cb;
         {

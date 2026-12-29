@@ -515,7 +515,7 @@ gbd_scan_fast:
 scf_loop:
     cmp di, 40
     jae scf_slow
-    cmp cl, 90
+    cmp cl, [scan_lim]          // (90, or more in a run of copies: gb_drc.c, patch 579)
     jae scf_slow
     mov bx, si
     sub bx, [tbase]

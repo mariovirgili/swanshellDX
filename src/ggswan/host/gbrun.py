@@ -623,6 +623,13 @@ if CYCLES:
         if 0x50000 <= addr < 0xD0000:
             if (addr & 0xFFFF) >= stubs_n: return 'translated code'
             i = bisect.bisect_right(stub_at, addr & 0xFFFF) - 1
+            # (and the label inside it, when it is not the routine's own:
+            # the copy loops' copy_k, copy_movs and copy_do come after
+            # s_skip_mode's label and before the next s_ one, and were
+            # counted as s_skip_mode - Toki Tori's 17% and Crystalis's
+            # 11% "in s_skip_mode" were their copies, patch 579)
+            j = bisect.bisect_right(alab_at, addr & 0xFFFF) - 1
+            if j >= 0 and alab_names[j] != stub_names[i]: return 'routine ' + stub_names[i] + '/' + alab_names[j]
             return 'routine ' + stub_names[i]
         i = bisect.bisect_right(starts, addr) - 1
         if i >= 0 and funcs[i][0] <= addr < funcs[i][1]: return funcs[i][2]
@@ -659,7 +666,12 @@ if CYCLES:
     HOT = bool(os.environ.get('GBRUN_HOT'))     # GBRUN_HOT=1: the blocks most cycles are spent in
     hot = collections.Counter(); hcnt = collections.Counter()
     FUNC = os.environ.get('GBRUN_FUNC')     # GBRUN_FUNC=name: that function's instructions by cycles
-    if FUNC in stub_names: FUNC = 'routine ' + FUNC      # (or a routine of gb_drc_asm.s, by its label)
+    FUNC_P = FUNC_S = None
+    if FUNC in stub_names:
+        # (or a routine of gb_drc_asm.s, by its label: all of it, the labels inside too)
+        FUNC = 'routine ' + FUNC; FUNC_P = FUNC + '/'
+    elif FUNC in alab_names:
+        FUNC_S = '/' + FUNC     # (or the part of a routine after a label inside it)
     # GBRUN_CALLS=1: every function of the plugin by its cycles (its own, not its callees') and the times it is entered, from GBRUN_PROF_FROM
     CALLS = collections.Counter() if os.environ.get('GBRUN_CALLS') else None
     fstart = set(starts)
@@ -747,7 +759,9 @@ if CYCLES:
                 LJ.setdefault(key, [0, 0])[0] += 1
                 lj_prev[0] = addr; lj_prev[1] = key
         if w == 'translated code' and HOT: hot[addr] += c; hcnt[addr] += 1
-        if w == FUNC: fhot[addr] += c; fcnt[addr] += 1
+        if FUNC is not None and (w == FUNC or (FUNC_P is not None and w.startswith(FUNC_P))
+                                 or (FUNC_S is not None and w.endswith(FUNC_S))):
+            fhot[addr] += c; fcnt[addr] += 1
         if CALLS is not None and addr in fstart: CALLS[w] += 1
         if cyc[0] >= cyc[1]: uc.emu_stop()
     if not HW_FROM: uc.hook_add(UC_HOOK_CODE, h_cyc)
