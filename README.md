@@ -260,6 +260,8 @@ at once. It needs the Spectrum's 16 KiB ROM, your own, copied as
   none), chosen in OPTIONS or on the keyboard; B is SPACE.
 - **A Spectrum keyboard on the screen** (START + Y2 (Y right)), with CAPS
   SHIFT, SYMBOL SHIFT and BREAK.
+- Save states as the other plugins' (START + A, START + B, the menu's
+  STATES), in a `.st0` next to the snapshot or tape.
 - The beeper's sound, the screen's attributes and the "floating bus" some
   games read.
 - The menu's status bar tells, for a `.sna`, `.z80` or `.tap`, which Spectrum

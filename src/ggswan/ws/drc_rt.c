@@ -112,6 +112,9 @@ uint16_t drc_entry[2];   // far pointer used by drc_enter: offset, segment
 #define L0_MASK     (L0_SIZE - 8)
 #define L0_ENTRY(pc) (L0_ADDR + (((pc) << 3) & L0_MASK))
 #define BUF_SIZE    0x1900
+#ifdef GGSWAN_ZX
+_Static_assert(BUF_ADDR == ZX_ST_BUF_ADDR && BUF_SIZE >= 512, "zxswan: the state's piece is the translator's buffer");
+#endif
 
 /*
  * Block table: hash of (Z80 address, ROM bank) -> code offset, 8192

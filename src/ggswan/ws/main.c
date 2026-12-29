@@ -4253,8 +4253,9 @@ static __attribute__((unused)) void stats_toggle(void) {
 
 // (a state kept and brought back, below. Not sfswan: the code for it is
 // there - ST_PARTS 3, st_src - and was not finished: its stack is under 4
-// KiB, the first try ran over it, and Gio can do without)
-#if !defined(GGSWAN_HOST) && !defined(GGSWAN_SF7000)
+// KiB, the first try ran over it, and Gio can do without. zxswan from
+// patch 575: its own way, state_load)
+#if !defined(GGSWAN_HOST) && (!defined(GGSWAN_SF7000) || defined(GGSWAN_ZX))
 #define ST_STATES 1
 static uint8_t st_req, st_held, st_wait, st_t0, st_note;
 static uint8_t st_used;          // START was held with A or B: not a Start or a Pause for the game when it is let go
@@ -5029,7 +5030,7 @@ static uint16_t step_pressed(uint16_t k) {
 // reset: the menu starts again and writes the cartridge RAM, in SRAM, to
 // the game's .sav; the Game Gear has no Y buttons)
 static uint8_t exit_held;
-#if !defined(GGSWAN_HOST) && !defined(GGSWAN_SF7000)
+#ifdef ST_STATES
 static void dyn_save(void);
 #endif
 static void exit_check(uint16_t k) {
@@ -5063,9 +5064,18 @@ static void exit_check(uint16_t k) {
  * sgswan (patch 188): the second bank is the screen's tables and the
  * ROM's bank from 8000h, where its RAM and video memory are; sfswan: a
  * bank more, its 64 KiB of RAM (st_src).
+ * zxswan (patch 575): the internal RAM and the Spectrum's 64 KiB, two banks.
+ * The tables' bank is not kept: of it the Spectrum has only the two
+ * bitmaps of the code (drc_rt.c). Coming back, everything translated is
+ * thrown away - it was made from a memory that is now another - and the
+ * first bitmap with it; the second, the bytes the program was seen to
+ * write, and its pages in the internal RAM stay as they are now: they
+ * are what this session has learnt of the program, true of it whatever
+ * the moment, and without them every such byte would empty the cache
+ * once more.
  */
-// (the banks after it, one for ggswan, smsswan and sgswan, two for sfswan: st_src)
-#if defined(GGSWAN_SF7000) || defined(GGSWAN_MSX)
+// (the banks after it, one for ggswan, smsswan, sgswan and zxswan, two for sfswan: st_src)
+#if (defined(GGSWAN_SF7000) && !defined(GGSWAN_ZX)) || defined(GGSWAN_MSX)
 #define ST_PARTS 3
 #else
 #define ST_PARTS 2
@@ -5104,10 +5114,23 @@ static void st_put(uint8_t p, uint16_t off, const uint8_t *src, uint16_t len) {
     ws_ram_window_restore();
 }
 #define ST_CHUNK 512                    // (a piece at a time through st_buf: no internal RAM is free of something,
+#ifdef GGSWAN_ZX
+// (zxswan: the piece goes through the translator's buffer, C000h-D8FFh
+// of the internal RAM, where nothing is while a state is kept or brought
+// back - nothing is translated then - and the file is the loader's
+// object, shut since the start: 570 bytes of C data less, which the
+// stack has instead. It is what is left from the C data's end to 4000h:
+// 3,983 bytes, 27 less than before the states)
+#define st_buf ((uint8_t*) IRAM(ZX_ST_BUF_ADDR))
+#define st_fp fp
+#else
 static uint8_t st_buf[ST_CHUNK];        // and sfswan's stack is 4 KiB: not there)
+#endif
 #define buf st_buf
 #define ST_MAGIC (0x54530000ul | ((uint32_t) (GGSWAN_PATCH & 0xFF) << 8) | ST_KIND)
-#if defined(GGSWAN_SF7000)
+#if defined(GGSWAN_ZX)
+#define ST_KIND 'Z'
+#elif defined(GGSWAN_SF7000)
 #define ST_KIND 'F'
 #elif defined(GGSWAN_MSX)
 #define ST_KIND 'M'
@@ -5159,7 +5182,9 @@ static void st_path(uint8_t on) {
         for (uint8_t i = 0; i < 4; i++) rom_path[st_dot + 1 + i] = st_ext[i];
     }
 }
+#ifndef GGSWAN_ZX
 static FIL st_fp;
+#endif
 static uint8_t st_file_write(void) {
     uint8_t bad = 0;
     UINT bw;
@@ -5200,7 +5225,9 @@ const uint8_t GGFAR *gg_platform_cv_bank(uint8_t bank) {
 }
 #endif
 static void st_windows_restore(void) {
-#ifdef GGSWAN_MSX
+#ifdef GGSWAN_SF7000
+    outportw(WS_CART_EXTBANK_ROM0_PORT, SG_TABLE_BANK);   // (the code's bitmaps are read there: as cfg_io_end)
+#elif defined(GGSWAN_MSX)
     outportw(WS_CART_EXTBANK_ROM0_PORT, MSX_BIOS_BANK);
     outportw(WS_CART_EXTBANK_ROM1_PORT, MSX_CART_BANK);
 #elif defined(GGSWAN_COLECO)
@@ -5238,6 +5265,13 @@ static void st_file_read(void) {
     st_path(0);
     if (bad) st_mark(0);
 }
+#ifdef GGSWAN_SF7000
+// (zxswan: no .dyn - what is translated is the Spectrum's RAM as it is at
+// that moment, not a ROM's blocks to find again at the next start)
+static uint32_t dyn_blocks;
+static void dyn_load(void) {}
+static void dyn_save(void) {}
+#else
 /*
  * .dyn (patch 311): the blocks the game has had translated, in a file
  * next to the ROM, "<name>.dyn" ("DYN", the kind as the state's, then 3
@@ -5467,6 +5501,7 @@ static void dyn_save(void) {
     dyn_path(0);
     st_windows_restore();
 }
+#endif
 
 // what is kept outside the internal RAM, 64 KiB of it, by its place in
 // the state's second bank: the RAM window there (st_src). ggswan,
@@ -5566,6 +5601,11 @@ __attribute__((noinline)) static void state_load(void) {
     // (the stack, from the end of the C data to 4000h, is this function's and main's)
     // (and but FatFs's volume, which is the card's as it is now, and the
     // piece being copied through)
+#ifdef GGSWAN_ZX
+    // (zxswan: the piece is not in the C data, st_buf)
+    st_back(0x0040, (uint16_t) &fs);
+    st_back((uint16_t) &fs + sizeof(fs), (uint16_t) __wf_heap_start);
+#else
     {
         uint16_t a = (uint16_t) &fs, an = sizeof(fs), b = (uint16_t) st_buf, bn = sizeof(st_buf);
         if (a > b) { uint16_t t = a; a = b; b = t; t = an; an = bn; bn = t; }
@@ -5573,7 +5613,14 @@ __attribute__((noinline)) static void state_load(void) {
         st_back(a + an, b);
         st_back(b + bn, (uint16_t) __wf_heap_start);
     }
+#endif
+#ifdef GGSWAN_ZX
+    // (but the pages of the written code: this session's, see ST_PARTS)
+    st_get(0, 0x4000, MK_FP(0x0000, 0x4000), SF_SMC_PAGE_ADDR - 0x4000u);
+    st_get(0, SF_SMC_PAGE_ADDR + 0x100u, MK_FP(0x0000, SF_SMC_PAGE_ADDR + 0x100u), (uint16_t) (0u - (SF_SMC_PAGE_ADDR + 0x100u)));
+#else
     st_get(0, 0x4000, MK_FP(0x0000, 0x4000), 0xC000);
+#endif
     // (the ROM's windows by the mapper's registers; the RAM window as it
     // was when the state was kept - sgswan's is on the video memory, which
     // the mapper knows nothing of)
@@ -5595,6 +5642,13 @@ __attribute__((noinline)) static void state_load(void) {
     msx_audio_sync_all();
     sg_spr_dirty = 1;
     msx_kp_prev = 0xFFFF;
+#elif defined(GGSWAN_ZX)
+    // (the recompiler's own variables as they are now, then everything
+    // translated thrown away at the next block: the memory is another)
+    drc_keep_put(&keep);
+    dyn_blocks = keep_dyn;
+    drc_flush_request = 1;
+    kb_prev = 0xFFFF;      // (no key newly pressed if it was kept with the keyboard open)
 #else
     drc_flush_request = 0;
     drc_keep_put(&keep);

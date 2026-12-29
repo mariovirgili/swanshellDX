@@ -236,6 +236,9 @@ uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max);
 // at D900h (sg_video.inc's places: not in this build)
 #define SF_CMAP_ADDR 0xFA00
 #define SF_SMC_PAGE_ADDR 0xD900
+// (and the translator's buffer, drc_rt.c BUF_ADDR: main.c's state code
+// copies its pieces through the first 512 bytes of it, patch 575)
+#define ZX_ST_BUF_ADDR 0xC000
 #else
 #define SF_CMAP_ADDR 0x8000
 #define SF_SMC_PAGE_ADDR 0x9000
