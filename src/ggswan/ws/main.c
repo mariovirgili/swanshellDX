@@ -6645,7 +6645,7 @@ static void show_fps(uint8_t fps) {
 enum { PF_SECOND, PF_FPS, PF_SKIP, PF_REFRESH, PF_FRAMESKIP, PF_SAMPLES,
        PF_PROF, PF_BLOCKS = PF_PROF + PROF_COUNT, PF_DISP, PF_FLUSHES, PF_INTERP,
        PF_IRQ, PF_LAST_TR, PF_LAST_INTERP, PF_COMMIT, PF_SPLITS, PF_END_VBL, PF_END_MISS, PF_END_LOW, PF_END_CMP, PF_ENDS, PF_VP,
-       PF_OP = PF_VP + VP_N, PF_OPL = PF_OP + 16, PF_N = PF_OPL + 16 };
+       PF_OP = PF_VP + VP_N, PF_OPL = PF_OP + 16, PF_STEP = PF_OPL + 16, PF_N = PF_STEP + 2 * DRC_STEP_PCS };
 static const char __far pf_names[] =
     "second fps skip_max refresh_hz frameskip samples "
     "AL CD DI PO ST IN TR VI ID "
@@ -6653,8 +6653,11 @@ static const char __far pf_names[] =
     "video_PSG video_MAP video_LOG video_BACK video_SPR video_ALL "
     "PRES_VBL WRITE OUT IN STEP OUTI OUTD MAP SYNC PSG VWAIT LIMIT PRESENT RELAY PUB LIM "
     "LIM_VBL WRITE_lines OUT_lines IN_lines STEP_lines OUTI_lines OUTD_lines MAP_lines "
-    "SYNC_lines PSG_lines VWAIT_lines LIMIT_lines PRESENT_lines RELAY_lines PUB_LINE LIM_LINE ";
-_Static_assert(PROF_COUNT == 9 && VP_N == 6, "pf_names");
+    "SYNC_lines PSG_lines VWAIT_lines LIMIT_lines PRESENT_lines RELAY_lines PUB_LINE LIM_LINE "
+    // (patch 572: the instructions run as steps, pc and times, drc_rt.h)
+    "step_pc0 step_n0 step_pc1 step_n1 step_pc2 step_n2 step_pc3 step_n3 "
+    "step_pc4 step_n4 step_pc5 step_n5 step_pc6 step_n6 step_pc7 step_n7 ";
+_Static_assert(PROF_COUNT == 9 && VP_N == 6 && DRC_STEP_PCS == 8, "pf_names");
 static uint32_t pf_v[PF_N];
 static void pf_capture(uint8_t fps) {
     static uint32_t l_blocks, l_disp, l_interp, l_irq;
@@ -6690,6 +6693,10 @@ static void pf_capture(uint8_t fps) {
         v[PF_OP + i] = drc_stat_op[i];
         v[PF_OPL + i] = drc_stat_op_lines[i];
     }
+    for (uint8_t i = 0; i < DRC_STEP_PCS; i++) {
+        v[PF_STEP + 2 * i] = drc_step_pc[i];
+        v[PF_STEP + 2 * i + 1] = drc_step_n[i];
+    }
 }
 // (after the numbers were shown, or not: the counts of the second start
 // again - show_fps and show_profile do it when they show them)
@@ -6702,6 +6709,8 @@ static void pf_restart(void) {
     ia16_enable_irq();
     for (uint8_t i = 0; i < 16; i++)
         drc_stat_op[i] = drc_stat_op_lines[i] = 0;
+    for (uint8_t i = 0; i < DRC_STEP_PCS; i++)
+        drc_step_n[i] = 0;
     for (uint8_t i = 0; i < VP_N; i++)
         vp_lines[i] = 0;
     diag_commit = 0;

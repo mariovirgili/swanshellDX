@@ -56,6 +56,14 @@ extern uint16_t drc_entry[2];
 extern uint32_t drc_stat_blocks, drc_stat_flushes, drc_stat_interp, drc_stat_irq;
 /// last instruction interpreted outside interrupts (RAM, not translatable)
 extern uint16_t drc_last_interp_pc;
+/// (patch 572) The instructions run as steps inside blocks (DRC_H_STEP),
+/// the most frequent since the counts were cleared, and how many times:
+/// a new one takes the place of the least frequent and goes on from its
+/// count, so the counts of the rare ones are upper limits. PROFILER SAVE
+/// writes them (main.c): which instruction it is that the console steps
+/// through, where the simulator cannot be made to do the same.
+#define DRC_STEP_PCS 8
+extern uint16_t drc_step_pc[DRC_STEP_PCS], drc_step_n[DRC_STEP_PCS];
 extern uint16_t drc_last_tr_pc;
 extern uint32_t drc_stat_helper[5], drc_stat_dispatch, drc_stat_nolink;
 /// diagnostics: do not link blocks

@@ -141,6 +141,19 @@ static drc_env_t env;
 uint32_t drc_stat_blocks, drc_stat_flushes, drc_stat_interp, drc_stat_irq;
 uint16_t drc_diag_irq_line;   // (diagnostics: the line of the last interrupt taken in C)
 uint16_t drc_last_interp_pc;
+uint16_t drc_step_pc[DRC_STEP_PCS], drc_step_n[DRC_STEP_PCS];
+static void step_note(uint16_t pc) {
+    uint8_t low = 0;
+    for (uint8_t i = 0; i < DRC_STEP_PCS; i++) {
+        if (drc_step_n[i] && drc_step_pc[i] == pc) {
+            if (drc_step_n[i] != 0xFFFF) drc_step_n[i]++;
+            return;
+        }
+        if (drc_step_n[i] < drc_step_n[low]) low = i;
+    }
+    drc_step_pc[low] = pc;
+    if (drc_step_n[low] != 0xFFFF) drc_step_n[low]++;
+}
 uint16_t drc_last_tr_pc;   // (diagnostics: the last block translated)
 /// far address of drc_helper_tramp (drc_asm.s fills it in), called by the
 /// HCALL stub
@@ -3184,6 +3197,7 @@ static void drc_helper_op(void) {
     }
 #endif
     case DRC_H_STEP: {
+        step_note(drc_st.arg);
         // the interpreter counts down the real cycles left in z80.cycles
         int32_t block_left = z80.cycles;
         int32_t before = drc_cycles_left();
