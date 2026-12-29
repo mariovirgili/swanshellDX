@@ -1631,6 +1631,18 @@ static void wait_skip(void) {
         E(0x81); E(0xFB); EW(0xFF41);           // cmp bx, FF41h
         E(0x75); E(0);                          // jne
         uint16_t j1 = code_top;
+        if (idle_modes) {
+            // (patch 578: the loop goes round in these modes and nothing
+            // else decides - to the first cycle of another at once, as
+            // a loop that reads STAT with LDH has it done at its read,
+            // s_wait_stat; the value it gives is not wanted here. Was a
+            // mode a turn: Crystalis's BIT 1, (HL) / JR NZ before each
+            // line's colours went round twice more for each wait)
+            E(0x50);                            // push ax
+            call_stub(ST_WAIT_STAT);
+            E(idle_modes);
+            E(0x58);                            // pop ax
+        } else
         call_stub(ST_SKIP_MODE);
         E(0xEB); E(0);                          // jmp: past the rest
         uint16_t j2 = code_top;
@@ -2622,6 +2634,17 @@ static uint8_t wait_modes(uint8_t s, uint8_t n) {
                 if (op == 0xF0 || op == 0xFA) {
                     if (b1 != 0x41 || seen || i != s) return 0;     // (STAT, once, first)
                     seen = 1;
+                } else if (i == s && op == 0x7E) {
+                    // (patch 578: LD A, (HL), HL at STAT - the caller's
+                    // code looks at HL as it runs, wait_skip)
+                    seen = 1;
+                } else if (i == s && op == 0xCB && (b1 & 0xC7) == 0x46) {
+                    // (BIT n, (HL): the flag from STAT, A not STAT - no
+                    // test of A may follow, below)
+                    z = !(a >> ((b1 >> 3) & 7) & 1); cknown = 0;
+                    seen = 2;
+                } else if (seen == 2 && i != n - 1) {
+                    return 0;
                 } else if (op == 0xE6) { a &= b1; z = !a; c = 0; cknown = 1; }
                 else if (op == 0xF6) { a |= b1; z = !a; c = 0; cknown = 1; }
                 else if (op == 0xEE) { a ^= b1; z = !a; c = 0; cknown = 1; }
@@ -2849,6 +2872,9 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                     idle = at_hl ? (kind == 1 ? 5 : 0) : kind;
                     idle_i = i;
                     idle_modes = kind == 3 && op != 0x18 && op != 0xC3 ? wait_modes(0, i + 1) : 0;
+                    // (patch 578: read through HL - if HL is at STAT when
+                    // it runs, the modes it goes round in)
+                    if (idle == 5 && op != 0x18 && op != 0xC3) idle_modes = wait_modes(0, i + 1);
                 }
                 break;
             } else if (op == 0xF0 || op == 0xFA) {
