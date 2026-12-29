@@ -720,6 +720,7 @@ const uint8_t op_inf[256][2] = {
 static uint8_t i_known;         // (scan_block: the first instruction i_dir and i_cls are written for; FFh: none)
 uint8_t i_inf[MAXI];     // (scan_block: each instruction's second byte of op_inf)
 static uint8_t after_ei;    // the instruction after EI: whatever leaves the block goes to the dispatcher
+static uint8_t l_k;         // (patch 585) translating: what L is thought to hold - as the block is come to, then by its LD L, n (0: not known)
 static uint8_t idle;        // the block is a loop that waits: 1 on memory, 2 on LY, 3 on STAT
                             // (4 CP (HL) on HL, 5 on the byte at HL)
 static uint8_t idle_i;      // ... and this instruction is its jump back
@@ -2439,6 +2440,7 @@ __attribute__((noinline)) static void translate_block(void) {
     cur_dir = cur_cart = 0;
     cur_cls = 0;
     unr_end = 0;
+    l_k = gb.l;                 // (L as the block is come to: a block may start in the middle of the writes)
     for (uint8_t i = 0; i < n_ins && !ended; i++) {
         // (the slow ways not yet placed: here, with a jump over them, when
         // the first test that goes to them would be more than a short
@@ -2515,6 +2517,13 @@ __attribute__((noinline)) static void translate_block(void) {
         uint16_t nn = b1 | (uint16_t) b2 << 8;
         uint8_t x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = (op >> 4) & 3;
         live = i_live[i];
+        // (patch 585) L - as the block was come to, or by an LD L, n of
+        // it - for LD (HL), r below: kept through LD (HL), r, PUSH and POP
+        // of BC, DE, AF and NOP, forgotten at anything else. A guess only:
+        // the code it leads to looks at HL as it runs.
+        if (op == 0x2E) l_k = b1;
+        else if (!((op >= 0x70 && op <= 0x77 && op != 0x76) || op == 0xC1 || op == 0xD1 || op == 0xF1
+                   || op == 0xC5 || op == 0xD5 || op == 0xF5 || op == 0x00)) l_k = 0;
         idle_first = i == 0;
         cur_i = i;
         cur_wait = 0;
@@ -2621,7 +2630,40 @@ __attribute__((noinline)) static void translate_block(void) {
         }
         if (x == 1) {
             if (z == 6) read_to(R8[y], 1);
-            else if (y == 6) write_from(R8[z], 0, 1, next);
+            else if (y == 6) {
+                // (patch 585) The Color's palette data through HL.
+                // Crystalis' opening writes a line's colours at every line
+                // with LD L, 69h / LD (HL), E / LD (HL), D ...: 3,500 bytes
+                // a frame, each to s_wrt by the long way round (the work
+                // RAM tried, the high RAM, the patterns; then s_wrt's
+                // places one after the other down to the palettes) - 300
+                // cycles a byte, a frame of a million. With L loaded so in
+                // this block and H found FFh as it is translated: HL
+                // looked at, and when it is FF69h or FF6Bh the byte given
+                // to s_cpd at once, as LD (C), A does; else the usual way.
+                uint16_t cpd_done = 0;
+                if (gb_cgb && (l_k == 0x69 || l_k == 0x6B) && gb.h == 0xFF && !cur_dir && !cur_cls && !cur_cart) {
+                    mat();
+                    nflush();
+                    E(0x81); E(0xFB); EW(0xFF00 | l_k);             // cmp bx, FF69h / FF6Bh
+                    E(0x75); E(0);                                  // jne: the usual way
+                    uint16_t j = code_top;
+                    if (R8[z]) { E(0x50); E(0x88); E(0xC0 | R8[z] << 3); }     // push ax; mov al, r
+                    E(0x89); E(0xDE);                               // mov si, bx
+                    call_stub(ST_CPD);
+                    if (R8[z]) E(0x58);                             // pop ax
+                    E(0xE9); EW(0);                                 // jmp: past the usual way
+                    cpd_done = code_top;
+                    code[j - 1] = code_top - j;
+                }
+                write_from(R8[z], 0, 1, next);
+                if (cpd_done) {
+                    uint16_t d = code_top - cpd_done;
+                    code[cpd_done - 2] = (uint8_t) d;
+                    code[cpd_done - 1] = (uint8_t) (d >> 8);
+                    es_ram = 0;                                     // (the two ways meet)
+                }
+            }
             else if (y != z) { E(0x88); E(0xC0 | R8[z] << 3 | R8[y]); }
             continue;
         }
