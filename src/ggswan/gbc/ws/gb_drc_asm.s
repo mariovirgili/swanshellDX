@@ -2129,6 +2129,97 @@ copy_do:
     jc .Lcopy_no
     mov byte ptr [copy_pat], 0
     mov [copy_dseg], ss
+    // (patch 583) To the work RAM - the part in the internal RAM, or the
+    // bank mapped at D000h - from the ROM or the work RAM: what nearly
+    // every copy is, found first and its bytes moved here. It came last
+    // of four places looked at for the destination and of five for the
+    // source, each a jump taken, and the bytes were moved by a call:
+    // 128 cycles and 35 around a dozen bytes (Toki Tori 150 times a
+    // frame, Crystalis 53). Anything else, and any source not one of
+    // these four, goes the way it went (.Lcopy_gen, .Lcopy_src_checked),
+    // with AX, DI and copy_dseg as that way has them there.
+    cmp di, 0xC000
+    jb .Lcopy_gen
+    cmp ax, [gbc_wtop]
+    jbe .Lcopy_fdir
+    // (past the part in the internal RAM: the bank mapped at D000h?)
+    cmp byte ptr [gbc_wmap], 0
+    je .Lcopy_gen
+    cmp di, 0xD000
+    jb .Lcopy_gen
+    cmp ax, 0xE000
+    ja .Lcopy_gen
+    mov ax, [gbc_wseg]
+    mov [copy_dseg], ax
+    jmp .Lcopy_fs
+    AT_EVEN
+.Lcopy_fdir:
+    sub di, GB_OFS
+.Lcopy_fs:
+    mov ax, si
+    add ax, cx
+    jc .Lcopy_no
+    test si, si
+    js .Lcopy_fs8
+    cmp si, 0x4000
+    jb .Lcopy_fs0
+    cmp ax, 0x8000
+    ja .Lcopy_src_checked
+    mov ax, [drc_segtab + 2]
+.Lcopy_fmov:
+    // AX the source's segment, SI its offset; DI and copy_dseg the
+    // destination's. As copy_movs' plain way, and what follows its call
+    mov es, [copy_dseg]
+    mov ds, ax
+    cld
+    mov ax, di
+    sub ax, si
+    dec ax
+    jz .Lcopy_fbytes            // (the destination one byte after the source: byte by byte, a fill)
+    shr cx, 1
+    rep movsw
+    adc cx, cx
+    jz .Lcopy_flast
+.Lcopy_fbytes:
+    rep movsb
+.Lcopy_flast:
+    mov al, [si - 1]            // (the last byte: s_unr_*'s A)
+    push ss
+    pop ds
+    mov [copy_last], al
+    push ss
+    pop es
+    pop ax
+    pop cx
+    clc
+    ret
+    AT_EVEN
+.Lcopy_fs0:
+    cmp ax, 0x4000
+    ja .Lcopy_src_checked
+    mov ax, [drc_segtab]
+    jmp .Lcopy_fmov
+    AT_EVEN
+.Lcopy_fs8:
+    cmp si, 0xC000
+    jb .Lcopy_src_checked       // (the video memory, the cartridge's RAM)
+    cmp ax, [gbc_wtop]
+    ja .Lcopy_fsm
+    sub si, GB_OFS
+    mov ax, ss
+    jmp .Lcopy_fmov
+    AT_EVEN
+.Lcopy_fsm:
+    cmp byte ptr [gbc_wmap], 0
+    je .Lcopy_src_checked
+    cmp si, 0xD000
+    jb .Lcopy_src_checked
+    cmp ax, 0xE000
+    ja .Lcopy_src_checked
+    mov ax, [gbc_wseg]
+    jmp .Lcopy_fmov
+    AT_EVEN
+.Lcopy_gen:
     // (to the patterns, 8000h-97FFh: GB byte N at GB_TILES + 2N - (N & 1)
     // and the VRAM's bank, gb_map.h - copy_movs; not to the maps)
     cmp di, 0x8000
@@ -2196,6 +2287,7 @@ copy_do:
     mov ax, si
     add ax, cx
     jc .Lcopy_no
+.Lcopy_src_checked:
     // (from D000h-DFFFh with the work RAM's banks mapped: gbc_wseg, the
     // address as the offset - Crystalis copies its rows from there)
     cmp byte ptr [gbc_wmap], 0
@@ -2946,13 +3038,10 @@ wrt_lyc:
     pop ax
     mov al, [copy_last]
     and ah, 0x01
-    test \lo, \lo
-    jnz .Lunr1_\@
-    or ah, 0x40
-.Lunr1_\@:
+    // (patch 583: the low nibble first - not zero 15 times in 16, and
+    // then neither Z nor H is set)
     test \lo, 0x0F
-    jnz .Lunr2_\@
-    or ah, 0x10
+    jz .Lunr1_\@
 .Lunr2_\@:
     push si
     mov si, sp
@@ -2960,6 +3049,12 @@ wrt_lyc:
     pop si
     clc
     ret
+.Lunr1_\@:
+    or ah, 0x10
+    test \lo, \lo
+    jnz .Lunr2_\@
+    or ah, 0x40
+    jmp .Lunr2_\@
 .Lunr9_\@:
     pop di
     pop si
