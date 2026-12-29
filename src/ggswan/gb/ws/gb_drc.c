@@ -701,6 +701,13 @@ static uint8_t tmpl_bit(uint16_t a) {
     uint16_t o = a - blk_pc;
     return o < 128 && (tmpl_req[o >> 3] >> (o & 7) & 1);
 }
+// (the form of the block being made has no operand read as the code runs:
+// all its bytes are the ones compared when it is entered)
+static uint8_t ram_plain(void) {
+    for (uint8_t k = 0; k < 16; k++)
+        if (tmpl_req[k]) return 0;
+    return 1;
+}
 // the n bytes at a are an operand that can be read as the code runs: is it?
 static uint8_t operand(uint16_t a, uint8_t n) {
     if (!in_ram || !ram_direct) return 0;
@@ -2817,7 +2824,16 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
         idle_i = 1;
         idle_modes = 0;
     } else
-    if (!in_ram) {
+    // (patch 577) In RAM too, for a wait on LY or on STAT and no other,
+    // and in a form of the code with no operand read as it runs.
+    // infinity.gb waits for each line of its picture with LDH A, (44h) /
+    // CP B / JR NZ, at D205h and D20Bh in the work RAM, and for the
+    // blank before each color it writes with LDH A, (41h) / AND 2 / JR
+    // NZ at D3F2h: a turn at a time it was 5,000 turns a frame, each
+    // with its read of LY. The time skipped is the same as for a loop in
+    // the ROM; the block's bytes are compared every time it is entered,
+    // as for any code in RAM.
+    if (!in_ram || ram_plain()) {
         uint8_t kind = 1, loaded = 0, at_hl = 0;
         for (uint8_t i = 0; i < n_ins && i < 6; i++) {
             uint8_t op = rb(i_pc[i]), b1 = rb(i_pc[i] + 1);
@@ -2856,6 +2872,7 @@ __attribute__((noinline)) static void scan_block(uint16_t pc) {
                 break;
             }
         }
+        if (in_ram && idle != 2 && idle != 3) idle = 0;
     }
     // the same wait further on in the block (LDH A, (41h), tests, a
     // conditional jump back to that read): the read does the waiting too

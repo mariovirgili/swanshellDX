@@ -464,12 +464,14 @@ s_lookup_ram:
 .Llr_bank:
     // (patch 509) All of it in a mapped bank of the work RAM, D000h-
     // DFFFh: the bytes are in the bank's segment (gbc_wseg), at the
-    // address itself - compared here with DS on that segment, by bytes
-    // (the blocks met there are a JP), the ones read as the code runs
-    // left out as above. Until now every such block was the
-    // dispatcher's: Shantae runs up to a dozen routines of three bytes
-    // there every frame, each a round through C. (A block that starts
-    // below D000h and ends above it stays the dispatcher's.)
+    // address itself - compared here with DS on that segment, the ones
+    // read as the code runs left out as above. Until now every such
+    // block was the dispatcher's: Shantae runs up to a dozen routines of
+    // three bytes there every frame, each a round through C. (A block
+    // that starts below D000h and ends above it stays the dispatcher's.)
+    // (patch 577: by words first, as above - it was by bytes, for
+    // Shantae's JPs. infinity.gb runs its whole frame from blocks of up
+    // to 48 bytes there, 130 of these a frame.)
     cmp si, 0xD000
     jb 7b
     cmp ax, 0xE000
@@ -480,6 +482,23 @@ s_lookup_ram:
     mov bx, di
     mov ds, [gbc_wseg]
     cld
+    shr cx, 1
+    jnc .Llr_bw
+    cmpsb
+    jne .Llr_b1
+.Llr_bw:
+    repe cmpsw
+    je .Llr_bsame
+    sub si, 2
+    sub di, 2
+    inc cx
+    shl cx, 1
+    jmp .Llr_bcmp
+.Llr_b1:
+    dec si
+    dec di
+    shl cx, 1
+    inc cx
 .Llr_bcmp:
     repe cmpsb
     je .Llr_bsame
