@@ -2038,6 +2038,14 @@ void drc_rt_init(uint16_t bank) {
 #endif
 #if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
         put_zxfb(stub + STUB_ZXFB);
+        {
+            // (patch 590: the LDI routine's run into the picture, after
+            // it: 115 bytes, over what is left of the SG-1000's routine
+            // for the VDP's control port, which no zxswan block calls)
+            _Static_assert(DRC_ZX_LDPIC >= STUB_ZXFB + 0xB6 && DRC_ZX_LDPIC + 0x80 <= STUB_MAP, "zxswan: LDPIC's place");
+            uint16_t lp = drc_emit_zx_ldpic(&env, stub + DRC_ZX_LDPIC, DRC_ZX_LDPIC);
+            (void) lp;
+        }
 #endif
         code_write(0, stub, CACHE_START);
     }

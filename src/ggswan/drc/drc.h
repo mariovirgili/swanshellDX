@@ -444,6 +444,12 @@ uint16_t drc_emit_sg_stubs(const drc_env_t *e, uint8_t *out, uint16_t out_off, u
 // byte saying there is one (ws/zx_video.inc; drc.c flat_write marks them)
 #define ZX_DIRTY_ADDR 0xDA00
 #define ZX_ANY_ADDR 0xDEE0
+// (patch 590) the LDI routine's run into the picture, a routine of its own
+// in every code bank (drc.c drc_emit_zx_ldpic): after the floating bus's
+// (drc_rt.c STUB_ZXFB, 0920h, B6h bytes), where the SG-1000's routine for
+// the VDP's control port would go on - no zxswan block calls that one
+#define DRC_ZX_LDPIC 0x09D8
+uint16_t drc_emit_zx_ldpic(const drc_env_t *e, uint8_t *out, uint16_t out_off);
 // the keyboard's value for each A8-A15 (port FEh, bits 0-4 and 5, 7: main.c
 // zx_keys_table, once a frame; drc.c IN A,(n))
 #define ZX_KEYTAB_ADDR 0xDF00

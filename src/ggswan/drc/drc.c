@@ -2908,10 +2908,36 @@ static uint16_t flat_ldi_stub(uint8_t dec) {
     }
     loop = o;
     B(0x80); B(0xBC); W(FENV(cmap)); B(0);            // cmp byte [si + cmap], 0
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    // (patch 590) zxswan: 2 in the map is the picture (flat_write). A run
+    // that goes there, all of it or part, was the STEP helper's - a call
+    // of the helper and zx_block_copy, 1,200 cycles for Bruce Lee RX's
+    // LDIRs of 4 attributes, 13 of them a WS frame. Now it is copied
+    // byte by byte by a routine of its own (drc_emit_zx_ldpic, below: no
+    // room for it here). DI's top bit says that the picture is among the
+    // bytes while the map is looked at (k is 64 at most); code there, or
+    // the ROM (1), is still the helper's.
+    uint8_t pic = 0;
+    if (!dec && !env->no_fast) {
+        pic = 1;
+        uint8_t *next = jcc8(0x74);                  // je next
+        B(0x80); B(0xBC); W(FENV(cmap)); B(2);        // cmp byte [si + cmap], 2
+        bad = jcc8(0x75);                            // jne slow (code there, or the ROM)
+        B(0x81); B(0xCF); W(0x8000);                 // or di, 8000h (the picture among them)
+        land8(next);
+    } else
+#endif
     bad = jcc8(0x75);                                // jne slow (code there)
     B(0x46);                                         // inc si
     B(0x48);                                         // dec ax
     B(0x79); B((uint8_t) (loop - (o + 1)));          // jns loop
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    if (pic) {
+        B(0x85); B(0xFF);                            // test di, di
+        B(0x79); B(0x03);                            // jns +3
+        jmp_near(DRC_ZX_LDPIC);                      // the picture among them: drc_emit_zx_ldpic
+    }
+#endif
     if (!dec) {
         B(0x51);                                     // push cx
         B(0x89); B(0xF9);                            // mov cx, di (k)
@@ -2945,6 +2971,9 @@ static uint16_t flat_ldi_stub(uint8_t dec) {
     B(0xF8);                                         // clc
     B(0xC3);                                         // ret
     land8(w0); land8(w1); land8(bad);
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+    if (pic) { B(0x81); B(0xE7); W(0x7FFF); }        // and di, 7FFFh (k: the picture's mark off)
+#endif
     B(0x58);                                         // pop ax
     B(0x89); B(0x3E); W(SA(val));                    // mov [val], di (all of them left)
     B(0x5E);                                         // pop si (k)
@@ -2960,6 +2989,72 @@ static uint16_t flat_ldi_stub(uint8_t dec) {
     B(0xC3);                                         // ret
     return (uint16_t) (o - o_start);
 }
+
+#if defined(GGSWAN_ZX) && !defined(GGSWAN_HOST)
+/*
+ * (patch 590) zxswan: flat_ldi_stub's run with the picture in it, at
+ * DRC_ZX_LDPIC (the routine itself has C0h bytes, and this did not fit).
+ * As it is come to: DI = k with its top bit set, BX = HL, DX = DE, CX = BC,
+ * ES the memory, on the stack AX, k and the run's address. The bytes one
+ * by one, as flat_write stores one: a byte the memory has already is left
+ * alone; another is stored and, in the picture, its cell marked. Ends as
+ * the routine does, CF = 0 and the flags of the last LDI in AH.
+ */
+uint16_t drc_emit_zx_ldpic(const drc_env_t *e, uint8_t *out, uint16_t out_off) {
+    env_cache(e);
+    o = o_start = out; o_base = out_off;
+    B(0x81); B(0xE7); W(0x7FFF);                 // and di, 7FFFh (k)
+    B(0x51);                                     // push cx
+    B(0x89); B(0xF9);                            // mov cx, di
+    B(0x89); B(0xDE);                            // mov si, bx
+    B(0x89); B(0xD7);                            // mov di, dx
+    uint8_t *pl = o;
+    B(0x26); B(0x8A); B(0x04);                   // L: mov al, es:[si]
+    B(0x26); B(0x3A); B(0x05);                   // cmp al, es:[di]
+    uint8_t *same = jcc8(0x74);                  // je same (the byte it has)
+    B(0x26); B(0x88); B(0x05);                   // mov es:[di], al
+    B(0x89); B(0xFB);                            // mov bx, di
+    B(0x81); B(0xFB); W(0x5B00);                 // cmp bx, 5B00h
+    uint8_t *past = jcc8(0x73);                  // jae same (past the picture)
+    B(0x81); B(0xFB); W(0x5800);                 // cmp bx, 5800h
+    uint8_t *attr = jcc8(0x73);                  // jae attr
+    B(0x81); B(0xE3); W(0x18FF);                 // and bx, 18FFh
+    B(0xC0); B(0xEF); B(3);                      // shr bh, 3
+    uint8_t *cell = jcc8(0xEB);                  // jmp cell
+    land8(attr);
+    B(0x81); B(0xEB); W(0x5800);                 // sub bx, 5800h
+    land8(cell);
+    B(0xC6); B(0x87); W(ZX_DIRTY_ADDR); B(1);    // mov byte [bx + dirty], 1
+    B(0xC6); B(0x06); W(ZX_ANY_ADDR); B(1);      // mov byte [any], 1
+    land8(same); land8(past);
+    B(0x46); B(0x47);                            // inc si; inc di
+    B(0xE2); B((uint8_t) (pl - (o + 1)));        // loop L
+    B(0x89); B(0xF3);                            // mov bx, si (HL + k)
+    B(0x89); B(0xFA);                            // mov dx, di (DE + k)
+    B(0x59);                                     // pop cx
+    B(0x58); B(0x5E); B(0x56);                   // pop ax; pop si (k); push si
+    B(0x29); B(0xF1);                            // sub cx, si (BC - k)
+    // (the flags, as above: S Z C kept, H = N = 0, P/V = BC != 0)
+    B(0x80); B(0xE4); B(0xC1);                   // and ah, C1h
+    B(0x85); B(0xC9);                            // test cx, cx
+    B(0x74); B(0x03); B(0x80); B(0xCC); B(0x04); // jz +3; or ah, 4
+    // R + 2 a byte, as the interpreter that copied them before (bit 7 kept)
+    B(0x50);                                     // push ax
+    B(0x89); B(0xF0);                            // mov ax, si
+    B(0xD1); B(0xE0);                            // shl ax, 1
+    B(0x02); B(0x06); W(ZA(r));                  // add al, [r]
+    B(0x24); B(0x7F);                            // and al, 7Fh
+    B(0x8A); B(0x26); W(ZA(r));                  // mov ah, [r]
+    B(0x80); B(0xE4); B(0x80);                   // and ah, 80h
+    B(0x08); B(0xE0);                            // or al, ah
+    B(0xA2); W(ZA(r));                           // mov [r], al
+    B(0x58);                                     // pop ax
+    B(0x83); B(0xC4); B(0x04);                   // add sp, 4
+    B(0xF8);                                     // clc
+    B(0xC3);                                     // ret
+    return (uint16_t) (o - o_start);
+}
+#endif
 
 uint16_t drc_emit_ldi_stub(const drc_env_t *e, uint8_t *out, uint16_t out_off, uint8_t dec) {
     env_cache(e);
@@ -4801,6 +4896,18 @@ static int is_idle(int n, uint16_t pc, uint8_t ram) {
     }
     if (idle_rest(n - 1))
         return 1;
+    // (patch 590) LD HL,nn / SRL (HL) / JR NC,back (or JP NC): a wait for
+    // a byte an interrupt's routine sets. While the byte is 0 a turn
+    // leaves it 0 and the carry clear, as the turn before did: the jump is
+    // taken with Z then (a byte of 1 gives 0 as well, but with the carry:
+    // out of the loop). Taken without Z there are bits still on their way
+    // out, an ordinary turn (branch_to). Bruce Lee RX waits for its frame
+    // so, C7ABh: a quarter of all the cycles, by the simulator.
+    if (!env->no_fast && n == 3 && !ins[0].pre && ins[0].op == 0x21
+            && ins[1].pre == 0xCB && ins[1].op == 0x3E && (L->op == 0x30 || L->op == 0xD2)
+            && !(ins[0].step | ins[1].step | L->step | ins[0].dyn | ins[1].dyn | L->dyn
+                 | ins[0].tmpl | ins[1].tmpl | L->tmpl | ins[0].trace | ins[1].trace | L->trace))
+        return 5;
     return !env->no_fast && idle_exact(n - 1) ? 4 : 0;
 }
 
@@ -4911,10 +5018,15 @@ static void idle_exit(uint16_t target, uint16_t extra) {
 // Exact-cycle wait loop exit: after the first taken turn, skips all remaining
 // turns in the current cycle budget while leaving [cycles] identical to running
 // the loop turn by turn: new_cycles = ((cycles - 1) % step) + 1 - step.
+// (patch 590: idle_turn_more, the cycles of a turn that its instructions
+// count by themselves, not in cyc - a shift of (HL), 15: the turn is that
+// much longer than what is taken off here. 0 but for is_idle's 5)
+static uint8_t idle_turn_more;
 static void exact_idle_exit(uint16_t target, uint16_t extra) {
     uint16_t step = (uint16_t) (cyc + extra);
     materialize_need(exit_need(target));
     sub_cycles(step);
+    step = (uint16_t) (step + idle_turn_more);
     uint8_t *done = jcc8(0x7E);                      // jle done (already <= 0)
     B(0x50); B(0x52);                                // push ax; push dx
     B(0xA1); W(SA(cycles));                          // mov ax, [cycles] (> 0)
@@ -5046,6 +5158,21 @@ static void branch_to(uint16_t target, uint16_t extra) {
     if (idle_block == 4 && target == block_pc) {
         exact_idle_exit(target, extra);
         return;
+    }
+    if (idle_block == 5 && target == block_pc) {
+        // (patch 590, is_idle 5: the jump back taken, NC. With Z as well
+        // the byte was 0 and is 0 - the wait: every turn from here leaves
+        // what this one did, and the run ends with the cycles the turns
+        // would have left, as in 4. The flags are SRL (HL)'s, in AH; its
+        // 15 cycles it has counted itself, they are not in cyc)
+        uint8_t s_fkind = fkind, s_cf = cf_valid, s_hl = hl_es;
+        uint16_t s_cyc = cyc;
+        uint8_t *nz = jcond(0);              // NZ: an ordinary turn
+        idle_turn_more = 15;
+        exact_idle_exit(target, extra);
+        idle_turn_more = 0;
+        land8(nz);
+        fkind = s_fkind; cf_valid = s_cf; hl_es = s_hl; cyc = s_cyc;
     }
     if (target == block_pc) {
         materialize_need(exit_need(target));
