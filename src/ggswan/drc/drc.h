@@ -263,6 +263,28 @@ static inline uint8_t msx_hle_entry(uint16_t pc) {
 #define MSX_LOW_HI   0xDFEEu
 #define MSX_SP_LOW(sp) ((uint16_t) ((sp) - MSX_LOW_LO) <= (uint16_t) (MSX_LOW_HI - MSX_LOW_LO))
 #define MSX_RAM_KEY_PAD 2     // rec_pad[2]: the key DYN gives RAM code (FEh; FDh: none)
+/*
+ * msxswan, SP anywhere else (patch 595): a table in the cartridge read
+ * with POPs. L'Abbaye des Morts' music does LD SP,HL / POP DE ... for
+ * each of its three voices every frame, some 190 instructions with SP in
+ * the ROM that were the interpreter's, one at a time (drc_rt.c,
+ * SP_OUT_ON). A block whose key has MSX_ANY_KEY is made for a stack that
+ * may be anywhere: its POPs read through the pages' segments, as LD
+ * A,(HL) does, and it holds nothing that writes through SP or takes a
+ * return address from it (PUSH, CALL, RET, RST, EX (SP),HL), no port and
+ * no repeat: it ends before those, which stay the interpreter's (drc.c
+ * any_holds). Such a block is right whatever SP is, only slower, so any
+ * exit may be linked to one. Its own exits, and the "SP elsewhere" side
+ * of an SP load in an ordinary block, tell the runtime to look for one
+ * (drc_state_t rec_pad[MSX_ANY_PAD] = 1: drc.c exit_x); an SP load in
+ * one goes back to the blocks it was reached from when SP is theirs
+ * again (sp_loaded_exit). Only the C dispatcher finds them: the look-ups
+ * in assembly compare with msx_keys, which never have the bit. For
+ * cartridges whose keys stay below MSX_ANY_KEYS (59 banks of 8 KiB).
+ */
+#define MSX_ANY_KEY  0x40
+#define MSX_ANY_KEYS 0x3D
+#define MSX_ANY_PAD  3        // rec_pad[3]: 1 = the exit taken asks for such a block
 #endif
 
 typedef struct {
@@ -349,6 +371,9 @@ typedef struct {
     uint16_t msx_bank_base; // the segment of its bank 0 (MSX_LIN_SEG, or 3000h: ROM1)
     uint8_t msx_low;       // a block for SP in low RAM (MSX_LOW_KEY on its key):
                            // its stack at 1000h:SP (drc.c stack_write)
+    uint8_t sp_any;        // a block for SP anywhere (MSX_ANY_KEY on its key)
+    uint8_t any_on;        // the cartridge has them: an SP load that leaves
+                           // SP elsewhere goes on in one (drc.c sp_loaded_exit)
 #endif
 #endif
 #ifdef GGSWAN_SF7000

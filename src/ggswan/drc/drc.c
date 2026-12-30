@@ -206,8 +206,15 @@ static inline void env_cache(const drc_env_t *e) { env = e; }
 // ES:[bp] with ES = 1000h (stack_write)
 #ifdef GGSWAN_MSX
 #define LOW_SP (env->msx_low)
+// (patch 595) a block for SP anywhere (drc.h MSX_ANY_KEY); any_exit: the
+// exit emitted now asks the runtime for such a block (exit_x)
+#define ANY_SP (env->sp_any)
+static uint8_t any_exit;
+static uint8_t any_stop;       // the block ended before an instruction it may not hold,
+static uint16_t any_stop_pc;   // this one (translate_1)
 #else
 #define LOW_SP 0
+#define ANY_SP 0
 #endif
 /*
  * Code that writes over code. Disk BASIC wipes its own start-up, and
@@ -404,7 +411,8 @@ static int linkable(uint16_t target) {
 #ifdef GGSWAN_MSX
     if (force_nolink) return 0;
     // (LOW_SP: RAM code is interpreted, drc_rt.c)
-    if (env->ram_blocks && target >= 0xE000 && target < 0xFFC0) return !LOW_SP;
+    // (nor an exit that asks for a block for SP anywhere: there is none in RAM)
+    if (env->ram_blocks && target >= 0xE000 && target < 0xFFC0) return !LOW_SP && !any_exit;
     if (target >= 0xC000) return 0;
     return (target >> 13) == (block_pc >> 13);
 #endif
@@ -451,6 +459,18 @@ static void sub_cycles(uint16_t n) {
  * holds 10 bytes shorter an exit.
  */
 static void exit_x(uint16_t target, uint16_t l) {
+#ifdef GGSWAN_MSX
+    if (any_exit) {
+        // (patch 595) the runtime is to go on in a block for SP anywhere
+        // (drc.h MSX_ANY_PAD): said here, where the exit is not linked
+        // yet or the cycles are out, and with the long form
+        B(0xC6); B(0x06); W(SA(rec_pad) + MSX_ANY_PAD); B(1);   // mov byte [any], 1
+        B(0xC7); B(0x06); W(ZA(pc)); W(target);              // mov word [pc], target
+        set_link(l);
+        jmp_near(env->exit_off);
+        return;
+    }
+#endif
     if (env->exit_lnk_off && (!l || l == here() - 5)) {
         uint16_t to = l ? env->exit_lnk_off : env->exit_nl_off;
         B(0xE8); W((uint16_t) (to - (here() + 2)));      // call lnk / nl
@@ -556,7 +576,9 @@ static void exit_reg(uint8_t reg16, uint16_t extra) {
     //   + X_CYC (8) + X_0..X_3 (8 + 8 + 8 + 6 = 30) + X_IC (5) + X_EXIT (7)
     //   = 135 bytes max (107 non-lform); guard >= 144 (9 B spare).
     // Fallback below: sub_cycles (6) + mov [pc],reg (4) + set_link (6) + jmp (3) = 19 bytes max.
-    if (env->dyn_off && !env->no_fast && !force_nolink && o_limit - o >= 144) {
+    // (a block for SP anywhere: to the runtime - the inline cache and the
+    // look-up routine find the ordinary blocks)
+    if (env->dyn_off && !env->no_fast && !force_nolink && !ANY_SP && o_limit - o >= 144) {
         /*
          * 4-way polymorphic inline cache (PIC):
          * sub_cycles + jle X_CYC is hoisted once at the top so monomorphic
@@ -627,7 +649,7 @@ static void exit_reg(uint8_t reg16, uint16_t extra) {
     }
     sub_cycles(cyc + extra);
     B(0x89); B(0x06 | (reg16 << 3)); W(ZA(pc));   // mov [pc], reg
-    if (env->dyn_off) {
+    if (env->dyn_off && !ANY_SP) {
         jmp_near(env->dyn_off);   // look the next block up (drc_rt.c)
         return;
     }
@@ -4391,7 +4413,49 @@ static int is_cond_true_flag(uint8_t cc) {
 
 // Fill in the instruction at pc. Returns 0 if the block must end before it.
 static uint8_t decode_look;   // flags_need's: decode() must not record anything
+#ifdef GGSWAN_MSX
+static void decode_1(uint16_t pc, ins_t *I);
+/*
+ * (patch 595) What a block for SP anywhere may hold (drc.h MSX_ANY_KEY):
+ * loads, arithmetic, jumps, POP (stack_read_any), the loads of SP - not
+ * what writes through SP or takes a return address from it, nor ports,
+ * repeats, EI, HALT: the block ends before those (T_STOP) and the
+ * interpreter runs them.
+ */
+static uint8_t any_holds(const ins_t *I) {
+    uint8_t op = I->op;
+    if (I->pre == 0xCB)
+        return 1;
+    if (I->pre == 0xED)
+        return (op & 0xC7) == 0x43      // LD (nn),rr / LD rr,(nn)
+            || (op & 0xC7) == 0x42      // SBC HL,rr / ADC HL,rr
+            || op == 0x44               // NEG
+            || op == 0x47 || op == 0x4F || op == 0x57 || op == 0x5F   // LD I,A / R,A / A,I / A,R
+            || op == 0x67 || op == 0x6F;                              // RRD, RLD
+    if (I->pre == 0xDD || I->pre == 0xFD)
+        return (op < 0xC0 && op != 0x76) || I->cb
+            || op == 0xE1 || op == 0xE9 || op == 0xF9;   // POP IX, JP (IX), LD SP,IX
+    if (op < 0xC0)
+        return op != 0x76;
+    switch (op & 7) {
+    case 1: return op != 0xC9;          // POP, EXX, JP (HL), LD SP,HL (not RET)
+    case 2: return 1;                   // JP cc,nn
+    case 3: return op == 0xC3 || op == 0xEB || op == 0xF3;   // JP nn, EX DE,HL, DI
+    case 6: return 1;                   // ADD A,n ... CP n
+    }
+    return 0;                           // RET cc, CALL, PUSH, RST
+}
 static void decode(uint16_t pc, ins_t *I) {
+    decode_1(pc, I);
+    if (ANY_SP && !any_holds(I)) {
+        I->term = T_STOP;
+        I->step = 0;
+    }
+}
+static void decode_1(uint16_t pc, ins_t *I) {
+#else
+static void decode(uint16_t pc, ins_t *I) {
+#endif
     uint8_t op = rd(pc);
     I->pc = pc; I->pre = 0; I->cb = 0; I->d = 0; I->nn = 0;
     I->fread = 0; I->fwrite = 0; I->term = T_NONE; I->step = 0; I->count = 1;
@@ -5217,6 +5281,32 @@ static void sp_loaded_exit(uint16_t next, uint8_t bad) {
         exit_const(next, 0);
         return;
     }
+#ifdef GGSWAN_MSX
+    if (ANY_SP) {
+        // (patch 595, a block for SP anywhere) SP where the blocks this
+        // one was reached from want it - the low RAM for those of the low
+        // RAM, E002h-FFFEh for the ordinary ones: on with them, an
+        // ordinary exit, looked at each time it is taken. Anywhere else:
+        // on with a block like this one.
+        if (!bad) {
+            materialize();
+            if (LOW_SP) {
+                B(0x8D); B(0xB6); W((uint16_t) (0u - MSX_LOW_LO));        // lea si, [bp - lo]
+                B(0x81); B(0xFE); W((uint16_t) (MSX_LOW_HI - MSX_LOW_LO)); // cmp si, hi - lo
+            } else {
+                B(0x8D); B(0xB6); W((uint16_t) (0u - 0xE002u));
+                B(0x81); B(0xFE); W(0x1FFCu);
+            }
+            uint8_t *stay = jcc8(0x77);                   // ja stay
+            any_exit = 0;
+            exit_const(next, 0);
+            any_exit = 1;
+            land8(stay);
+        }
+        exit_const(next, 0);
+        return;
+    }
+#endif
     if (!bad) {
         materialize();
 #ifdef GGSWAN_MSX
@@ -5237,6 +5327,18 @@ static void sp_loaded_exit(uint16_t next, uint8_t bad) {
         exit_const(next, 0);
         land8(out);
     }
+#ifdef GGSWAN_MSX
+    // (patch 595) SP elsewhere, in the cartridge's code: on in a block made
+    // for SP anywhere, when the cartridge has them (drc.h MSX_ANY_KEY) -
+    // an exit that is linked, to such a block. Before: back to the
+    // runtime each time, and the interpreter until SP was back.
+    if (env->any_on && (uint16_t) (next - 0x4000u) < 0x8000u) {
+        any_exit = 1;
+        exit_const(next, 0);
+        any_exit = 0;
+        return;
+    }
+#endif
     force_nolink = 1;
     exit_const(next, 0);
 }
@@ -5409,7 +5511,37 @@ static void stack_write(uint8_t reg16, uint16_t imm) {
     land8(done);
 }
 
+#ifdef GGSWAN_MSX
+// (patch 595) ANY_SP: the word wherever SP is - ES from the page of BP, as
+// a read through HL (seg_hl), and when BP is the last byte of an 8 KiB
+// page the high byte from the next one. The x86 flags are not kept:
+// clobber() or materialize() before it.
+static void stack_read_any(uint8_t reg16) {
+    B(0x89); B(0xEF);                                      // mov di, bp
+    emit_segtab_di();                                      // mov es, [the page's segment]
+    hl_es = 0;
+    B(0x26); B(0x8B); B(0x46 | (reg16 << 3)); B(0);        // mov r, es:[bp]
+    B(0x8D); B(0x7E); B(0x01);                             // lea di, [bp + 1]
+    B(0xF7); B(0xC7); W(ENV_SEGTAB_1K ? 0x03FFu : 0x1FFFu);   // test di, 1FFFh
+    uint8_t *one = jcc8(0x75);                             // jnz one (a page holds both bytes)
+    B(0x57);                                               // push di
+    emit_segtab_di();
+    B(0x5F);                                               // pop di
+    if (reg16 == X_SI) {
+        B(0x50); B(0x89); B(0xF0);                         // push ax; mov ax, si
+        B(0x26); B(0x8A); B(0x25);                         // mov ah, es:[di]
+        B(0x89); B(0xC6); B(0x58);                         // mov si, ax; pop ax
+    } else {
+        B(0x26); B(0x8A); B(0x05 | ((reg16 + 4) << 3));    // mov r_hi, es:[di]
+    }
+    land8(one);
+}
+#endif
+
 static void stack_read(uint8_t reg16) {
+#ifdef GGSWAN_MSX
+    if (ANY_SP) { stack_read_any(reg16); return; }
+#endif
     if (LOW_SP) {
         es_low();
         B(0x26); B(0x8B); B(0x46 | (reg16 << 3)); B(0);                      // mov r, es:[bp]
@@ -7228,7 +7360,7 @@ static int emit1(int i) {
             cyc += 15;
             return 1;
         case 0xE1:   // POP IX
-            if (!RAM_LINEAR) clobber(live);
+            if (!RAM_LINEAR || ANY_SP) clobber(live);
             stack_read(X_SI);
             bp_add(2);
             B(0x89); B(0x36); W(ixa);
@@ -7813,7 +7945,7 @@ unprefixed:;
                 B(0x86); B(0xC4);                      // xchg al, ah
                 fkind = K_AH;
             } else {
-                if (!RAM_LINEAR) clobber(live);
+                if (!RAM_LINEAR || ANY_SP) clobber(live);
                 uint8_t xr = r16x[y >> 1];
                 stack_read(xr);
                 if (xr == X_BX) hl_es = 0;
@@ -8492,7 +8624,7 @@ static int is_group(int j) {
 }
 
 static int pairs_at(int i, int n) {
-    if (!env->pairs_off || env->no_fast)
+    if (!env->pairs_off || env->no_fast || ANY_SP)
         return 0;
     int g = 0;
     while (i + 5 * g + 5 <= n && g < 60 && is_group(i + 5 * g))
@@ -10663,7 +10795,7 @@ static void emit_cv_text_run(uint16_t pc) {
         0x00, 0x00, 0x57 };
     static const uint8_t GGFAR tr_b[14] = {
         0x5F, 0x72, 0x0A, 0x01, 0xFA, 0x69, 0xFF, 0x16, 0x01, 0x29, 0x3E, 0x00, 0x00, 0x58 };
-    if (FLAT || env->no_fast || !env->sg_out_run_off || idle_block || c_cv_megacart || o_limit - o < 200)
+    if (FLAT || env->no_fast || ANY_SP || !env->sg_out_run_off || idle_block || c_cv_megacart || o_limit - o < 200)
         return;
     for (uint8_t k = 0; k < 5; k++)
         if (ins[k].step || ins[k].dyn || ins[k].trace)
@@ -12338,6 +12470,9 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
     uint8_t inlined = 0;
     int c_known = -1;   // C as set by LD C,n earlier in the block (-1: not known)
     ins_t *K = ins;
+#ifdef GGSWAN_MSX
+    any_stop = 0;
+#endif
     while (n < max_n) {
         // stay inside the block's 16 KiB slot (or slot 0, through a jump)
 #ifdef GGSWAN_COLECO
@@ -12502,6 +12637,9 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
         } else if (K->pre == 0 && (K->op == 0x0E || K->op == 0x01)) {
             c_known = K->nn & 0xFF;
         }
+#ifdef GGSWAN_MSX
+        if (K->term == T_STOP && ANY_SP) { any_stop = 1; any_stop_pc = p; }
+#endif
         if (K->term == T_STOP) break;
         p += K->len;
         n++;
@@ -12668,6 +12806,9 @@ retry_gen:
     block_start_off = out_off; block_pc = pc;
     fkind = K_AH; cf_valid = 0; hl_es = 0; cyc = 0;
     force_nolink = 0;
+#ifdef GGSWAN_MSX
+    any_exit = ANY_SP;   // (every exit of a block for SP anywhere, but those that say otherwise)
+#endif
     cold_n = 0; cold_fail = 0; cold_emitting = 0;
     if (sp_fast) sp_guard_emit();
     if (ram) ram_check(pc, check_end);
@@ -13025,6 +13166,15 @@ retry_gen:
         uint16_t t = L->pc + L->len;
         if (L->trace == 1) t = L->op == 0xC3 ? L->nn : (uint16_t) (L->pc + 2 + (int8_t) L->nn);
         if (L->trace == 3) t = L->nn;   // (after an inline routine)
+#ifdef GGSWAN_MSX
+        // (patch 595, a block for SP anywhere that ends before an
+        // instruction it may not hold: the runtime's, by where SP is -
+        // the interpreter, or the ordinary blocks)
+        if (ANY_SP && any_stop && t == any_stop_pc) {
+            any_exit = 0;
+            force_nolink = 1;
+        }
+#endif
         exit_const(t, 0);
     }
 done:
@@ -13139,6 +13289,9 @@ int drc_translate(const drc_env_t *e, uint16_t pc, uint8_t *out,
     }
     sp_fast = 0;
     int ok = translate_1(e, pc, out, out_off, out_max, res);
+#ifdef GGSWAN_MSX
+    any_exit = 0;   // (nothing asked for outside a block's translation)
+#endif
     res->entry = 0;
     return ok;
 }

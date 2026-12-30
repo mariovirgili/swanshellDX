@@ -8,6 +8,7 @@ mkmsxtest.py - build synthetic MSX1 test cartridges for msxtest / wssim_msx:
 Usage:
   python3 mkmsxtest.py plain out.mx1
   python3 mkmsxtest.py mega  out.mx1
+  (and scc, boundary, lowram, ascii16, lowsp, anysp: see each build_ function)
 """
 import struct
 import sys
@@ -620,6 +621,131 @@ def build_lowsp():
     return code + bytes([0xFF]) * (32768 - len(code))
 
 
+def build_anysp():
+    """128 KiB Konami MegaROM. SP put on tables in the cartridge and read
+    with POPs (L'Abbaye des Morts' music; msxswan's blocks for SP anywhere,
+    patch 595), each frame: from the ordinary stack and from one in low RAM,
+    with jumps between the POPs, a word across two 8 KiB pages whose banks
+    are not neighbours (5FFFh: bank 0 and bank 5; 7FFFh: bank 5 and bank 6),
+    a table in RAM, ADD HL,SP / LD SP,HL, a loop of POPs, ports and JP (HL)
+    on the way. E002h counts the frames, E004h the frames whose checks all
+    passed; E001h is EEh after a check that failed."""
+    a = Z80Asm(0x4000)
+    a.emit(0x41, 0x42); a.dw('start'); a.emit(*([0] * 12))
+    def chk(ld_a_r, v):                              # ld a,r; cp v; jp nz,fail
+        a.emit(ld_a_r, 0xFE, v & 0xFF, 0xC2); a.dw('fail')
+    def chk16(hi, lo, v):
+        chk(hi, v >> 8); chk(lo, v)
+    B, C, D, E, H, L = 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x7D
+    def sp_save(): a.emit(0xED, 0x73); a.dw(0xE010)  # ld (E010h),sp
+    def sp_back(): a.emit(0xED, 0x7B); a.dw(0xE010)  # ld sp,(E010h)
+    a.label('start'); a.emit(0xF3)
+    a.emit(0x31); a.dw(0xF380)                       # ld sp, F380h
+    a.emit(0xCD); a.dw(0x0138)                       # RSLREG
+    a.emit(0x0F, 0x0F, 0xE6, 0x03, 0x26, 0x80)       # rrca; rrca; and 3; ld h,80h
+    a.emit(0xCD); a.dw(0x0024)                       # ENASLT: page 2 the cartridge
+    for k, reg in ((1, 0x6000), (2, 0x8000), (3, 0xA000), (5, 0x6000), (6, 0x8000), (7, 0xA000)):
+        a.emit(0x3E, k, 0x32); a.dw(reg)             # ld a,k; ld (reg),a
+    a.emit(0x21); a.dw(0); a.emit(0x22); a.dw(0xE002); a.emit(0x22); a.dw(0xE004)
+    a.emit(0x21); a.dw(0x1357); a.emit(0x22); a.dw(0xE020)   # (a table in RAM)
+    a.emit(0x21); a.dw(0x2468); a.emit(0x22); a.dw(0xE022)
+    a.label('main')
+    a.emit(0xFB, 0x76, 0xF3)                         # ei; halt; di
+    # 1: POP BC, DE, HL, AF, IX, IY from the ROM, the ordinary stack before and after
+    sp_save(); a.emit(0x31); a.dw('tab1')            # ld sp,tab1
+    a.emit(0xC1, 0xD1, 0xE1, 0xF1, 0xDD, 0xE1, 0xFD, 0xE1)
+    sp_back()
+    a.emit(0xD2); a.dw('fail')                       # jp nc,fail (F = C1h)
+    a.emit(0xFE, 0xA5, 0xC2); a.dw('fail')           # cp A5h
+    chk16(B, C, 0x1234); chk16(D, E, 0x5678); chk16(H, L, 0x9ABC)
+    a.emit(0xDD, 0xE5, 0xE1); chk16(H, L, 0x4321)    # push ix; pop hl
+    a.emit(0xFD, 0xE5, 0xE1); chk16(H, L, 0x8765)    # push iy; pop hl
+    # 2: LD SP,HL, jumps between the POPs
+    sp_save(); a.emit(0x21); a.dw('tab2'); a.emit(0xF9)
+    a.emit(0xD1, 0x7B, 0xFE, 0x11, 0x20); a.rel('f1')        # pop de; ld a,e; cp 11h; jr nz
+    a.emit(0xC1, 0x78, 0xB1, 0x28); a.rel('f1')              # pop bc; ld a,b; or c; jr z
+    a.emit(0x03, 0xE1, 0x09, 0xEB)                           # inc bc; pop hl; add hl,bc; ex de,hl
+    a.emit(0x38); a.rel('f1')                                # jr c (no carry: 3000h + 2223h)
+    a.emit(0xE1, 0xCB, 0x7C, 0x28); a.rel('f1')              # pop hl; bit 7,h; jr z
+    sp_back()
+    chk16(D, E, 0x5223); chk16(H, L, 0xC0DE); chk16(B, C, 0x2223)
+    a.emit(0x18); a.rel('t3')
+    a.label('f1'); a.emit(0xC3); a.dw('fail')
+    a.label('t3')
+    # 3: a word across two pages: 5FFFh (bank 0's last byte, bank 5's first), 7FFFh
+    sp_save(); a.emit(0x31); a.dw(0x5FFF); a.emit(0xE1, 0xD1); sp_back()
+    chk16(H, L, 0x1234); chk16(D, E, 0xCDEF)
+    sp_save(); a.emit(0x21); a.dw(0x7FFF); a.emit(0xF9, 0xC1, 0xDD, 0xE1); sp_back()
+    chk16(B, C, 0x5678)
+    a.emit(0xDD, 0xE5, 0xE1); chk16(H, L, 0x0F1E)
+    # 4: from a stack in low RAM; then a table in RAM, and back
+    a.emit(0x31); a.dw(0xD000); a.emit(0xCD); a.dw('sub1')
+    sp_save(); a.emit(0x21); a.dw('tab1'); a.emit(0xF9, 0xC1, 0xD1)
+    a.emit(0x31); a.dw(0xE020); a.emit(0xE1)         # ld sp,E020h; pop hl
+    a.emit(0x39, 0xDD, 0xE1)                         # add hl,sp; pop ix
+    sp_back()
+    chk16(B, C, 0x1234); chk16(D, E, 0x5678); chk16(H, L, (0x1357 + 0xE022) & 0xFFFF)
+    a.emit(0xDD, 0xE5, 0xE1); chk16(H, L, 0x2468)
+    a.emit(0xCD); a.dw('sub1')
+    a.emit(0x21); a.dw(0); a.emit(0x39); chk16(H, L, 0xD000)
+    # 5: ADD HL,SP / LD SP,HL with SP in the ROM
+    sp_save(); a.emit(0x31); a.dw('tab1'); a.emit(0x21); a.dw(4)
+    a.emit(0x39, 0xF9, 0xD1, 0x33, 0x33, 0xC1, 0x3B, 0x3B, 0x3B, 0x3B, 0xE1)   # add hl,sp; ld sp,hl; pop de; inc sp x2; pop bc; dec sp x4; pop hl
+    sp_back()
+    chk16(D, E, 0x9ABC); chk16(B, C, 0x4321); chk16(H, L, 0xA5C1)
+    # 6: 32 words added in a loop
+    sp_save(); a.emit(0x31); a.dw('tab4'); a.emit(0x06, 32, 0x11); a.dw(0)
+    a.label('l6'); a.emit(0xE1, 0x19, 0xEB, 0x10); a.rel('l6')   # pop hl; add hl,de; ex de,hl; djnz
+    sp_back()
+    chk16(D, E, sum(0x0301 + 0x0107 * k for k in range(32)) & 0xFFFF)
+    # 7: ports with SP in the ROM (what such a block may not hold), POPs after
+    sp_save(); a.emit(0x31); a.dw('tab1'); a.emit(0xC1)
+    a.emit(0x3A); a.dw(0xE002); a.emit(0xE6, 0x0F, 0xD3, 0x99, 0x3E, 0x87, 0xD3, 0x99)   # the backdrop: the count
+    a.emit(0xD1, 0x08, 0xE1, 0x08)                   # pop de; ex af,af'; pop hl; ex af,af'
+    sp_back()
+    chk16(B, C, 0x1234); chk16(D, E, 0x5678); chk16(H, L, 0x9ABC)
+    # 8: JP (HL) and JP (IX) with SP in the ROM
+    sp_save(); a.emit(0x31); a.dw('tab1'); a.emit(0xC1, 0x21); a.dw('j8'); a.emit(0xE9)
+    a.emit(0xC3); a.dw('fail')
+    a.label('j8'); a.emit(0xD1, 0xDD, 0x21); a.dw('k8'); a.emit(0xDD, 0xE9)
+    a.emit(0xC3); a.dw('fail')
+    a.label('k8'); a.emit(0xE1)
+    sp_back()
+    chk16(B, C, 0x1234); chk16(D, E, 0x5678); chk16(H, L, 0x9ABC)
+    # 9: the stack in low RAM as it was: PUSH / POP there
+    a.emit(0x01); a.dw(0xBEEF); a.emit(0xC5, 0xE1); chk16(H, L, 0xBEEF)
+    a.emit(0x21); a.dw(0); a.emit(0x39); chk16(H, L, 0xD000)
+    # all passed
+    a.emit(0x31); a.dw(0xF380)
+    a.emit(0x2A); a.dw(0xE004); a.emit(0x23, 0x22); a.dw(0xE004)
+    a.emit(0x2A); a.dw(0xE002); a.emit(0x23, 0x22); a.dw(0xE002)
+    a.emit(0xC3); a.dw('main')
+    a.label('sub1'); a.emit(0xC5, 0xCD); a.dw('sub2'); a.emit(0xC1, 0xC9)
+    a.label('sub2'); a.emit(0x21); a.dw(0); a.emit(0x39)
+    a.emit(0x7D, 0xE6, 0x0F, 0xFE, 0x0A, 0xC2); a.dw('fail')   # SP = D000h - 6
+    a.emit(0xC9)
+    a.label('done'); a.emit(0x76, 0x18); a.rel('done')
+    a.label('fail'); a.emit(0x31); a.dw(0xF380); a.emit(0x3E, 0xEE, 0x32); a.dw(0xE001)
+    a.emit(0x3E, 8, 0xD3, 0x99, 0x3E, 0x87, 0xD3, 0x99)
+    a.emit(0xC3); a.dw('done')
+    a.label('tab1')
+    for v in (0x1234, 0x5678, 0x9ABC, 0xA5C1, 0x4321, 0x8765): a.dw(v)
+    a.label('tab2')
+    for v in (0x3011, 0x2222, 0x3000, 0xC0DE): a.dw(v)
+    a.label('tab4')
+    for k in range(32): a.dw(0x0301 + 0x0107 * k)
+    code = a.finalize()
+    assert len(code) < 8191
+    rom = bytearray([0xFF] * (16 * 8192))
+    rom[:len(code)] = code
+    rom[0x1FFF] = 0x34                               # 5FFFh
+    rom[1 * 8192] = 0xEE                             # (bank 1: what follows bank 0 in the file)
+    rom[5 * 8192:5 * 8192 + 3] = bytes([0x12, 0xEF, 0xCD])   # 6000h-6002h
+    rom[5 * 8192 + 0x1FFF] = 0x78                    # 7FFFh
+    rom[6 * 8192:6 * 8192 + 3] = bytes([0x56, 0x1E, 0x0F])   # 8000h-8002h
+    return bytes(rom)
+
+
 def build_ascii16():
     """128 KiB (8 x 16 KiB) ASCII16 MegaROM: 8000h-BFFFh switched at 7000h
     from code at 4000h, every bank checked, then a bank a frame shown."""
@@ -690,8 +816,8 @@ def build_ascii16():
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ('plain', 'mega', 'scc', 'boundary', 'lowram', 'ascii16', 'lowsp'):
-        sys.stderr.write("usage: mkmsxtest.py <plain|mega|scc|boundary|lowram|ascii16|lowsp> <out.mx1>\n")
+    if len(sys.argv) != 3 or sys.argv[1] not in ('plain', 'mega', 'scc', 'boundary', 'lowram', 'ascii16', 'lowsp', 'anysp'):
+        sys.stderr.write("usage: mkmsxtest.py <plain|mega|scc|boundary|lowram|ascii16|lowsp|anysp> <out.mx1>\n")
         sys.exit(1)
     if sys.argv[1] == 'plain':
         data = build_plain()
@@ -705,6 +831,8 @@ def main():
         data = build_ascii16()
     elif sys.argv[1] == "lowsp":
         data = build_lowsp()
+    elif sys.argv[1] == "anysp":
+        data = build_anysp()
     else:
         data = build_lowram()
     with open(sys.argv[2], 'wb') as f:

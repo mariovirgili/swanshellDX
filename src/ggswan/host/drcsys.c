@@ -537,7 +537,10 @@ int sys_ram_size(void) { return 0x2000; }
 #endif
 uint32_t sys_digest(void) {
     uint32_t h = 2166136261u;
-    for (int i = 0; i < sys_ram_size(); i++) h = (h ^ sys_ram()[i]) * 16777619u;
+    // (once: msxswan's sys_ram puts the 64 KiB together at each call)
+    const uint8_t *ram = sys_ram();
+    int n = sys_ram_size();
+    for (int i = 0; i < n; i++) h = (h ^ ram[i]) * 16777619u;
     for (int i = 0; i < 0x4000; i++) h = (h ^ gg_vram[i]) * 16777619u;
     for (int i = 0; i < 64; i++) h = (h ^ gg_cram[i]) * 16777619u;
     return h;

@@ -139,6 +139,12 @@ static uint16_t pending_link, pending_seg;   // exit to link to the next block
 #ifdef GGSWAN_MSX
 // SP in low RAM: MSX_LOW_KEY on the keys (msx_low_set); _off: never (a test)
 uint8_t drc_msx_low, drc_msx_low_off;
+// (patch 595) blocks for SP anywhere (drc.h MSX_ANY_KEY); _off: none (a
+// test). MSX_ANY_ON: this cartridge has them - its keys leave the bit
+// free, page 3 is the RAM; MSX_ANY_HERE: and pc is its code
+uint8_t drc_msx_any_off;
+#define MSX_ANY_ON() (!drc_msx_any_off && !drc_no_fast && msx.p3_ram && msx.rom_banks8 < MSX_ANY_KEYS - 1)
+#define MSX_ANY_HERE(pc) ((uint16_t) ((pc) - 0x4000u) < 0x8000u && drc_st.msx_keys[(pc) >> 13] < 0xFD && MSX_ANY_ON())
 #endif
 static uint16_t run_pc;   // pc when drc_z80_run last returned
 static drc_env_t env;
@@ -1574,6 +1580,9 @@ static void sf_maps_clear(void) {
 static void flush(void) {
     pending_link = 0;
     fast38_seg = 0;
+#ifdef GGSWAN_MSX
+    drc_st.rec_pad[MSX_ANY_PAD] = 0;   // (the exit that asked is gone with its link)
+#endif
 #ifdef GGSWAN_SF7000
     sf_maps_clear();
 #endif
@@ -2218,6 +2227,9 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
         env.msx_bank_base = n > 8 ? MSX_LIN_SEG : 0x3000u;
         // (a key with MSX_LOW_KEY: a block for SP in low RAM)
         env.msx_low = (bank & MSX_LOW_KEY) && bank < 0xFD;
+        // (and one with MSX_ANY_KEY: a block for SP anywhere, patch 595)
+        env.any_on = MSX_ANY_ON();
+        env.sp_any = env.any_on && (bank & MSX_ANY_KEY) && bank < 0xFD;
     }
 #endif
     if (!drc_translate(&env, pc, buf, cache_top, BUF_SIZE, &r)) {
@@ -2286,6 +2298,7 @@ uint8_t drc_dyn_pre(uint16_t pc, uint8_t bank) {
         // its slot: a cartridge block translated with its bank on its
         // page for the time, msx_dyn_map, up to 128 KiB)
         if (pc >= 0xC000 || !bank || bank >= 0xFD || (bank & MSX_LOW_KEY)
+            || (MSX_ANY_ON() && (bank & MSX_ANY_KEY))
             || !msx_dyn_map((uint8_t) (pc >> 13), (uint8_t) (bank - 1), 1))
             return 0;
         moved = 1;
@@ -2451,8 +2464,11 @@ static uint8_t dyn_entry(const uint16_t __far *tw, uint16_t h) {
     uint16_t off = tw[(T_OFF / 2) + h];
     uint8_t bank = ((const uint8_t __far*) tw)[T_BANK + h];
 #ifdef GGSWAN_MSX
-    // (nor the blocks for SP in low RAM: made again when SP gets there)
+    // (nor the blocks for SP in low RAM: made again when SP gets there;
+    // nor those for SP anywhere)
     if ((bank & MSX_LOW_KEY) && bank < 0xFD)
+        return 0;
+    if (MSX_ANY_ON() && (bank & MSX_ANY_KEY) && bank < 0xFD)
         return 0;
 #endif
     return off && off != DRC_NOT_TRANSLATED && bank != RAM_KEY;
@@ -3865,6 +3881,10 @@ static void check_end(uint16_t pc, int16_t used) {
 #define SP_LOW_OK(sp) (!drc_msx_low_off && drc_st.msx_keys[6] == 0xFF && MSX_SP_LOW(sp) \
                        && msx.rom_banks8 < MSX_LOW_KEYS - 1)
 #define SP_FAST(sp) (SP_OK(sp) && !drc_msx_low)
+// (the blocks the keys are for now - the ordinary ones, or the low RAM's -
+// are right for SP: after patch 595 drc_msx_low stays while SP is
+// anywhere else, so "low" no longer says where SP is)
+#define MSX_SP_HERE(sp) (drc_msx_low ? SP_LOW_OK(sp) : SP_OK(sp))
 static void msx_low_set(uint8_t low) {
     drc_msx_low = low;
     for (uint8_t p = 0; p < 8; p++) {
@@ -3971,6 +3991,9 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
         "cmpb $0, %c[p3ram]\n\t"
         "je 8f\n\t"
         "cmpb $0, %c[mlow]\n\t"
+        "jne 8f\n\t"
+        // (patch 595: an exit that asks for a block for SP anywhere - drc_z80_run's)
+        "cmpb $0, %c[anyp]\n\t"
         "jne 8f\n\t"
         "movw %c[z_sp], %%ax\n\t"
         "subw $0xE002, %%ax\n\t"
@@ -4098,6 +4121,7 @@ static __attribute__((noinline)) uint8_t drc_fast_reentry_l0_asm(void) {
 #ifdef GGSWAN_MSX
           [p3ram] "i" (&msx.p3_ram),
           [mlow] "i" (&drc_msx_low),
+          [anyp] "i" (&drc_st.rec_pad[MSX_ANY_PAD]),
           [z_sp] "i" (&z80.sp),
           [mkeys] "i" (drc_st.msx_keys),
 #elif defined(GGSWAN_COLECO)
@@ -4511,6 +4535,12 @@ uint8_t drc_fast_reentry(void) {
         return 0;   // (the IPL: the interpreter's)
 #endif
     drc_map_sync();
+#ifdef GGSWAN_MSX
+    // (patch 595: an exit that asks for a block made for SP anywhere,
+    // drc.h MSX_ANY_KEY - drc_z80_run finds it, and takes the request)
+    if (drc_st.rec_pad[MSX_ANY_PAD])
+        return 0;
+#endif
     // A block that ended at an exit that can not be linked (RET, JP (HL),
     // another slot...) with cycles left and nothing waiting: the next
     // block from the L0 cache, without going back to drc_z80_run. Each
@@ -4719,14 +4749,33 @@ int32_t drc_z80_run(int32_t cycles) {
             continue;
         }
 #ifdef GGSWAN_MSX
-        {
-            // SP in low RAM or not: the keys for it (msx_low_set)
-            uint8_t low = (!SP_OK(z80.sp) && SP_LOW_OK(z80.sp)) ? MSX_LOW_KEY : 0;
+        // (patch 595) the exit just taken asks for a block made for SP
+        // anywhere (drc.h MSX_ANY_KEY): that one whatever SP is - the exit
+        // gets linked to it - and the keys stay those of the blocks it
+        // came from. (Asked where there is none: no link.)
+        uint8_t any = 0;
+        if (drc_st.rec_pad[MSX_ANY_PAD]) {
+            drc_st.rec_pad[MSX_ANY_PAD] = 0;
+            any = MSX_ANY_HERE(z80.pc);
+            if (!any)
+                pending_link = 0;
+        }
+        if (!any) {
+            // SP in low RAM or not: the keys for it (msx_low_set). With
+            // SP anywhere else, and blocks for that, they stay as they
+            // are: those blocks go back to the ones they were reached from
+            uint8_t low = drc_msx_low;
+            if (SP_OK(z80.sp)) low = 0;
+            else if (SP_LOW_OK(z80.sp)) low = MSX_LOW_KEY;
+            else if (!MSX_ANY_ON()) low = 0;
             if (low != drc_msx_low)
                 msx_low_set(low);
         }
 #endif
 #ifndef GGSWAN_HOST
+#ifdef GGSWAN_MSX
+        if (!any)
+#endif
         {
             uint16_t fast_off = drc_lookup_asm();
             if (fast_off) {
@@ -4817,8 +4866,16 @@ int32_t drc_z80_run(int32_t cycles) {
         // code while page 3 != Slot 3 RAM stay interpreted.
         // (SP in low RAM: the blocks made for it, drc_msx_low; RAM code
         // then interpreted)
+        // (patch 595: SP neither where the ordinary blocks want it nor in
+        // the low RAM, in the cartridge's code: a block made for SP
+        // anywhere, MSX_ANY_KEY - not linked from an exit that did not
+        // ask for one)
         uint8_t ram_code = (pc >= 0xE000 && pc < 0xFFC0 && env.ram_blocks && !drc_msx_low);
-        if ((!ram_code && (pc >= 0xC000 || drc_st.msx_keys[pc >> 13] >= 0xFD)) || !(SP_OK(z80.sp) || drc_msx_low)) {
+        if (!any && !MSX_SP_HERE(z80.sp) && MSX_ANY_HERE(pc)) {
+            any = 1;
+            pending_link = 0;
+        }
+        if (!any && ((!ram_code && (pc >= 0xC000 || drc_st.msx_keys[pc >> 13] >= 0xFD)) || !MSX_SP_HERE(z80.sp))) {
 #elif defined(GGSWAN_COLECO)
         // ColecoVision: BIOS (0000h-1FFFh) and ROM (8000h-FFFFh) are
         // translated; expansion (2000h-5FFFh) and RAM (6000h-7FFFh) are not
@@ -4849,6 +4906,10 @@ int32_t drc_z80_run(int32_t cycles) {
             continue;
         }
         uint8_t bank = ram_code ? RAM_KEY : bank_key(pc);
+#ifdef GGSWAN_MSX
+        if (any)
+            bank |= MSX_ANY_KEY;
+#endif
         // 4-way: the four slots of the set of h
         uint16_t h0 = hash(pc, bank) & ~3;
         // L0 first (internal RAM, the same one DYN uses): pc, bank,
@@ -4887,6 +4948,15 @@ int32_t drc_z80_run(int32_t cycles) {
             do interp_one();
             while (z80.pc == pc && z80.cycles > 0 && !z80_break && !z80.halted
                    && !(z80.irq && z80.iff1) && !drc_flush_request);
+#ifdef GGSWAN_MSX
+            // (patch 595: a block for SP anywhere would start with what it
+            // may not hold - a PUSH, a port: the interpreter from here
+            // until SP is back, as before those blocks. Code that goes
+            // POP / OUT / POP / OUT would come here for every OUT.)
+            if (any)
+                while (SP_OUT_ON())
+                    interp_one();
+#endif
             continue;
         }
         drc_entry[1] = DRC_CODE_SEG + ((uint16_t) tb[T_CODE + h] << 12);
@@ -4906,7 +4976,12 @@ int32_t drc_z80_run(int32_t cycles) {
                 if (g[2] == 0xEB && !ic_link(pending_seg, pending_link, pc, drc_entry[1], off, bank))
                     link_patch(pending_seg, pending_link, drc_entry[1], off, 0, bank);
             } else if (g[0] == 0x75) {
+#ifdef GGSWAN_MSX
+                // (the guard looks at the page's key, which has no MSX_ANY_KEY)
+                link_patch(pending_seg, pending_link, drc_entry[1], off, 1, any ? (uint8_t) (bank & (uint8_t) ~MSX_ANY_KEY) : bank);
+#else
                 link_patch(pending_seg, pending_link, drc_entry[1], off, 1, bank);
+#endif
             } else if (g[2] == 0xEB) {
                 // (a way of a RET / JP (HL) exit's inline cache, drc.c
                 // exit_reg: NOPs before its jump; ic_link checks the rest)
