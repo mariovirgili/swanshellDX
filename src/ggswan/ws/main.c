@@ -4993,11 +4993,22 @@ static volatile uint16_t frame_earn = FRAME_EARN;   // (refresh_set)
 static volatile uint16_t frame_credit;
 
 /*
- * Frameskip (the menu's VIDEO): fs_mode 0 off, 1 AUTO (a frame left out
- * when the next one is already due: the emulation behind the Game Gear's
- * time; never more than 5 in a row), 2-5: 1, 2, 3, 5 frames left out
- * after each one shown. The CPU and the sound run every frame; only the
- * end-of-frame video work (VI) is left out, so the game sees nothing.
+ * Frameskip (the menu's VIDEO): fs_mode 0 off, 1 AUTO, 2-5: 1, 2, 3, 5
+ * frames left out after each one shown. The CPU and the sound run every
+ * frame; only the end-of-frame video work (VI) is left out, so the game
+ * sees nothing.
+ * AUTO (patch 593): a frame's picture is left out when the one before
+ * has not been shown yet - frame_waiting, set as a picture is given to
+ * the WonderSwan and cleared at the end of its screen. With FRAMESKIP OFF
+ * video_present waits there for the screen's end: two frames have ended
+ * inside one WS frame, a light one after a heavy one, and the wait is
+ * time the game does not get though it is under its speed (Gio's
+ * profiles of patch 586: Gyruss 11 and 15 samples of 74 idle at 44 and
+ * 46 frames a second, Burgertime 10 of 73 at 47). AUTO now never waits
+ * there and never leaves out a picture the screen had a frame for; never
+ * more than 5 in a row. Until this patch it was "a frame left out when
+ * the next one is already due", whenever the emulation was behind: most
+ * of the pictures, up to five of six (Gio: not worth much).
  */
 static uint8_t fs_mode, fs_run;
 // (the most frames left out in a row since the profiler last showed it)
@@ -5007,8 +5018,8 @@ static const uint8_t fs_n[6] = { 0, 5, 1, 2, 3, 5 };
 static uint8_t frame_skip_now(void) {
     if (fs_mode) {
         uint8_t skip = fs_run < fs_n[fs_mode];
-        if (fs_mode == 1 && frame_credit < FRAME_COST)
-            skip = 0;
+        if (fs_mode == 1 && !frame_waiting)
+            skip = 0;       // (the one before is on the screen: this one is shown)
         if (skip) {
             fs_run++;
             return 1;

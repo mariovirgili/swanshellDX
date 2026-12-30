@@ -38,7 +38,9 @@ registers at each entry of the block translated for that address. GBRUN_REGCMP=1
 the plugin's own - the runs of bytes that differ, the long ones listed: a
 block one region has not; and every region's table: its places into the
 last segment). GBRUN_OAMSAME=1: how many times
-the sprites are rebuilt with the OAM unchanged.
+the sprites are rebuilt with the OAM unchanged. GBRUN_FS=n: the menu's
+FRAMESKIP as n (1: AUTO) from the first Game Boy frame, and at the end
+how many frames had their picture left out.
 GBRUN_LAND=file (with GBRUN_HW): every place a jump, a call or a return
 lands on outside the translated code, with how often, from GBRUN_PROF_FROM
 - for gbpar.py, which says where the assembly's stretches are better
@@ -435,6 +437,14 @@ def h_sd(uc, addr, size, name):
         if not st.get('gbv_armed', True): return
         st['gbv_armed'] = False
         st['gbframes'] += 1
+        # (GBRUN_FS=n: the menu's FRAMESKIP as n - 1 is AUTO - from the first Game Boy frame on; at the end
+        # how many frames had their picture left out, fs_run seen going up)
+        if os.environ.get('GBRUN_FS'):
+            uc.mem_write(syms['gbv_fs_mode'] & 0xFFFF, bytes([int(os.environ['GBRUN_FS'])]))
+            if 'fs_run' in syms:
+                v = uc.mem_read(syms['fs_run'] & 0xFFFF, 1)[0]
+                if v > st.get('fs_last', 0): st['fs_out'] = st.get('fs_out', 0) + 1
+                st['fs_last'] = v; st['fs_longest'] = max(st.get('fs_longest', 0), v)
         # (GBRUN_SRAMBAD=1: the cartridge's RAM - the SRAM's first 32 KiB - loses what is written,
         # FFh again at every Game Boy frame: a console whose SRAM does not keep it)
         if os.environ.get('GBRUN_SRAMBAD'): ctypes.memset(sram[0], 0xFF, 0x8000)
@@ -1223,6 +1233,10 @@ if os.environ.get('GBRUN_SLOW') and 's_exit_slow' in syms:
         uc.hook_add(UC_HOOK_CODE, h_slow, None, (seg << 16) + soff2, (seg << 16) + soff2)
     import atexit
     atexit.register(lambda: [print('  slow %6d  %s' % (v, k)) for k, v in slow.most_common(16)])
+if os.environ.get('GBRUN_FS'):
+    import atexit
+    atexit.register(lambda: print('FRAMESKIP %s: %d of %d Game Boy frames with their picture left out, %d in a row at most'
+                                  % (os.environ['GBRUN_FS'], st.get('fs_out', 0), st['gbframes'], st.get('fs_longest', 0))))
 if os.environ.get('GBRUN_PACE'):
     # GBRUN_PACE=from-to: in those Game Boy frames, at gbv_wait's entry: the WonderSwan's time in lines, next_at, line_base, list_ready
     p0, p1 = [int(x) for x in os.environ['GBRUN_PACE'].split('-')]

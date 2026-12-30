@@ -1627,16 +1627,19 @@ static void stats_show(void) {
    A frame left out: its list, sprites and palettes are not made, the WS
    goes on showing the last ones (the patterns and maps are written as
    the game writes them, as always). The Game Boy runs every frame, its
-   sound and its time too. AUTO: left out when the frame ends after the
-   next one's time (behind), 5 in a row at most. The patterns kept a frame
+   sound and its time too. AUTO (patch 593): left out when the list of
+   the frame before has not been shown yet (list_ready: two frames ended
+   inside one WonderSwan frame), where FRAMESKIP OFF waits for the screen;
+   5 in a row at most. Until then it was "when the frame ends after the
+   next one's time", whenever the plugin was behind. The patterns kept a frame
    late (tq_*) meet a list not made as two sets waiting: written at once,
    as when two frames end in one WS frame (gbv_line0). */
 static const uint8_t __far fs_n[6] = { 0, 5, 1, 2, 3, 5 };
 static uint8_t fs_skip(void) {
     if (gbv_fs_mode) {
         uint8_t skip = fs_run < fs_n[gbv_fs_mode];
-        if (gbv_fs_mode == 1 && (int16_t) (gbv_now_lines() - (uint16_t) (next_at + 201)) < 0)
-            skip = 0;       // (on time: shown)
+        if (gbv_fs_mode == 1 && !list_ready)
+            skip = 0;       // (the list before is on the screen: this one is shown)
         if (skip) {
             fs_run++;
             return 1;
