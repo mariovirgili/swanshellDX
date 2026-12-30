@@ -40,12 +40,14 @@ uint8_t gbf_ser_on;
 #define ser_on gbf_ser_on
 uint8_t gbf_vbl_done;           // this frame's vertical blank was begun
 #define vbl_done gbf_vbl_done
+// (not under GB_WS, where patch 582 had put it: schedule() sets it on the
+// PC too, and host/gbftest did not build)
+uint8_t gbf_stat_off;       // (patch 582) the last schedule left STAT's events out (STAT_MASKED below; gb_asm.s sets it too)
 #ifdef GB_WS
 // (gb_asm.s, sched_any: the event at gbf_m0_pos, if that is the one set,
 // is mode 0's interrupt at a line's end and nothing else; cleared here
 // wherever what it rests on changes and sched_any is not come to)
 uint8_t gbf_m0_ev;
-uint8_t gbf_stat_off;       // (patch 582) the last schedule left STAT's events out (STAT_MASKED below; gb_asm.s sets it too)
 uint16_t gbf_m0_pos, gbf_m0_lim;
 #define M0_EV_OFF() (gbf_m0_ev = 0)
 #else
@@ -411,13 +413,29 @@ void gbf_io_write(uint8_t r, uint8_t v) {
             sync();
         }
         break;
-    case GB_DIV:
+    case GB_DIV: {
+        // (patch 587) A serial transfer under way goes on. Its bits are
+        // clocked by the fall of bit 6 of the count of cycles DIV is the
+        // top of, every 128 cycles; the count set to 0 makes that bit fall
+        // at once if it was set, and the bits left follow by the new count
+        // (gb_bus.c's set_div). The transfer was dropped here, with no
+        // interrupt: Shin Megami Tensei Devil Children, which looks for the
+        // other console with no interrupt left on but the serial port's
+        // and writes DIV meanwhile, waited for it for ever.
+        uint8_t bits = 0;
         timer_sync();
+        serial_sync();
+        if (ser_on) {
+            uint16_t now = DIV_MC();
+            bits = (uint16_t) (ser_end - (now & ~127)) >> 7;    // (1 to 8)
+            if (now & 64) bits--;
+        }
         div_off = -POS();
         tim_last = 0;
-        if (ser_on) ser_on = 0, gb_io[GB_SC] &= 0x7F;      // (a transfer under way is dropped: not the hardware's way)
+        if (ser_on) ser_end = (uint16_t) bits << 7;     // (0: its end is the next cycle's event)
         schedule();
         break;
+    }
     case GB_TIMA:
         timer_sync();
         gb_io[r] = v;
