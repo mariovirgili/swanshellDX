@@ -212,7 +212,21 @@ void zx_run_frame(void) {
     zx.beep_start = zx.ear;
     // (frame_t carries the last instruction's overrun into this frame)
     z80.irq = 1;
-    run_to(ZX_INT_T);
+    // (patch 591) The INT line is low for 32 T-states and the Z80 looks
+    // at it at every instruction's end: no instruction is that long, so
+    // with the interrupts on a frame's interrupt is never lost. The
+    // recompiler runs a block at a time, though, and the block that ended
+    // the last frame can have gone further past its end than 32 T-states:
+    // run_to(ZX_INT_T) then had nothing to run, and the interrupt was
+    // never looked at. A wait loop of 37 T-states a turn lost 5 in 37
+    // (Bruce Lee RX: 53 of 419 frames), a loop of 270 lost 9 in 10 -
+    // every one a frame the game stood still for. The processor is now
+    // entered for one T-state then: with the interrupts on it takes the
+    // interrupt before anything else (drc_z80_run looks before the next
+    // block; z80_run before the next instruction), late by what the block
+    // overran, as it has always been late by an overrun under 32. With
+    // them off it runs a block, or an instruction, as it does below.
+    run_to(zx.frame_t < ZX_INT_T ? ZX_INT_T : zx.frame_t + 1);
     z80.irq = 0;
     // (in thirds: the recompiler's count of the cycles left, a 16-bit
     // one, is then the T-state's distance from the slice's end; drc.c)
