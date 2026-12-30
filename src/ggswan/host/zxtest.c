@@ -159,6 +159,10 @@ static void save_z80(const char *path) {
 // ZX_WATCH=hex: the writes to that address of the picture, with the frame
 static long watch = -1;
 static uint32_t cur_frame;
+// (the picture's moment in the frame, for zxswan: here the picture is made at the frame's end, as before)
+void zx_platform_picture(void) {
+}
+
 void zx_platform_screen_write(uint16_t a) {
     if ((long) a == watch)
         printf("frame %u: %04X = %02X (pc %04X)\n", (unsigned) cur_frame, a, mem[a], z80.pc);

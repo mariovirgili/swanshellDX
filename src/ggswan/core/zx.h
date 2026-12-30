@@ -81,6 +81,17 @@ uint8_t zx_platform_tape_byte(uint32_t pos);
 // (provided by the platform: a write to 4000h-5AFFh, the picture; may be
 // empty)
 void zx_platform_screen_write(uint16_t a);
+/// (patch 594) The moment of the frame the picture is taken at: the beam
+/// has come to character row 20, 50,176 T-states into the frame (zx.c
+/// zx_run_frame). A television draws each line at its own time and games
+/// know it: Arkanoid rubs its bat out once the beam has gone past and
+/// draws it again before the beam is back, so that at the frame's end,
+/// where the picture was taken until now, the bat is half there in two
+/// frames of five. Three quarters down the picture what is drawn right
+/// after the interrupt is done, and what waits for the beam to pass has
+/// not begun.
+#define ZX_PIC_T (ZX_TOP_T + 224u * 8u * 20u)
+void zx_platform_picture(void);
 // (the CPU: gg.c's, the interpreter's z80_run or the recompiler's, and
 // the cycles it has left while it runs; the PC tools set them)
 extern int32_t (*gg_cpu_run)(int32_t cycles);

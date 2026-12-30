@@ -228,10 +228,13 @@ void zx_run_frame(void) {
     // them off it runs a block, or an instruction, as it does below.
     run_to(zx.frame_t < ZX_INT_T ? ZX_INT_T : zx.frame_t + 1);
     z80.irq = 0;
-    // (in thirds: the recompiler's count of the cycles left, a 16-bit
-    // one, is then the T-state's distance from the slice's end; drc.c)
-    run_to(ZX_FRAME_T / 3);
-    run_to(ZX_FRAME_T / 3 * 2);
+    // (in three: the recompiler's count of the cycles left, a 16-bit
+    // one, is then the T-state's distance from the slice's end; drc.c.
+    // Patch 594: the second ends where the picture is taken, zx.h - they
+    // were thirds of the frame)
+    run_to(ZX_PIC_T / 2);
+    run_to(ZX_PIC_T);
+    zx_platform_picture();
     run_to(ZX_FRAME_T);
     zx.frame_t -= ZX_FRAME_T;
     zx.border = zx.fe & 7;   // (the recompiler writes zx.fe only)

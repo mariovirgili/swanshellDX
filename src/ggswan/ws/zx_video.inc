@@ -358,16 +358,24 @@ GGSWAN_HOST_VISIBLE void video_init(void) {
 static void zx_beep_frame(void);   // (main.c, after pcm_frame)
 GGSWAN_HOST_VISIBLE void video_present(void);
 static void pcm_frame(void);
+// (patch 594) the frame's end: its sound. The picture has been taken on
+// the way, zx_platform_picture
 void gg_platform_frame_end(void) {
     zx_beep_frame();
-    if (frame_skip_now()) {
-        prof_phase = PROF_VIDEO;
-        gg_platform_psg_flush();
-        pcm_frame();
-        prof_phase = PROF_OTHER;
-        return;
-    }
-    video_present();
+    prof_phase = PROF_VIDEO;
+    gg_platform_psg_flush();
+    pcm_frame();
+    prof_phase = PROF_OTHER;
+}
+
+// (patch 594) the picture, as the beam comes to row 20 (zx.h ZX_PIC_T;
+// zx.c calls this between two runs of the processor): what the frame's
+// end did until now, but for the sound
+void zx_platform_picture(void) {
+    uint8_t was = prof_phase;
+    if (!frame_skip_now())
+        video_present();
+    prof_phase = was;
 }
 
 GGSWAN_HOST_VISIBLE void video_present(void) {
@@ -387,8 +395,6 @@ GGSWAN_HOST_VISIBLE void video_present(void) {
     }
 #endif
     prof_phase = PROF_VIDEO;
-    gg_platform_psg_flush();
-    pcm_frame();
     uint8_t sq = sg_squeeze;
     if (sq != sg_sq_t) {
         // (the whole picture's tiles have six of a cell's lines: every
