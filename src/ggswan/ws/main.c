@@ -5052,7 +5052,10 @@ static uint16_t step_pressed(uint16_t k) {
 // START + Y1 (Y up) held for a second: back to the menu (nileswan soft
 // reset: the menu starts again and writes the cartridge RAM, in SRAM, to
 // the game's .sav; the Game Gear has no Y buttons)
-static uint8_t exit_held;
+// (patch 596: a second of the WonderSwan's frames, counted from vblanks
+// as the state's keys are. It was sixty of the game's frames: two
+// seconds in a game at 30 frames a second, three at 20.)
+static uint8_t exit_held, exit_v, exit_n;
 #ifdef ST_STATES
 static void dyn_save(void);
 #endif
@@ -5061,7 +5064,17 @@ static void exit_check(uint16_t k) {
         exit_held = 0;
         return;
     }
-    if (++exit_held < 60)
+    uint8_t v = vblanks, hz = refresh_hz[refresh_mode];
+    if (!exit_held) {
+        exit_held = 1;
+        exit_v = v;
+        exit_n = 0;
+        return;
+    }
+    // (vblanks goes back by hz once a second, the frames' count)
+    exit_n += (uint8_t) (v - exit_v + (v < exit_v ? hz : 0));
+    exit_v = v;
+    if (exit_n < hz)
         return;
 #ifdef ST_STATES
     outportb(WS_SOUND_CH_CTRL_PORT, 0);
@@ -5460,7 +5473,8 @@ static void dyn_save(void) {
     uint8_t bad = 0;
     if (gg_cpu_run != drc_z80_run || drc_stat_blocks == dyn_blocks) return;
     st_windows_restore();
-    if (!drc_dyn_sort() || !dyn_path(1)) return;   // (in the order they were translated)
+    drc_dyn_begin();
+    if (!dyn_path(1)) return;
     // the blocks /NILESWAN/DYN's file has are not written to the game's
     const char *d = dyn_dist_path();
     if (d && f_open(&st_fp, d, FA_READ) == FR_OK) {
@@ -5496,13 +5510,20 @@ static void dyn_save(void) {
             buf[0] = 'D'; buf[1] = 'Y'; buf[2] = 'N'; buf[3] = ST_KIND;
             if (f_write(&st_fp, buf, 4, &br) != FR_OK || br != 4) bad = 1;
         }
+        // the blocks neither file has, in the order they were translated
+        // (patch 596: only those are sorted, and when there is none - a
+        // state brought back makes the game's blocks again, all of them
+        // in the file - nothing is)
+        st_windows_restore();
         uint8_t added = 0;
+        if (!bad && !drc_dyn_sort()) bad = 2;
         while (!bad) {
             st_windows_restore();               // (the table is read through them)
             if (!(k = drc_dyn_list(&pos, buf, DYN_CHUNK / 3))) break;
             if (f_write(&st_fp, buf, k * 3, &br) != FR_OK || br != k * 3) bad = 1;
             added = 1;
         }
+        if (bad == 2) bad = 0;
 #ifdef DYN_SP
         if (added && !bad) {
             buf[0] = (uint8_t) z80.sp; buf[1] = (uint8_t) (z80.sp >> 8); buf[2] = DYN_SP;

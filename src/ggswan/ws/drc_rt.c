@@ -2442,23 +2442,28 @@ uint8_t drc_dynq_step(void) {
 #endif
 
 /*
- * drc_dyn_sort: the translated blocks put in the order they were
- * translated (code bank, offset in it: the cache is filled in order), so
- * that at the next start they are translated in the same order: a long
- * block stops where one already translated starts (drc.c known_start),
- * and in another order some would end elsewhere. Their table entries in
- * the translation buffer's IRAM (no translation while a file is written):
- * a count for each KiB of each code bank, then the entries placed by it
- * and sorted inside it. How many blocks; dyn_sorted = 0 if they do not
- * fit (drc_dyn_list then goes in the table's order). Then a bit for each
- * table entry, all 0: drc_dyn_mark sets those of the blocks the file has
- * already, which drc_dyn_list leaves out (main.c dyn_save: only the new
- * ones are added to it).
+ * The blocks translated that a game's .dyn does not have yet, for main.c
+ * dyn_save. drc_dyn_begin: a bit for each table entry in the translation
+ * buffer's IRAM (no translation while a file is written), all 0;
+ * drc_dyn_mark sets those of the blocks the files have; drc_dyn_sort then
+ * puts the others in the order they were translated (code bank, offset
+ * in it: the cache is filled in order), so that at the next start they
+ * are translated in the same order: a long block stops where one already
+ * translated starts (drc.c known_start), and in another order some would
+ * end elsewhere. Their table entries after the bits, counted by the KiB
+ * of code they are in (the counts at the buffer's end) and sorted inside
+ * it. How many: 0, nothing to write; dyn_sorted = 0 if they do not fit
+ * (drc_dyn_list then goes in the table's order).
+ * (Patch 596: until then every block was sorted first and the files'
+ * marked after, at each exit that had a block translated. In the
+ * simulator L'Abbaye des Morts, some 400 blocks made again since a state
+ * was brought back and all of them in its file, took 0.77 s to find
+ * none new; 0.16 s this way.)
  */
 #define DYN_BUCKETS (DRC_CODE_BANKS * 64)
-#define DYN_HEAD (HASH_SIZE / 8)   // (the counts, then a bit a table entry)
-#define DYN_MAX ((BUF_SIZE - DYN_HEAD) / 2)
-_Static_assert(DYN_BUCKETS * 2 <= DYN_HEAD, ".dyn: counts");
+#define DYN_HEAD (HASH_SIZE / 8)   // (a bit a table entry)
+#define DYN_MAX ((BUF_SIZE - DYN_HEAD - DYN_BUCKETS * 2) / 2)
+_Static_assert(DYN_HEAD + DYN_BUCKETS * 2 + 1024 <= BUF_SIZE && !(DYN_HEAD & 1), ".dyn: the buffer");
 static uint16_t dyn_sorted;
 static uint8_t dyn_entry(const uint16_t __far *tw, uint16_t h) {
     uint16_t off = tw[(T_OFF / 2) + h];
@@ -2466,9 +2471,8 @@ static uint8_t dyn_entry(const uint16_t __far *tw, uint16_t h) {
 #ifdef GGSWAN_MSX
     // (nor the blocks for SP in low RAM: made again when SP gets there;
     // nor those for SP anywhere)
-    if ((bank & MSX_LOW_KEY) && bank < 0xFD)
-        return 0;
-    if (MSX_ANY_ON() && (bank & MSX_ANY_KEY) && bank < 0xFD)
+    if ((bank & (MSX_LOW_KEY | MSX_ANY_KEY)) && bank < 0xFD
+            && ((bank & MSX_LOW_KEY) || MSX_ANY_ON()))
         return 0;
 #endif
     return off && off != DRC_NOT_TRANSLATED && bank != RAM_KEY;
@@ -2476,31 +2480,39 @@ static uint8_t dyn_entry(const uint16_t __far *tw, uint16_t h) {
 static uint32_t dyn_key(const uint16_t __far *tw, uint16_t h) {
     return ((uint32_t) ((const uint8_t __far*) tw)[T_CODE + h] << 16) | tw[(T_OFF / 2) + h];
 }
+void drc_dyn_begin(void) {
+    dyn_sorted = 0;
+    memset((uint8_t*) IRAM(BUF_ADDR), 0, DYN_HEAD);
+}
 uint16_t drc_dyn_sort(void) {
     const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);
     const uint8_t __far *tb = (const uint8_t __far*) tw;
-    uint16_t *cnt = (uint16_t*) IRAM(BUF_ADDR);
-    uint16_t *ix = cnt + DYN_HEAD / 2;
+    const uint8_t *bits = (const uint8_t*) IRAM(BUF_ADDR);
+    uint16_t *ix = (uint16_t*) IRAM(BUF_ADDR + DYN_HEAD);
+    uint16_t *cnt = (uint16_t*) IRAM(BUF_ADDR + BUF_SIZE - DYN_BUCKETS * 2);
     uint16_t n = 0, h, i;
     dyn_sorted = 0;
-    memset(cnt, 0, DYN_HEAD);
-    for (h = 0; h < HASH_SIZE; h++)
-        if (dyn_entry(tw, h)) {
+    memset(cnt, 0, DYN_BUCKETS * 2);
+    // (most entries are empty: the offset first, one read for those)
+    for (h = 0; h < HASH_SIZE; h++) {
+        uint16_t off = tw[(T_OFF / 2) + h];
+        if (off && !((bits[h >> 3] >> (h & 7)) & 1) && dyn_entry(tw, h)) {
             n++;
-            cnt[tb[T_CODE + h] * 64 + (tw[(T_OFF / 2) + h] >> 10)]++;
+            cnt[tb[T_CODE + h] * 64 + (off >> 10)]++;
         }
-    if (!n || n > DYN_MAX) {
-        memset(cnt, 0, DYN_HEAD);
-        return n;
     }
+    if (!n || n > DYN_MAX)
+        return n;
     for (i = 0, h = 0; i < DYN_BUCKETS; i++) {   // (counts -> first place)
         uint16_t c = cnt[i];
         cnt[i] = h;
         h += c;
     }
-    for (h = 0; h < HASH_SIZE; h++)
-        if (dyn_entry(tw, h))
-            ix[cnt[tb[T_CODE + h] * 64 + (tw[(T_OFF / 2) + h] >> 10)]++] = h;
+    for (h = 0; h < HASH_SIZE; h++) {
+        uint16_t off = tw[(T_OFF / 2) + h];
+        if (off && !((bits[h >> 3] >> (h & 7)) & 1) && dyn_entry(tw, h))
+            ix[cnt[tb[T_CODE + h] * 64 + (off >> 10)]++] = h;
+    }
     for (i = 1; i < n; i++) {   // (only inside a KiB: a few each)
         uint16_t e = ix[i], j = i;
         uint32_t k = dyn_key(tw, e);
@@ -2511,11 +2523,8 @@ uint16_t drc_dyn_sort(void) {
         ix[j] = e;
     }
     dyn_sorted = n;
-    memset(cnt, 0, DYN_HEAD);
     return n;
 }
-#undef DYN_BUCKETS
-
 // drc_dyn_mark: the block at pc of bank is in the file already
 void drc_dyn_mark(uint16_t pc, uint8_t bank) {
     const uint16_t __far *tw = MK_FP(DRC_TABLE_SEG, 0);

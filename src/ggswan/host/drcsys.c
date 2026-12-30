@@ -320,7 +320,7 @@ int sys_dyn_save(const char *path, int kind) {
     uint8_t b[510], h[4];
     uint16_t pos = 0, k;
     int n = 0;
-    drc_dyn_sort();
+    drc_dyn_begin();
     FILE *f = fopen(path, "r+b");
     if (f && fread(h, 1, 4, f) == 4 && h[0] == 'D' && h[1] == 'Y' && h[2] == 'N' && h[3] == kind) {
         while (fread(b, 1, 3, f) == 3)
@@ -331,7 +331,9 @@ int sys_dyn_save(const char *path, int kind) {
         if (!(f = fopen(path, "wb"))) return -1;
         fputc('D', f); fputc('Y', f); fputc('N', f); fputc(kind, f);
     }
-    while ((k = drc_dyn_list(&pos, b, sizeof(b) / 3)) != 0) {
+    // (the blocks the file has not, in the order they were translated)
+    uint16_t left = drc_dyn_sort();
+    while (left && (k = drc_dyn_list(&pos, b, sizeof(b) / 3)) != 0) {
         fwrite(b, 3, k, f);
         n += k;
     }

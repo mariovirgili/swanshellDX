@@ -209,6 +209,7 @@ uint8_t drc_dynq_step(void);
 /// .dyn: the translated blocks put in the order they were translated (how
 /// many), those the file has marked, then the others listed from *pos on
 /// (3 bytes each)
+void drc_dyn_begin(void);
 uint16_t drc_dyn_sort(void);
 void drc_dyn_mark(uint16_t pc, uint8_t bank);
 uint16_t drc_dyn_list(uint16_t *pos, uint8_t *out, uint16_t max);

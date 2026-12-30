@@ -593,6 +593,7 @@ static void load_rom(void) {
 /* ---- the keys ---- */
 
 static uint8_t exit_held;
+static uint16_t exit_t0;
 
 /* ---- the state kept and brought back ----
  * START + A held half a second keeps the machine as it is, START + B
@@ -863,7 +864,15 @@ void gb_frame_keys(void) {
         else st_wait = 0;
     }
     if ((k & (WS_KEY_START | WS_KEY_Y1)) == (WS_KEY_START | WS_KEY_Y1)) {
-        if (++exit_held >= 60) leave();
+        // (patch 596: a second of the console's time, in its lines as the
+        // state keys' half second below. It was sixty of the Game Boy's
+        // frames: six seconds in a game at 10 frames a second)
+        if (!exit_held) {
+            exit_held = 1;
+            exit_t0 = gbv_now_lines();
+        } else if ((uint16_t) (gbv_now_lines() - exit_t0) >= 11920) {
+            leave();
+        }
         start_used = 1;
         return;
     }
