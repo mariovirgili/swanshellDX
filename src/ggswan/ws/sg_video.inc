@@ -1292,6 +1292,61 @@ static uint8_t sg_kind_rover;            // rotating eviction cursor (avoids thr
 // screen drawn for less than a frame with another kind's tiles, or half
 // its own new ones: Salamander's ship)
 static uint8_t sg_kind_hold[SG_KINDS];
+#ifndef GGSWAN_HOST
+// (patch 592) the kind a key was found at, by six bits made of the key:
+// sg_spr_pass1_asm asks it before it looks through the keys, and believes
+// it only when that kind's key is the one (drc_asm.s)
+uint8_t sg_kind_hint[64];
+#endif
+// (patch 592) the two loops over sg_kind_hold, two kinds a turn: 40 turns
+// of 27 cycles a frame for the first and of 11 for the second, a fortieth
+// of Gyruss' frame. live is 0 or 1 and hold 0 to 3, so a word does two;
+// with an odd sg_kind_max the last turn takes the kind after the last,
+// inside the arrays (SG_KINDS is even), never live.
+static inline void sg_hold_built(void) {
+#ifndef GGSWAN_HOST
+    uint16_t n = (uint16_t) (sg_kind_max + 1) >> 1;
+    uint8_t *h = sg_kind_hold;
+    const uint8_t *l = sg_kind_live;
+    if (!n)
+        return;
+    __asm__ volatile (
+        "1:\n\t"
+        "movw %%ss:(%%si), %%ax\n\t"
+        "shlw $1, %%ax\n\t"
+        "movw %%ss:(%%di), %%dx\n\t"
+        "andw $0x0101, %%dx\n\t"
+        "orw %%dx, %%ax\n\t"
+        "movw %%ax, %%ss:(%%di)\n\t"
+        "addw $2, %%si\n\t"
+        "addw $2, %%di\n\t"
+        "loop 1b"
+        : "+c" (n), "+S" (l), "+D" (h) : : "ax", "dx", "cc", "memory");
+#else
+    for (uint8_t k = 0; k < sg_kind_max; k++)
+        sg_kind_hold[k] = (uint8_t) ((sg_kind_hold[k] & 1) | (sg_kind_live[k] ? 2 : 0));
+#endif
+}
+static inline void sg_hold_shown(void) {
+#ifndef GGSWAN_HOST
+    uint16_t n = (uint16_t) (sg_kind_max + 1) >> 1;
+    uint8_t *h = sg_kind_hold;
+    if (!n)
+        return;
+    __asm__ volatile (
+        "1:\n\t"
+        "movw %%ss:(%%di), %%ax\n\t"
+        "andw $0x0202, %%ax\n\t"
+        "shrw $1, %%ax\n\t"
+        "movw %%ax, %%ss:(%%di)\n\t"
+        "addw $2, %%di\n\t"
+        "loop 1b"
+        : "+c" (n), "+D" (h) : : "ax", "cc", "memory");
+#else
+    for (uint8_t k = 0; k < sg_kind_max; k++)
+        sg_kind_hold[k] >>= 1;
+#endif
+}
 
 // a kind for a new key: one without a key or not in this frame, from the
 // rover on, one not held first
@@ -1632,8 +1687,7 @@ static void build_sprites(void) {
     spr_ready = 1;
     spr_back ^= 1;
     sg_spr_dirty = 0;
-    for (uint8_t k = 0; k < sg_kind_max; k++)
-        sg_kind_hold[k] = (uint8_t) ((sg_kind_hold[k] & 1) | (sg_kind_live[k] ? 2 : 0));
+    sg_hold_built();
 }
 
 // the sprite table built to the WS (it copies it at the end of the screen)
@@ -1641,8 +1695,7 @@ static void sprites_publish(void) {
     if (!spr_ready)
         return;
     spr_ready = 0;
-    for (uint8_t k = 0; k < sg_kind_max; k++)
-        sg_kind_hold[k] >>= 1;   // (the table built is the one shown now)
+    sg_hold_shown();             // (the table built is the one shown now)
     outportb(0x04, spr_port04);
     outportb(0x05, 0);
     outportb(0x06, spr_count);

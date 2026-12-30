@@ -593,14 +593,46 @@ sg_spr_pass1_asm:
     cmp ax, word ptr [bp + 26]              // same key as previous sprite?
     je .Lp1_cached
     mov word ptr [bp + 26], ax
+    // (patch 592) where this key's kind was the last time it was looked
+    // for: sg_kind_hint[h], h six bits of the key - the pattern's number
+    // with itself two bits down (the 16x16 ones go by fours) and the
+    // color two bits up. It is only asked: a kind under kind_max whose
+    // key is this one is the kind, whatever put the number there (the
+    // keys are all different without the limit). A sprite whose kind is
+    // there, most of them from a frame to the next, no longer looks
+    // through the forty keys
+    mov dl, al
+    shr dl, 2
+    xor dl, al
+    mov dh, ah
+    shr dh, 2
+    xor dl, dh
+    and dx, 0x003F
+    mov di, dx                              // DI = the key's place in the table
+    mov dl, byte ptr [sg_kind_hint + di]
+    cmp dl, byte ptr [bp + 25]              // kind_max
+    jae .Lp1_look
+    push di
+    mov di, dx
+    shl di, 1
+    cmp word ptr [sg_kind_key + di], ax
+    pop di
+    je .Lp1_hit                             // (DX = the kind)
+.Lp1_look:
+    push di
     mov di, offset sg_kind_key
     mov cl, byte ptr [bp + 25]              // kind_max
     xor ch, ch
     repne scasw
+    pop dx                                  // (the key's place; the flags are SCASW's)
     jne .Lp1_miss_cache
     sub di, offset sg_kind_key
     shr di, 1
     dec di                                  // DI = hit index
+    xchg di, dx
+    mov byte ptr [sg_kind_hint + di], dl    // for the next time
+.Lp1_hit:
+    mov di, dx
     mov byte ptr [sg_kind_live + di], 1
     mov ax, di
     mov byte ptr [bp + 28], al              // last_k = hit
