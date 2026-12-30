@@ -217,8 +217,8 @@ Their speed is what patches 501 to 515 worked on - the sprites' table, the
 DMA's registers, code in the work RAM's banks, the maps written through
 pointers, the Color's palettes, where the routines' jumps land. On the model
 of the console those three scenes take 23%, 10% and 14% fewer cycles a frame
-than they did with patch 506; they have not been measured on the console
-again.
+than they did with patch 506; they were not measured on the console
+again until patch 586.
 
 Patches 543 and 577 to 585 went on from there: four times the room for
 translated code, no event at every line for an interrupt that a game asks
@@ -226,7 +226,9 @@ for and never takes, the copies a game writes out instruction by
 instruction, the DMA's loops, the palette's data written through HL. By
 the model Toki Tori takes 21% fewer cycles a frame than with patch 578,
 Mario Tennis 16% fewer, and Crystalis in play 27% fewer than with patch
-581 (below, "New since patch 516").
+581 (below, "New since patch 516"). On the console the plugin of patch
+586, with no frame skip, runs the three scenes at 25, 24 and 11 frames a
+second, and Wario Land 3 at 21 ("Speed on the console", below).
 
 Both Game Boy plugins keep a `.dyn` file next to a game (below, "Translation
 kept between sessions"); OPTIONS > DYN LOAD says when its blocks are
@@ -368,7 +370,7 @@ What patches 517 to 585 changed, plugin by plugin. Each patch has its entry,
 with what was measured, in the plugins'
 [changelog](src/ggswan/README.md#changelog). The cycles are those of the
 model of the console (below, "Measured, not guessed"), not frames a second
-counted on the console.
+counted on the console: those are in "Speed on the console", below.
 
 - **The Z80 plugins.** `.dyn` files made on a PC without playing, read
   from `/NILESWAN/DYN` (patch 554: the Game Gear, Master System, SG-1000,
@@ -539,42 +541,50 @@ How it is made: [src/ggswan/GB-AOT.md](src/ggswan/GB-AOT.md).
 
 ### Speed on the console
 
-Frames a second on a SwanCrystal with a nileswan, plugins of patch 364 (Alex
-Kidd and Bank Panic: patch 372; the ColecoVision games: patch 375), the screen
-at 75 Hz, no frame skip (Game Boy: AUTO); the average of one to four profiles
-taken in play with PROFILER SAVE. The systems run at 60 frames a
-second (the Spectrum at 50). The Game Boy Color's rows are of games
-compiled ahead of time with patch 500 (Wario Land 3: patch 493), the same
-screen and frame skip, one profile each (Wario Land 3: four, two a run); the
-Color plugin's patches since then, 501 to 515, are not in them.
+Frames a second on a SwanCrystal with a nileswan, the screen at 75 Hz and
+FRAMESKIP OFF in every plugin, from profiles taken in play with PROFILER
+SAVE. The systems run at 60 frames a second (the Spectrum at 50).
 
-The table has not been made again since: what the later patches gained -
-those of "New since patch 516", above, among them - is not in it.
+"Patch 586" is every plugin as of patch 586, two to four profiles a game
+(Wario Land 3: one). A profile is the frames of one second: 60 at most,
+and 60 when the plugin sat idle for a third of the second or more - a game
+that keeps up shows 53 to 63 in any one second; a second cut short by the
+menu is brought to a whole one. A game's figure is their average. "Before"
+is this table as it was: the plugins of patch 364 (Alex Kidd and Bank
+Panic 372, the ColecoVision games 375), one to four profiles a game. The
+Game Boy's two games had FRAMESKIP AUTO then, and the Color's four were
+games compiled ahead of time with patch 500 (Wario Land 3: 493), not run
+by the plugin: those six rows are not like for like.
 
-| Plugin | Game | Frames a second |
-|---|---|---|
-| Game Gear | Columns | 57 |
-| Game Gear | Aladdin | 34 |
-| Game Gear | Ayrton Senna's Super Monaco GP II | 22 |
-| Master System | Castle of Illusion | 55 |
-| Master System | Alex Kidd in Miracle World | 60 |
-| SG-1000 | Bank Panic | 60 |
-| SG-1000 | Congo Bongo | 42 |
-| ColecoVision | Burgertime | 43 |
-| ColecoVision | BC's Quest for Tires | 58 |
-| ColecoVision | Gyruss | 48 |
-| ColecoVision | Donkey Kong | 37 |
-| Game Boy | Super Mario Land | 56 |
-| Game Boy | Super Mario Land 2 | 54 |
-| Game Boy Color | Wario Land 3 | 16 to 33 |
-| Game Boy Color | Donkey Kong Country, the first level | 19 |
-| Game Boy Color | Mario Tennis, a match | 17 |
-| Game Boy Color | Shantae, the intro | 11 |
-| MSX | Arkanoid | 56 |
-| MSX | Salamander | 28 |
-| MSX | L'Abbaye des Morts | 26 |
-| ZX Spectrum | Bruce Lee | 23 (of 50) |
-| ZX Spectrum | Arkanoid | 21 (of 50) |
+| Plugin | Game | Before | Patch 586 |
+|---|---|---|---|
+| Game Gear | Columns | 57 | 60 |
+| Game Gear | Aladdin | 34 | 46 |
+| Game Gear | Ayrton Senna's Super Monaco GP II | 22 | 27 |
+| Master System | Castle of Illusion | 55 | 56 |
+| Master System | Alex Kidd in Miracle World | 60 | 60 |
+| SG-1000 | Bank Panic | 60 | 60 |
+| SG-1000 | Congo Bongo | 42 | 59 |
+| ColecoVision | Burgertime | 43 | 48 |
+| ColecoVision | BC's Quest for Tires | 58 | 60 |
+| ColecoVision | Gyruss | 48 | 42 |
+| ColecoVision | Donkey Kong | 37 | 43 |
+| Game Boy | Super Mario Land | 56 | 60 |
+| Game Boy | Super Mario Land 2 | 54 | 58 |
+| Game Boy Color | Wario Land 3 | 16 to 33 | 21 |
+| Game Boy Color | Donkey Kong Country, the first level | 19 | 25 |
+| Game Boy Color | Mario Tennis, a match | 17 | 24 |
+| Game Boy Color | Shantae, the intro | 11 | 11 |
+| MSX | Arkanoid | 56 | 54 |
+| MSX | Salamander | 28 | 35 |
+| MSX | L'Abbaye des Morts | 26 | 34 |
+| ZX Spectrum | Bruce Lee (now: Bruce Lee RX) | 23 (of 50) | 29 (of 50) |
+| ZX Spectrum | Arkanoid | 21 (of 50) | 22 (of 50) |
+
+The moments profiled are not the same in the two columns, and a game's
+speed changes with what is on the screen: Gyruss, lower here, gave 36 to
+46 frames a second in the profiles of patches 518 to 541, and one of MSX
+Arkanoid's two seconds was translating new code (52 and 56).
 
 Games run at their own speed when the WonderSwan keeps up, and slower
 (never faster) when it does not: a game at 30 frames a second plays at half
