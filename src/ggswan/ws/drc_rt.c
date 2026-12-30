@@ -3879,6 +3879,36 @@ static void msx_low_set(uint8_t low) {
 #ifndef SP_FAST
 #define SP_FAST(sp) SP_OK(sp)
 #endif
+/*
+ * (patch 589) After an instruction that drc_z80_run gave the interpreter
+ * because the stack is out of the work RAM: 1 while the next one is the
+ * interpreter's too for that reason, and nothing has come up that the top
+ * of drc_z80_run's loop acts on before it looks at SP - the cycles out or
+ * the timing to plan again, HALT, an interrupt to take or the instruction
+ * after EI, a flush asked for, and each plugin's own: ColecoVision's NMI,
+ * the Spectrum's tape trap, msxswan's stack in low RAM (the top changes
+ * the keys for it) and its BIOS (the RAM test and the loops done at once
+ * there are looked for at the top). The instructions go on in a loop of
+ * their own then, drc_z80_run's SP_OUT_ON, with no way round through the
+ * top for each one - the fast look-up, which fails, and all its tests.
+ * L'Abbaye des Morts (MSX) takes a word of a table in the cartridge with
+ * LD SP,7096h / POP and runs on for 20 instructions before it gives SP
+ * back, each frame: Gio's profiles of patch 586 have 13 to 16 samples of
+ * 75 in the dispatcher and 15 to 17 in the interpreter for them.
+ */
+#if defined(GGSWAN_SF7000) && !defined(GGSWAN_ZX)
+#define SP_OUT_HERE() 0
+#elif defined(GGSWAN_ZX)
+#define SP_OUT_HERE() (!SP_OK(z80.sp) && !ZX_TAPE_TRAP(z80.pc))
+#elif defined(GGSWAN_MSX)
+#define SP_OUT_HERE() (z80.pc >= 0x4000u && !SP_OK(z80.sp) && !SP_LOW_OK(z80.sp))
+#elif defined(GGSWAN_COLECO)
+#define SP_OUT_HERE() (!SP_OK(z80.sp) && !z80_nmi_pending)
+#else
+#define SP_OUT_HERE() (!SP_OK(z80.sp))
+#endif
+#define SP_OUT_ON() (z80.cycles > 0 && !z80_break && !z80.halted && !(z80.irq && z80.iff1) && !z80.ei_pending \
+                     && !drc_flush_request && SP_OUT_HERE())
 
 #ifndef GGSWAN_HOST
 _Static_assert(HASH_SIZE == 8192 && T_PC == 0 && T_OFF == 0x4000
@@ -4799,6 +4829,15 @@ int32_t drc_z80_run(int32_t cycles) {
             { extern uint32_t hs_ram_pc[8192]; hs_ram_pc[pc & 8191]++; }
 #endif
             interp_one();
+            // (patch 589: the stack still out of the work RAM - the next
+            // instructions here, SP_OUT_ON above)
+            while (SP_OUT_ON()) {
+                drc_last_interp_pc = z80.pc;
+#ifdef GGSWAN_HOST
+                { extern uint32_t hs_ram_pc[8192]; hs_ram_pc[z80.pc & 8191]++; }
+#endif
+                interp_one();
+            }
             continue;
         }
         uint8_t bank = ram_code ? RAM_KEY : bank_key(pc);
