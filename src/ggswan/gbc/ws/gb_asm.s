@@ -1763,6 +1763,9 @@ gbv_copy32:
  * Country has 28 of them in every frame of a level.
  */
     AT_EVEN
+.Lsk_took_j:
+    jmp .Lsk_took               // (patch 602: as the next two)
+    AT_EVEN
 .Lsk_hint_j:
     jmp .Lsk_hint               // (patch 599: as the next one)
     AT_EVEN
@@ -1801,7 +1804,7 @@ gbv_spr_copies:
     mov cx, bx                  // CX = the place
     shr bx, 3
     test [bx + di], al
-    jnz .Lsk_use                // (looked at already this frame)
+    jnz .Lsk_took_j             // (looked at already this frame)
     test dh, dh
     jz .Lsk_take                // (no pattern written since it was found the same)
     // the copy's planes 0 and 1 against the tile's
@@ -1883,16 +1886,71 @@ gbv_spr_copies:
     pop di
     pop si
     or [bx + di], al
-    // (the place is this tile's from here. Left the other tile's, that
-    // tile - a sprite further on in this table - would find its place
-    // taken and use it unlooked at, with a pattern that may have changed
-    // since: now it comes here too, and has the copy compared)
-    mov bp, [si]
-    and bp, 0x1FF
+    // (patch 602) The place stays its owner's. Patch 599 made it this
+    // tile's, so that the owner - a sprite further on in this table -
+    // would not find it taken and use it unlooked at; but sprites()
+    // gives a tile with no place free the place of the other bank's
+    // tile of the same number only while that tile owns it, and Shantae's
+    // File Select, 76 pieces in 78 places, then had 20 to 26 of them
+    // given any place not taken, for a frame, at every change of its
+    // figure: other pieces' pictures all over her (Gio, on the console).
+    // The place is marked instead (GB_SPR_HBITS: taken through a hint,
+    // or by the search - gb_video.c), and its owner, finding it taken
+    // and marked, has the copy compared: .Lsk_took.
+    // A place that is no tile's (its owner forgotten: gbv_spr_forget,
+    // .Lsk_move) does become this tile's - there is no owner to wrong,
+    // and the tile is back on the short way at its next frame, not here
+    // for a comparison at each (Wario Land 3, Mario Tennis: a third of a
+    // percent of the frame).
+    push bx
     mov bx, cx
     shl bx, 1
+    cmp word ptr [bx + gbv_spr_owner], 0xFFFF
+    jne .Lsk_hmark
+    mov bp, [si]
+    and bp, 0x1FF
     mov [bx + gbv_spr_owner], bp
+    pop bx
     jmp .Lsk_use
+.Lsk_hmark:
+    pop bx
+    or [bx + GB_SPR_HBITS], al
+    jmp .Lsk_use
+// (patch 602) The tile's own place, taken already this frame: by this
+// tile, and there is nothing to look at; or by another tile whose hint or
+// search found its pattern there (GB_SPR_HBITS) - then the copy is that
+// tile's pattern for sure and this one's only if they are the same. The
+// same: used. Another: the place is that tile's for this frame, no
+// tile's from now on, and this one gets a place as one that has none.
+// BX = the place >> 3, AL = its bit, CX = the place, BP = the tile.
+.Lsk_took:
+    test [bx + GB_SPR_HBITS], al
+    jz .Lsk_took_use
+    push si
+    push di
+    mov di, cx
+    shl di, 5
+    mov si, bp
+    shl si, 5
+    test si, 0x2000
+    jz .Lsk_t0
+    add si, 0x2000              // (bank 1's: WS tiles 512 up)
+.Lsk_t0:
+    .irp k, 0, 4, 8, 12, 16, 20, 24, 28
+    mov bp, [si + GB_TILES + \k]
+    cmp bp, [di + GB_TILES + GB_SPR_COPY * 32 + \k]
+    jne .Lsk_tno
+    .endr
+    pop di
+    pop si
+.Lsk_took_use:
+    jmp .Lsk_use
+.Lsk_tno:
+    pop di
+    pop si
+    mov bp, [si]
+    and bp, 0x1FF               // (the tile again: BP was the compare's)
+    jmp .Lsk_move
 .Lsk_hno:
     pop di
     pop si

@@ -99,6 +99,11 @@
 #define GB_DSH_OK   0x3C8A
 #define GB_DSH_HDR  0x3C8C
 #define GB_DSH_OFF  0xF000
+// (patch 602) ... and after them, as GB_SPR_LBITS, a bit a place of the
+// sprites' copies: taken this frame by a tile that does not own it,
+// which found its pattern there (gb_asm.s, gbv_spr_copies; gb_video.c,
+// sprites) - the owner looks at the copy before it uses it.
+#define GB_SPR_HBITS 0x3C98
 #define GB_COLD_SCR 0xB000      // 2 KiB: the slow pieces while translating
 #define GB_DRC_RCX  0xB800      // 256 places of 8 (the second ROM area's)
 #define GB_RC_MASK  0x07F8      // (256 places)

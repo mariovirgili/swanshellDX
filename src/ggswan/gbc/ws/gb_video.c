@@ -1321,8 +1321,12 @@ static void sprites(void) {
         // (patch 599: late at a fixed place, gb_map.h - gb_asm.s reads it)
         uint8_t taken[(GB_SPR_COPIES + 7) / 8];
         uint8_t *late = (uint8_t*) GB_SPR_LBITS;
+        // (patch 602: the places taken by a tile that is not their owner,
+        // for a pattern found there - gb_asm.s's hint, the search below)
+        uint8_t *hint = (uint8_t*) GB_SPR_HBITS;
         memset(taken, 0, sizeof(taken));
         memset(late, 0, (GB_SPR_COPIES + 7) / 8);
+        memset(hint, 0, (GB_SPR_COPIES + 7) / 8);
         // (any left made now; the ones queued below not made by the
         // vertical blank before this table is swapped in: due 0 until then)
         ia16_disable_irq();
@@ -1358,6 +1362,14 @@ static void sprites(void) {
             const uint16_t *src = (const uint16_t*) GB_TILE(t & 0x100 ? 512 + (t & 0xFF) : t);
             uint8_t j = SPR_SLOT[t];
             uint8_t c = j < GB_SPR_COPIES && spr_owner[j] == t ? 0 : GB_SPR_COPIES;
+            if (c < GB_SPR_COPIES && SLOT_IN(taken, j) && SLOT_IN(hint, j)
+                && !gbv_same32((const uint16_t*) GB_TILE(GB_SPR_COPY + j), src)) {
+                // (patch 602: its place, taken already by another tile
+                // for its own pattern, which is not this one's - as
+                // gb_asm.s's .Lsk_took: no tile's place, and one for this)
+                spr_owner[j] = 0xFFFF;
+                c = GB_SPR_COPIES;
+            }
             if (c < GB_SPR_COPIES && !SLOT_IN(taken, j) && !dirty) {
                 // (no pattern written since this copy was last found the
                 // same: it still is)
@@ -1413,6 +1425,7 @@ static void sprites(void) {
                     uint8_t k = gbv_spr_twin(src, h, late);
                     if (k < GB_SPR_COPIES) {
                         SLOT_SET(taken, k);
+                        SLOT_SET(hint, k);
                         SPR_SLOT[t] = k;
                         *s = (*s & ~0x1FF) | (GB_SPR_COPY + k);
                         continue;
