@@ -328,6 +328,9 @@ typedef struct {
 #ifdef GGSWAN_COLECO
     uint8_t cv_megacart;   // cvswan: MegaCart (> 32 KiB, banked at C000h-FFFFh)
     uint8_t cv_hle;        // cvswan: the BIOS entries of cv_hle_entry() done natively
+    uint16_t cv_writer;    // ...and, inside the built-in BIOS's WRITER, where it
+                           // takes an object from the write queue (0: not found
+                           // as expected; drc_rt.c cv_writer_find, cv_hle.inc)
 #endif
     uint16_t ldi_off;      // routine for runs of LDI (drc_emit_ldi_stub),
                            // LDD's at ldi_off + DRC_LDD_DELTA (0: interpreted)

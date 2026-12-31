@@ -90,6 +90,7 @@ static inline uint16_t here(void) { return o_base + (uint16_t) (o - o_start); }
 static uint16_t c_ram_base, c_ram_win, c_ram_rwin, c_ram_mask, c_ram_iram, c_ram_end;
 static uint16_t c_segtab;
 static uint8_t c_ram_linear, c_segtab_1k, c_rom_wr_ignore, c_cv_megacart, c_cv_hle;
+static uint16_t c_cv_writer;
 static uint8_t c_psg_lo, c_psg_hi, c_vdp_pmask, c_vdp_pval;
 
 static void env_cache(const drc_env_t *e) {
@@ -106,6 +107,7 @@ static void env_cache(const drc_env_t *e) {
     c_rom_wr_ignore = e->rom_wr_ignore;
     c_cv_megacart = e->cv_megacart;
     c_cv_hle = e->cv_hle;
+    c_cv_writer = e->cv_hle ? e->cv_writer : 0;
     c_psg_lo = e->psg_hi ? e->psg_lo : 0x40u;
     c_psg_hi = e->psg_hi ? e->psg_hi : 0x7Fu;
     c_vdp_pmask = e->vdp_pmask ? e->vdp_pmask : 0xC0u;
@@ -9633,6 +9635,7 @@ static void emit_vfill(void) {
  * flags, registers, and interrupt timing. Preserves AX (AL and Z80 F in AH) on
  * every path.
  */
+#ifndef GGSWAN_COLECO
 static uint8_t sonic_sat_match(uint16_t pc, uint16_t *out_ptr, int8_t *out_iyd,
                                uint8_t *out_cmp, uint8_t *out_step) {
     if (FLAT || env->no_fast || pc > 0x3FD0)
@@ -9671,6 +9674,7 @@ static uint8_t sonic_sat_match(uint16_t pc, uint16_t *out_ptr, int8_t *out_iyd,
     *out_step = rd((uint16_t) (pc + 34));
     return 1;
 }
+#endif
 
 static void emit_sonic_sat(uint16_t nn_ptr, int8_t iyd, uint8_t cmp_imm, uint8_t step_x) {
     if (o + 320 >= o_limit)
@@ -10993,6 +10997,7 @@ static void emit_cv_bit_search(uint16_t pc, uint16_t q) {
  */
 // (the pads between the OUTs: NOP / NOP, 39 cycles a row less than PUSH / POP)
 static uint8_t sonic_nop_pads;
+#ifndef GGSWAN_COLECO
 static uint8_t sonic_tile_match(uint16_t pc, uint16_t *out_tot, uint16_t *out_bmp,
                                 uint16_t *out_dic, uint8_t *out_lsb) {
     if (FLAT || env->no_fast || !env->vdp_addr || !env->cls_off || pc > 0x3F80)
@@ -11100,6 +11105,7 @@ static uint8_t sonic_tile_match(uint16_t pc, uint16_t *out_tot, uint16_t *out_bm
     sonic_nop_pads = pads == 1;
     return 1;
 }
+#endif
 
 static void emit_sonic_tile(uint16_t a_tot, uint16_t a_bmp, uint16_t a_dic, uint8_t lsb) {
     if (o + 768 >= o_limit)
@@ -11447,7 +11453,9 @@ static void emit_sonic_tile(uint16_t a_tot, uint16_t a_bmp, uint16_t a_dic, uint
 }
 
 #ifdef GGSWAN_COLECO
-#define CV_HLE(a) (c_cv_hle && cv_hle_entry(a))
+// (the public entries, and the write queue's loop inside WRITER: patch 597)
+#define CV_WRITER(a) (c_cv_writer && (a) == c_cv_writer)
+#define CV_HLE(a) (c_cv_hle && (cv_hle_entry(a) || CV_WRITER(a)))
 
 // Advance Z80 R (low 7 bits) by a constant M1 fetch count; preserves all regs.
 static void cv_emit_r_add(uint8_t m1) {
@@ -12061,7 +12069,8 @@ static void emit_cv_wr_spr(uint16_t target, uint16_t order, uint16_t local) {
 static int emit_cv_hle(uint16_t pc, uint8_t *out, uint16_t out_off, uint16_t out_max, drc_result_t *res) {
     // TIME_MGR emits the long-timer path after exit_reg (575 bytes
     // including the four-way MegaCart exit in the host build).
-    if (out_max < 512 || (pc == 0x1FD3 && out_max < 608) || rd(pc) != 0xC3)
+    // (WRITER's loop is not a jump of the table: the helper's block below)
+    if (out_max < 512 || (pc == 0x1FD3 && out_max < 608) || (rd(pc) != 0xC3 && !CV_WRITER(pc)))
         return 0;
     if (pc == 0x1FDC && !env->sg_st_off)
         return 0;
@@ -12386,7 +12395,7 @@ static uint8_t flags_need(uint16_t pc, uint16_t from) {
         }
         ask = len > room;
 #ifdef GGSWAN_COLECO
-        if ((nx & 0xFFC0u) == 0x1FC0u) ask = 1;   // (1FC0h-1FFFh: where CV_HLE's are)
+        if ((nx & 0xFFC0u) == 0x1FC0u || CV_WRITER(nx)) ask = 1;   // (1FC0h-1FFFh, WRITER's loop: where CV_HLE's are)
 #endif
         pc = nx;
     }
@@ -12779,9 +12788,16 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
     uint8_t sonic_sat = 0, ss_cmp = 0, ss_step = 0;
     int8_t ss_iyd = 0;
     uint16_t ss_ptr = 0;
+    // (cvswan, patch 597: not the two loops of Sonic the Hedgehog's own
+    // cartridge, here and below: its code at its addresses, the Game
+    // Gear's RAM and video chip - never a ColecoVision's, where only the
+    // BIOS is under 4000h - and the plugin's 256 KiB had no room left
+    // for the native WRITER: 10.8 KiB given back)
+#ifndef GGSWAN_COLECO
     if (!ram && pc <= 0x3FD0 && n == 4 && !ins[0].pre && ins[0].op == 0xD9
         && !ins[1].pre && ins[1].op == 0x7C && !ins[2].pre && ins[2].op == 0xA7 && !ins[3].pre && ins[3].op == 0x20)
         sonic_sat = sonic_sat_match(pc, &ss_ptr, &ss_iyd, &ss_cmp, &ss_step);
+#endif
     uint8_t rlc_mul = 0, rm_base = 0, rm_delta = 0;
     if (!ram && n == 2 && ins[0].pre == 0xCB && ins[0].op == 0x11
         && !ins[1].pre && (ins[1].op == 0xD2 || ins[1].op == 0x30))
@@ -12792,9 +12808,11 @@ static int translate_1(const drc_env_t *e, uint16_t pc, uint8_t *out,
         otir_trow = otir_trow_match(n, pc, end, ram, &otir_fill, &otir_step, &check_end);
     uint8_t sonic_tile = 0, st_lsb = 0;
     uint16_t st_tot = 0, st_bmp = 0, st_dic = 0;
+#ifndef GGSWAN_COLECO
     if (!ram && pc <= 0x3F80 && n >= 10 && !ins[0].pre && ins[0].op == 0x2A
         && !ins[1].pre && ins[1].op == 0xAF && ins[2].pre == 0xED && ins[2].op == 0x42)
         sonic_tile = sonic_tile_match(pc, &st_tot, &st_bmp, &st_dic, &st_lsb);
+#endif
 
     // generate
     idle_block = is_idle(n, pc, ram);

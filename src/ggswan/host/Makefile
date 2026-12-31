@@ -109,7 +109,7 @@ cvtest: sg_main.c sg_ref.h ../core/cv_bios.h ../core/gg.c ../core/sg_vdp.c ../co
 wssim_cv: wssim.c wssim_drcst.c sg_ref.h ../core/cv_bios.h ../ws/main.c ../ws/sg_video.inc ../core/gg.c ../core/sg_vdp.c ../core/z80.c
 	$(CC) $(CFLAGS) -DGGSWAN_SG1000 -DGGSWAN_COLECO -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $(filter %.c,$^)
 
-libdrcsys_cv.so: drcsys.c sg_ref.h ../core/cv_bios.h ../ws/main.c ../ws/sg_video.inc ../ws/drc_rt.c ../drc/drc.c ../core/gg.c ../core/sg_vdp.c ../core/z80.c
+libdrcsys_cv.so: drcsys.c sg_ref.h ../core/cv_bios.h ../ws/main.c ../ws/sg_video.inc ../ws/cv_hle.inc ../ws/drc_rt.c ../drc/drc.c ../core/gg.c ../core/sg_vdp.c ../core/z80.c
 	$(CC) $(CFLAGS) -shared -fPIC -DGGSWAN_SG1000 -DGGSWAN_COLECO -DGGSWAN_HOST -DGGSWAN_HOST_VISIBLE= -I. -I../core -I../ws -o $@ $(filter %.c,$^)
 
 # sfswan (the SF-7000, -DGGSWAN_SF7000 on top of -DGGSWAN_SG1000): the

@@ -67,6 +67,15 @@ void host_step(uint16_t pc) {
     else step_op[op]++;
 }
 void sys_step_report(void) {
+#ifdef GGSWAN_COLECO
+    {
+        // (cvswan's native WRITER, cv_hle.inc: CV_HLE_CHECK=1 checks each call)
+        extern uint32_t cvw_stat[5];
+        if (cvw_stat[0])
+            printf("  cv writer: %u calls, %u objects done, %u left to the BIOS; %u calls checked against the interpreter, %u differ\n",
+                   cvw_stat[0], cvw_stat[1], cvw_stat[2], cvw_stat[3], cvw_stat[4]);
+    }
+#endif
     for (int k = 0; k < 8; k++) {
         int b = 0; for (int i = 1; i < 256; i++) if (step_op[i] > step_op[b]) b = i;
         if (!step_op[b]) break;

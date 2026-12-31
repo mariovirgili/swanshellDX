@@ -2197,6 +2197,10 @@ static uint8_t known_start(uint16_t pc) {
     return 0;
 }
 
+#ifdef GGSWAN_COLECO
+static uint8_t cv_writer_looked;
+static uint16_t cv_writer_find(void);
+#endif
 static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
     prof_phase = PROF_TRANSLATE;
     drc_last_tr_pc = pc;
@@ -2209,6 +2213,13 @@ static uint16_t translate(uint16_t pc, uint8_t bank, uint16_t h) {
     }
     drc_result_t r;
     uint8_t *buf = (uint8_t*) IRAM(BUF_ADDR);
+#ifdef GGSWAN_COLECO
+    // (once, with the BIOS in its place: before the first block is made)
+    if (!cv_writer_looked) {
+        cv_writer_looked = 1;
+        env.cv_writer = drc_cv_bios_own ? 0 : cv_writer_find();
+    }
+#endif
 #ifdef GGSWAN_MSX
 #ifdef MSX_HLE_EXPERIMENTAL
     env.msx_hle = (drc_msx_hle && !drc_msx_bios_own && bank == 0) ? 1 : 0;
@@ -2931,6 +2942,37 @@ uint16_t drc_stat_op_lines[16];   // ...and the WS lines they took
 static void drc_helper_body(void);
 #ifdef GGSWAN_COLECO
 #include "cv_hle.inc"
+/*
+ * The built-in BIOS's WRITER, for cv_hle.inc's native loop (patch 597):
+ * the address in it where an object is taken from the queue, or 0. The
+ * native code stands for these bytes and no others - their T-states,
+ * the addresses their CALLs leave on the stack - so the three pieces
+ * (WRITER to the end of the sprites' code, q_next, put_cx) are checked
+ * by a sum: a BIOS assembled again with any of them changed runs as Z80
+ * code, as COLECO.ROM does, until the sums here and cv_hle.inc follow.
+ */
+static uint16_t cv_sum(uint16_t a, uint8_t n) {
+    uint16_t s = 0;
+    while (n--)
+        s = (uint16_t) (((s << 1) | (s >> 15)) ^ gg_slot[0][a++]);
+    return s;
+}
+static uint16_t cv_writer_find(void) {
+    const uint8_t GGFAR *b = gg_slot[0];
+    cvw_writer = 0;
+    if (b[0x1FE8] != 0xC3) return 0;
+    uint16_t wr = (uint16_t) (b[0x1FE9] | (b[0x1FEA] << 8));
+    if (wr > 0x1E00u || b[wr + 22] != 0xCD || b[wr + 34] != 0xCD || b[wr + 69] != 0xCA) return 0;
+    uint16_t qn = (uint16_t) (b[wr + 23] | (b[wr + 24] << 8));
+    uint16_t cx = (uint16_t) (b[wr + 70] | (b[wr + 71] << 8));
+    if (qn > 0x1F00u || cx > 0x1F00u || (uint16_t) (b[wr + 35] | (b[wr + 36] << 8)) != (uint16_t) (wr + 44))
+        return 0;
+    if (cv_sum(wr, 0xE5) != 0x11CDu || cv_sum(qn, 0x0D) != 0xE50Bu || cv_sum(cx, 0x77) != 0xEAC0u)
+        return 0;
+    cvw_writer = wr;
+    cvw_put_cx = cx;
+    return (uint16_t) (wr + 13);
+}
 #endif
 #ifdef GGSWAN_MSX
 uint8_t drc_msx_hle = 0;
@@ -5082,7 +5124,7 @@ int32_t drc_z80_run(int32_t cycles) {
         // nothing, the interpreter goes on from there)
         if (drc_check && !ram_failed
 #ifdef GGSWAN_COLECO
-            && !(env.cv_hle && cv_hle_entry(pc))
+            && !(env.cv_hle && (cv_hle_entry(pc) || (env.cv_writer && pc == env.cv_writer)))
 #endif
 #ifdef GGSWAN_MSX
             && !(drc_msx_hle && msx_hle_entry(pc))

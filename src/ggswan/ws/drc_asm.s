@@ -1510,3 +1510,523 @@ psg_run:
     pop cx
     pop bx
     IA16_RET
+
+#ifdef GGSWAN_COLECO
+    // uint8_t cvw_plan_asm(uint16_t o): cv_hle.inc's cvw_plan for the
+    // console (patch 597) - the object at o of WRITER's queue, what it
+    // will write: into cvw_obj and cvw_part, its T-states added to cvw_t;
+    // 1, or 0 when the BIOS's code must do it (cvw_t as it was). The same
+    // tests and the same results as the C one, which the PC library runs
+    // and checks against the interpreter; a console build with -DCVW_IN_C
+    // has the C one, to compare (not a MegaCart's objects, cv_writer).
+    // Everything the object is made of must be in the cartridge and inside
+    // one of its two 16 KiB slots, and is read through ES. The body is
+    // there twice (CVW_PLAN): first with all of it in the slot at 8000h -
+    // one test for each piece, ES loaded once (a cartridge of 16 KiB has
+    // nothing else); and when a piece is not there, from the start again
+    // with the segment looked up for each piece in the table at 8800h
+    // (drc_rt.c: a word for each KiB of the Z80's memory).
+    // cvw_part_t: pst 0, x 2, y 4, dst 6, fr 8, b 9 (14 bytes);
+    // cvw_obj: kind 0, n 1, o 4, gfx 6, st 8, frames 10, offs 12;
+    // cvw_tmp: x0 0, y0 2, frames 4, offsets 6, parts 8, left 10, t 12.
+    // BP: the part's place in cvw_part. DI: the macros' own.
+    // (\reg: BX or SI. \fast: the slot at 8000h only)
+.macro CVW_ES fast, reg
+    .if !\fast
+    mov di, \reg
+    shr di, 9
+    and di, 0x7E
+    mov es, [di + 0x8800]
+    .endif
+.endm
+.macro CVW_ROM fast, reg, len, no
+    .if \fast
+    lea di, [\reg - 0x8000]
+    cmp di, 0x4000 - \len
+    ja .Lcvp_all
+    .else
+    lea di, [\reg + \len - 1]
+    xor di, \reg
+    test di, 0xC000
+    jnz \no
+    cmp \reg, 0x8000
+    jb \no
+    .endif
+.endm
+    // (BX, CX bytes from it: CX 1 or more)
+.macro CVW_ROMV fast, no
+    .if \fast
+    lea di, [bx - 0x8000]
+    cmp di, 0x3FFF
+    ja .Lcvp_all
+    add di, cx
+    cmp di, 0x4000
+    ja .Lcvp_all
+    .else
+    mov di, bx
+    add di, cx
+    dec di
+    xor di, bx
+    test di, 0xC000
+    jnz \no
+    cmp bx, 0x8000
+    jb \no
+    .endif
+.endm
+.macro CVW_PLAN fast, x
+    CVW_ROM \fast, si, 6, .Lcvp_no
+    CVW_ES \fast, si
+    mov bx, es:[si]                 // its graphics
+    mov dx, es:[si + 2]             // its status
+    mov [cvw_obj + 6], bx
+    mov [cvw_obj + 8], dx
+    CVW_ROM \fast, bx, 7, .Lcvp_no
+    CVW_ES \fast, bx
+    mov al, es:[bx]
+    mov ah, al
+    and al, 15
+    cmp al, 2
+    jb .Lcvp_no                     // (semi-mobile, mobile)
+    cmp al, 4
+    je .Lcvp_cx\x
+    // a sprite: its frame and place from its status, five bytes of the RAM
+    mov cx, dx
+    and cx, 0xE000
+    cmp cx, 0x6000
+    jne .Lcvp_no
+    and dx, 0x03FF
+    cmp dx, 0x03FB
+    ja .Lcvp_no
+    mov bp, offset cvw_part
+    mov di, dx
+    mov al, [di + 0x8000]
+    mov [bp + 8], al
+    mov ax, [di + 0x8001]
+    mov [bp + 2], ax
+    mov ax, [di + 0x8003]
+    mov [bp + 4], ax
+    call .Lcvw_spr\x
+    jc .Lcvp_no
+    mov byte ptr [cvw_obj], 1
+    jmp .Lcvp_yes
+.Lcvp_cx\x:
+    shr ah, 4
+    mov [cvw_obj + 1], ah
+    jnz .Lcvp_parts\x
+    add word ptr [cvw_t], 207       // (put_obj to put_cx, and its "ret z")
+    mov byte ptr [cvw_obj], 3
+    jmp .Lcvp_yes
+.Lcvp_parts\x:
+    mov cx, dx
+    and cx, 0xE000
+    cmp cx, 0x6000
+    jne .Lcvp_no
+    mov si, dx
+    and si, 0x03FF
+    cmp si, 0x03FB
+    ja .Lcvp_no
+    mov ax, [cvw_wb]                // (WORK_BUFFER clear of the status)
+    sub ax, dx
+    add ax, 3
+    and ax, 0x03FF
+    cmp ax, 7
+    jbe .Lcvp_no
+    mov ax, [si + 0x8001]
+    mov [cvw_tmp], ax
+    mov ax, [si + 0x8003]
+    mov [cvw_tmp + 2], ax
+    mov al, [si + 0x8000]           // the frame: its lists at gfx + 1 + 4 * frame
+    xor ah, ah
+    shl ax, 2
+    inc ax
+    add bx, ax
+    CVW_ROM \fast, bx, 4, .Lcvp_no
+    CVW_ES \fast, bx
+    mov ax, es:[bx]
+    mov dx, es:[bx + 2]
+    mov [cvw_obj + 10], ax
+    mov [cvw_tmp + 4], ax
+    mov [cvw_obj + 12], dx
+    mov [cvw_tmp + 6], dx
+    mov cl, [cvw_obj + 1]
+    xor ch, ch
+    mov [cvw_tmp + 10], cl
+    mov bx, ax                      // n frames
+    CVW_ROMV \fast, .Lcvp_no
+    shl cx, 1
+    mov bx, dx                      // 2n offsets
+    CVW_ROMV \fast, .Lcvp_no
+    mov bx, [cvw_obj + 4]           // 2n bytes: the parts
+    add bx, 4
+    mov [cvw_tmp + 8], bx
+    CVW_ROMV \fast, .Lcvp_no
+    mov bp, offset cvw_part
+.Lcvp_part\x:
+    mov bx, [cvw_tmp + 8]
+    CVW_ES \fast, bx
+    mov si, es:[bx]                 // the part
+    add word ptr [cvw_tmp + 8], 2
+    CVW_ROM \fast, si, 6, .Lcvp_no
+    CVW_ES \fast, si
+    mov bx, es:[si]                 // its graphics
+    mov dx, es:[si + 2]             // its status: five bytes of the RAM,
+    mov ax, dx                      // in one KiB of it, clear of the object's
+    sub ax, 0x6000
+    cmp ax, 0x1FFB
+    ja .Lcvp_no
+    and ax, 0x03FF
+    cmp ax, 0x03FB
+    ja .Lcvp_no
+    mov ax, dx
+    sub ax, [cvw_obj + 8]
+    add ax, 4
+    and ax, 0x03FF
+    cmp ax, 8
+    jbe .Lcvp_no
+    mov [bp], dx
+    CVW_ROM \fast, bx, 7, .Lcvp_no
+    CVW_ES \fast, bx
+    mov al, es:[bx]
+    and al, 15
+    cmp al, 2
+    jb .Lcvp_no
+    cmp al, 4
+    je .Lcvp_no
+    mov dx, bx
+    mov bx, [cvw_tmp + 4]           // its frame
+    CVW_ES \fast, bx
+    mov al, es:[bx]
+    inc word ptr [cvw_tmp + 4]
+    mov [bp + 8], al
+    mov bx, [cvw_tmp + 6]           // its place: the object's and two bytes
+    CVW_ES \fast, bx
+    mov ax, es:[bx]
+    add word ptr [cvw_tmp + 6], 2
+    mov cl, ah
+    xor ah, ah
+    add ax, [cvw_tmp]
+    mov [bp + 2], ax
+    mov al, cl
+    xor ah, ah
+    add ax, [cvw_tmp + 2]
+    mov [bp + 4], ax
+    mov bx, dx
+    call .Lcvw_spr\x
+    jc .Lcvp_no
+    mov ax, [bp + 6]                // (its entry clear of the object's status)
+    sub ax, [cvw_obj + 8]
+    add ax, 3
+    and ax, 0x03FF
+    cmp ax, 7
+    jbe .Lcvp_no
+    add bp, 14
+    dec byte ptr [cvw_tmp + 10]
+    jnz .Lcvp_part\x
+    jmp .Lcvp_parts_done
+.endm
+    // A sprite object (SI, six bytes in the ROM; BX its graphics, seven)
+    // with its frame and place in the part at BP: its four bytes and its
+    // entry in the sprites' table into the part, its T-states to cvw_t.
+    // Carry: the BIOS's code does it (not seen, its entry not in the RAM).
+.macro CVW_SPR fast, x
+.Lcvw_spr\x:
+    CVW_ES \fast, bx
+    mov al, es:[bx]
+    and al, 15
+    mov dx, 691 + 26                // (put_obj's start, psp_0, psp_1, psp_3, the copy)
+    mov ah, 8
+    cmp al, 3
+    jne 1f
+    mov ah, 32
+    add dx, 2
+1:
+    mov cx, [bp + 4]                // Y: above the top, seen while its last lines are
+    test ch, ch
+    jz 2f
+    cmp ch, 0xFF
+    jne .Lcvs_no
+    mov al, cl
+    add al, ah
+    jnc .Lcvs_no
+    jz .Lcvs_no
+    add dx, 33 - 5
+2:
+    add dx, 5
+    mov [bp + 9], cl
+    mov cx, [bp + 2]                // X: left of the screen, the early clock
+    xor al, al
+    test ch, ch
+    jz 3f
+    cmp ch, 0xFF
+    jne .Lcvs_no
+    mov al, cl
+    add al, ah
+    jnc .Lcvs_no
+    jz .Lcvs_no
+    add cl, 32
+    mov al, 0x80
+    add dx, 70 - 19
+3:
+    add dx, 19
+    mov [bp + 10], cl
+    mov ch, al
+    mov cl, es:[bx + 1]             // the first name
+    mov bx, es:[bx + 5]             // the frames: color, name
+    mov al, [bp + 8]
+    xor ah, ah
+    shl ax, 1
+    add bx, ax
+    .if \fast
+    lea di, [bx - 0x8000]
+    cmp di, 0x4000 - 2
+    ja .Lcvs_all
+    .else
+    CVW_ROM 0, bx, 2, .Lcvs_no
+    CVW_ES 0, bx
+    .endif
+    mov ax, es:[bx]
+    or al, ch
+    mov [bp + 12], al
+    add ah, cl
+    mov [bp + 11], ah
+    CVW_ES \fast, si
+    mov al, es:[si + 4]             // its entry: four bytes of the RAM in one
+    xor ah, ah                      // KiB, not over WORK_BUFFER (the copy reads it)
+    shl ax, 2
+    add ax, [cvw_local]
+    mov [bp + 6], ax
+    mov cx, ax
+    sub cx, 0x6000
+    cmp cx, 0x1FFC
+    ja .Lcvs_no
+    and cx, 0x03FF
+    cmp cx, 0x03FC
+    ja .Lcvs_no
+    sub ax, [cvw_wb]
+    add ax, 3
+    and ax, 0x03FF
+    cmp ax, 6
+    jbe .Lcvs_no
+    add [cvw_t], dx
+    clc
+    ret
+.endm
+    .global cvw_plan_asm
+    .type cvw_plan_asm, @function
+cvw_plan_asm:
+    push bx
+    push cx
+    push si
+    push di
+    push bp
+    push es
+    mov si, ax
+    mov [cvw_obj + 4], si
+    mov ax, [cvw_t]
+    mov [cvw_tmp + 12], ax
+    mov es, [0x8800 + 2 * 32]       // (the slot at 8000h)
+    CVW_PLAN 1, _f
+    // (a piece outside the slot at 8000h: all of it again, the other way)
+.Lcvs_all:
+    pop ax                          // (from the sprite's part: its return)
+.Lcvp_all:
+    mov ax, [cvw_tmp + 12]
+    mov [cvw_t], ax
+    mov si, [cvw_obj + 4]
+    CVW_PLAN 0, _g
+.Lcvp_parts_done:
+    // (put_obj to put_cx, its start, a turn of pcx_1 for each part with
+    // its jump back, its end: 384 + 527 n)
+    mov al, [cvw_obj + 1]
+    xor ah, ah
+    mov cx, 527
+    mul cx
+    add ax, 384
+    add [cvw_t], ax
+    mov byte ptr [cvw_obj], 2
+.Lcvp_yes:
+    mov ax, 1
+    jmp .Lcvp_out
+.Lcvp_no:
+    mov ax, [cvw_tmp + 12]
+    mov [cvw_t], ax
+    xor ax, ax
+.Lcvp_out:
+    pop es
+    pop bp
+    pop di
+    pop si
+    pop cx
+    pop bx
+    IA16_RET
+    CVW_SPR 1, _f
+    CVW_SPR 0, _g
+.Lcvs_no:
+    stc
+    ret
+    .size cvw_plan_asm, . - cvw_plan_asm
+
+    // void cvw_commit_asm(uint16_t sp): cv_hle.inc's cvw_commit for the
+    // console - the object cvw_plan_asm planned, written: the RAM, the
+    // words the BIOS's code leaves under sp (SP in WRITER's loop) and the
+    // Z80's registers as put_obj's RET leaves them (z80: AF 0, BC 2, DE 4,
+    // HL 6, IX 16, IY 18). The same as the C one.
+    // BP: sp. SI: the part. DH: MUX_SPRITES. CL: parts left.
+    .global cvw_commit_asm
+    .type cvw_commit_asm, @function
+cvw_commit_asm:
+    push bx
+    push cx
+    push si
+    push di
+    push bp
+    mov bp, ax
+    mov si, offset cvw_part
+    mov dh, [0x8000 + 0x03C7]
+    mov al, [cvw_obj]
+    cmp al, 2
+    je .Lcvc_cx
+    ja .Lcvc_cx0
+    // a sprite: its four bytes in WORK_BUFFER and in its entry
+    add si, 9
+    mov bx, [cvw_wb]
+    call .Lcvc_put4
+    mov bx, [cvw_part + 6]
+    call .Lcvc_put4
+    lea bx, [bp - 4]
+    mov ax, [cvw_wb]
+    add ax, 2
+    call .Lcvc_sw
+    mov word ptr [z80 + 2], 0
+    mov ax, [cvw_part + 6]
+    add ax, 4
+    mov [z80 + 4], ax
+    mov ax, [cvw_wb]
+    add ax, 4
+    mov [z80 + 6], ax
+    mov ax, [cvw_obj + 6]
+    mov [z80 + 18], ax
+    mov ax, [cvw_obj + 4]
+    mov [z80 + 16], ax
+    // (LDIR's last turn: S of MUX_SPRITES, bits 3 and 5 of A + the byte)
+    mov al, [cvw_part + 12]
+    add al, dh
+    mov ah, al
+    and ah, 0x08
+    and al, 0x02
+    shl al, 4
+    or ah, al
+    mov al, dh
+    and al, 0x80
+    or ah, al
+    mov al, dh
+    mov [z80], ax
+    jmp .Lcvc_out
+.Lcvc_cx0:
+    lea bx, [bp - 4]
+    mov ax, [cvw_obj + 6]
+    call .Lcvc_sw
+    mov word ptr [z80], 0x5400      // (AND 0Fh gave 0)
+    mov ax, [cvw_obj + 4]
+    mov [z80 + 4], ax
+    mov [z80 + 16], ax
+    mov ax, [cvw_obj + 8]
+    mov [z80 + 6], ax
+    mov ax, [cvw_obj + 6]
+    mov [z80 + 18], ax
+    jmp .Lcvc_out
+.Lcvc_cx:
+    mov cl, [cvw_obj + 1]
+.Lcvc_part:
+    mov bx, [si]                    // the part's status: frame, X, Y
+    and bx, 0x03FF
+    mov al, [si + 8]
+    mov [bx + 0x8000], al
+    mov ax, [si + 2]
+    mov [bx + 0x8001], ax
+    mov ax, [si + 4]
+    mov [bx + 0x8003], ax
+    mov bx, [si + 6]
+    add si, 9
+    call .Lcvc_put4
+    add si, 5
+    dec cl
+    jnz .Lcvc_part
+    sub si, 5                       // WORK_BUFFER: the last part's
+    mov bx, [cvw_wb]
+    call .Lcvc_put4
+    lea bx, [bp - 4]
+    mov ax, [cvw_obj + 8]
+    call .Lcvc_sw
+    lea bx, [bp - 6]
+    mov ah, [cvw_obj + 2]
+    mov al, 1
+    call .Lcvc_sw
+    mov cl, [cvw_obj + 1]
+    xor ch, ch
+    dec cx                          // n - 1
+    lea bx, [bp - 8]
+    mov ax, [cvw_obj + 10]
+    add ax, cx
+    call .Lcvc_sw
+    shl cx, 1
+    lea bx, [bp - 10]
+    mov ax, [cvw_obj + 4]
+    add ax, cx
+    call .Lcvc_sw
+    lea bx, [bp - 12]
+    mov ax, [cvw_obj + 12]
+    add ax, cx
+    call .Lcvc_sw
+    lea bx, [bp - 14]
+    mov ax, [cvw_put_cx]
+    add ax, 0x63
+    call .Lcvc_sw
+    lea bx, [bp - 16]
+    mov ax, [cvw_wb]
+    add ax, 2
+    call .Lcvc_sw
+    mov ah, 0x42                    // (DEC C to 0)
+    mov al, dh
+    mov [z80], ax
+    mov ah, [cvw_obj + 2]
+    xor al, al
+    mov [z80 + 2], ax
+    mov cl, [cvw_obj + 1]
+    xor ch, ch
+    mov ax, [cvw_obj + 10]
+    add ax, cx
+    mov [z80 + 4], ax
+    mov ax, [cvw_obj + 8]
+    mov [z80 + 6], ax
+    shl cx, 1
+    mov ax, [cvw_obj + 12]
+    add ax, cx
+    mov [z80 + 18], ax
+    mov ax, [cvw_obj + 4]
+    add ax, cx
+    mov [z80 + 16], ax
+.Lcvc_out:
+    pop bp
+    pop di
+    pop si
+    pop cx
+    pop bx
+    IA16_RET
+    // (nothing here lies across the end of the RAM's KiB: cv_writer,
+    // cvw_plan_asm)
+    // the four bytes at SI to the RAM at the Z80's address BX
+.Lcvc_put4:
+    and bx, 0x03FF
+    mov ax, [si]
+    mov [bx + 0x8000], ax
+    mov ax, [si + 2]
+    mov [bx + 0x8002], ax
+    ret
+    // AX to the RAM at the Z80's address BX, a word under SP
+.Lcvc_sw:
+    and bx, 0x03FF
+    mov [bx + 0x8000], ax
+    ret
+    .size cvw_commit_asm, . - cvw_commit_asm
+#endif
