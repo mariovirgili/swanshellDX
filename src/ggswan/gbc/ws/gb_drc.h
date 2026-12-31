@@ -203,6 +203,7 @@ extern const uint16_t __far drc_rc_sites[];     // (patch 543: gb_drc.c, rc_patc
 #define ST_SKIP_LY   141    /* a loop that waits for a line (AL): to the line before it at once */
 #define ST_FILL4     144    /* LD (HL+), A x 4 / DEC B / JR NZ */
 #define ST_FILL4S    147    /* LD (HL+), A / INC HL x 3 / DEC B / JR NZ */
-#define ST_COUNT     50
+#define ST_WAIT_LCG  150    /* a wait that steps a seed as it goes round (four words after): its whole turns at once */
+#define ST_COUNT     51
 
 #endif

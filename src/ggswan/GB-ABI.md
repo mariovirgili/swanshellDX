@@ -154,6 +154,18 @@ A loop that only counts BC down (`DEC BC / LD A, B / OR C / JR NZ`, a
 program's delay) is passed over to its last turn, or as far as the
 time to the next event goes (`s_delay_bc`).
 
+A wait that steps a pseudo-random seed while it goes round (gbcswan,
+patch 598: Shantae's for the vertical blank, `CALL rnd / LDH A, (n) /
+OR A / JR NZ` back to the call, with `rnd` "seed = 17 * seed + c" on 16
+bits of the work RAM between `PUSH HL / PUSH DE` and `POP DE / POP HL /
+RET`, 75 cycles a turn in all) has its whole turns done at once at the
+block's start, as many as fit before the next event (`s_wait_lcg`): the
+seed stepped that many times, and what a turn leaves - A the byte
+waited on, the flags of `OR A`, the three words under the stack. The
+turn the event falls in is the translated code's, so an interrupt is
+taken where it would be. `gb_drc.c`, `lcg_wait`, has the bytes a
+program must have for it: the seed's address and c are its own.
+
 A loop that only loads A from memory or an I/O register, tests it and
 jumps back is a wait: nothing can change what it reads before the next
 event (memory: only an interrupt writes it) or the next line or mode

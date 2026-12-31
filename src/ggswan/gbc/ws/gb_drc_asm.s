@@ -186,6 +186,8 @@ drc_stubs:
     .word s_fill4 - . - 2
     .byte 0xE9
     .word s_fill4s - . - 2
+    .byte 0xE9
+    .word s_wait_lcg - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -4162,6 +4164,119 @@ mp_flush:
     pop si
     ret
 
+// (patch 598) A wait that steps a seed while it goes round - Shantae's
+// for the vertical blank, at 0855h: CALL rnd / LDH A, (n) / OR A / JR NZ
+// back to the CALL, where rnd is "seed = 17 * seed + c" on 16 bits of the
+// work RAM with HL and DE pushed and popped around it, 75 cycles a turn in
+// all (gb_drc.c, lcg_wait, has the bytes). Half of every frame of the game
+// went round there: 240 turns, 233 of the console's cycles each.
+// At the block's start, as s_delay_bc: the whole turns there is time for
+// before the next event are done at once - the seed stepped that many
+// times, their time taken off, and what a turn leaves behind: A the byte
+// waited on (not 0, or the loop would have ended), Z, N, H and C clear
+// (OR A), and under the stack the CALL's return address, HL and DE. The
+// turn the event falls in is the block's own code's, so an interrupt is
+// taken where it was before. Nothing is done when the byte is 0 already
+// (the loop is ending) or the stack is not in the work RAM or the high RAM.
+// After the call, a word each: the seed's place in the internal RAM, the
+// byte's, c, the CALL's return address.
+s_wait_lcg:
+    pop si
+    add si, 8
+    push si
+    mov di, cs:[si - 6]
+    cmp byte ptr [di], 0
+    je 9f
+    cmp bp, 0xC006
+    jb 9f
+    cmp bp, [gbc_wtop]
+    jbe 1f
+    cmp bp, 0xFF86
+    jb 9f
+1:
+    mov di, [gbf_cyc]
+    dec di                      // (never as far as the event itself)
+    jle 9f
+    cmp byte ptr [gb_dbl], 0
+    je 2f
+#ifdef WAIT_LCG_AS_BLOCKS
+    // (a test: at double speed a turn's four blocks take 39 of the
+    // count's units as they are translated - 3, 24, 8 and 4: a block
+    // drops its odd half, and the second cycle of a CB instruction and
+    // of a taken JR are whole units there - where 75 cycles are 37 and
+    // a half. Built so, a run is the build before's to the byte in
+    // every frame: gbrun.py, GBRUN_FHASH)
+    cmp di, 39
+    jb 9f
+    push dx
+    push ax
+    mov ax, di
+    xor dx, dx
+    mov di, 39
+    div di
+    push cx
+    push bx
+    mov cx, ax
+    mov bx, ax
+    shl ax, 2
+    add ax, bx
+    shl ax, 3
+    sub ax, bx                  // 39 a turn
+    sub [gbf_cyc], ax
+    mov ax, bx
+    xor bx, bx                  // (no more to take off below)
+    push bx
+    jmp 4f
+#else
+    shl di, 1
+#endif
+2:
+    cmp di, 75
+    jb 9f
+    push dx
+    push ax
+    mov ax, di
+    xor dx, dx
+    mov di, 75
+    div di                      // AX = the turns there is time for
+    push cx
+    push bx
+    mov cx, ax
+    push ax
+4:
+    mov di, cs:[si - 8]
+    mov dx, cs:[si - 4]
+    mov ax, [di]
+3:
+    mov bx, ax
+    shl ax, 4
+    add ax, bx
+    add ax, dx                  // seed = 17 * seed + c
+    loop 3b
+    mov [di], ax
+    pop ax
+    mov bx, ax
+    shl ax, 2
+    add ax, bx
+    mov bx, ax
+    shl ax, 4
+    sub ax, bx                  // 75 cycles a turn
+    call cyc_off
+    pop bx
+    pop cx
+    pop ax
+    pop dx
+    mov ax, cs:[si - 2]
+    mov [bp - GB_OFS - 2], ax
+    mov [bp - GB_OFS - 4], bx
+    mov [bp - GB_OFS - 6], dx
+    mov di, cs:[si - 6]
+    mov al, [di]
+    xor ah, ah
+    mov byte ptr [drc_n], 0
+9:
+    ret
+
     AT_EVEN                     // (the routines' bytes are an even number: the blocks start after them, at even addresses - Makefile.ggswan checks it)
     .global drc_stubs_end
 drc_stubs_end:
@@ -4241,3 +4356,4 @@ drc_stub_offs:
     .word s_skip_ly - drc_stubs
     .word s_fill4 - drc_stubs
     .word s_fill4s - drc_stubs
+    .word s_wait_lcg - drc_stubs

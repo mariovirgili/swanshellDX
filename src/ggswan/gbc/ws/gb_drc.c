@@ -870,7 +870,7 @@ static void cold_flush(uint8_t jump) {
 static void cyc_store(void) { E(0x89); E(0x3E); EW(ADDR(gbf_cyc)); }    // mov [gbf_cyc], di
 static void cyc_load(void) { E(0x8B); E(0x3E); EW(ADDR(gbf_cyc)); }     // mov di, [gbf_cyc]
 #define STUB_DATA(st) ((st) == ST_WRT || (st) == ST_WAIT_STAT || (st) == ST_VREG || (st) == ST_FAR \
-    || (st) == ST_BANKX || (st) == ST_UNR_DE || (st) == ST_UNR_BC)
+    || (st) == ST_BANKX || (st) == ST_UNR_DE || (st) == ST_UNR_BC || (st) == ST_WAIT_LCG)
 #define STUB_KEEP(st) ((st) == ST_RD || (st) == ST_RDT || (st) == ST_WRT || (st) == ST_WRV || (st) == ST_POP \
     || (st) == ST_INC_HL || (st) == ST_DEC_HL || (st) == ST_DAA || (st) == ST_P1 || (st) == ST_BANK0 \
     || (st) == ST_STAT || (st) == ST_LY || (st) == ST_WAIT_STAT || (st) == ST_WAIT_STAT2 || (st) == ST_EXIT_DYN || (st) == ST_EXIT_DYN_F || (st) == ST_CPD || (st) == ST_UNR_DE || (st) == ST_UNR_BC)
@@ -2354,6 +2354,42 @@ static void wait_skip(void) {
     else call_stub(idle == 2 ? ST_SKIP_LINE : ST_SKIP_MODE);
 }
 
+// (patch 598) A wait that steps a pseudo-random seed while it goes round:
+// Shantae's for the vertical blank (0855h),
+//     CALL rnd / LDH A, (n) / OR A / JR NZ, back to the CALL
+// where rnd (0B13h) is PUSH HL / PUSH DE / seed = 17 * seed + c on 16
+// bits of the work RAM / POP DE / POP HL / RET, and the byte waited on is
+// in the high RAM (the vertical blank's handler clears it): 75 cycles a
+// turn, 240 turns a frame in the game - half of the Game Boy's time, a
+// fifth of the console's. gb_drc_asm.s, s_wait_lcg, does the whole turns
+// there is time for at once. lcg_rnd: rnd's 45 bytes, 0 where the seed's
+// address (each of its two bytes read, then written) and c are.
+static const uint8_t __far lcg_rnd[45] = {
+    0xE5, 0xD5, 0xFA, 0, 0, 0x6F, 0x5F, 0xFA, 0, 0, 0x57,
+    0xCB, 0x25, 0x17, 0xCB, 0x25, 0x17, 0xCB, 0x25, 0x17, 0xCB, 0x25, 0x17,
+    0x67, 0x7B, 0x85, 0x6F, 0x7C, 0x8A, 0x67, 0x7D, 0xC6, 0, 0xEA, 0, 0,
+    0x7C, 0xCE, 0, 0xEA, 0, 0, 0xD1, 0xE1, 0xC9,
+};
+static uint16_t rw(uint16_t a) { return rb(a) | (uint16_t) rb(a + 1) << 8; }
+__attribute__((noinline)) static uint8_t lcg_wait(uint16_t *seed, uint16_t *inc) {
+    if (rb(blk_pc + 3) != 0xF0 || rb(blk_pc + 5) != 0xB7 || rb(blk_pc + 6) != 0x20 || rb(blk_pc + 7) != 0xF8) return 0;
+    uint8_t n = rb(blk_pc + 4);
+    if (n < 0x80 || n == 0xFF) return 0;
+    // (the wait and rnd both wholly in the block's area of the ROM: the
+    // block is that area's bank's, and its bytes are those read here)
+    uint16_t f = rw(blk_pc + 1), top = blk_pc < 0x4000 ? 0x4000 : 0x8000;
+    if (blk_pc > top - 8 || f < top - 0x4000 || f > top - 45) return 0;
+    for (uint8_t i = 0; i < 45; i++) {
+        uint8_t b = lcg_rnd[i];
+        if (b && rb(f + i) != b) return 0;
+    }
+    uint16_t s = rw(f + 3);
+    if (s < 0xC000 || s > 0xCFFE || rw(f + 8) != s + 1 || rw(f + 34) != s || rw(f + 40) != s + 1) return 0;
+    *seed = s;
+    *inc = rb(f + 32) | (uint16_t) rb(f + 38) << 8;
+    return 1;
+}
+
 __attribute__((noinline)) static void translate_block(void) {
     uint8_t ended = 0;
     uint16_t block_start = code_top;
@@ -2430,6 +2466,18 @@ __attribute__((noinline)) static void translate_block(void) {
     else if (!in_ram && n_ins >= 5 && rb(blk_pc) == 0x00 && rb(blk_pc + 1) == 0x0B && rb(blk_pc + 2) == 0x78
         && rb(blk_pc + 3) == 0xB1 && rb(blk_pc + 4) == 0x20 && rb(blk_pc + 5) == 0xFA)
         call_stub(ST_DELAY_BC8);
+    // (a wait that steps a seed as it goes round: gb_drc_asm.s, s_wait_lcg)
+    else if (!in_ram && blk_pc < 0x8000 && rb(blk_pc) == 0xCD) {
+        uint16_t s, c;
+        if (lcg_wait(&s, &c)) {
+            call_stub(ST_WAIT_LCG);
+            EW(s + GB_DW);
+            EW(GB_IO(rb(blk_pc + 4)));
+            EW(c);
+            EW(blk_pc + 3);
+            cyc_load();
+        }
+    }
     if (code_top != block_start) loop_body = code_top;
     uint8_t prev_ei = 0, far_end = 0, ei_due = 0;
     uint16_t far_patch = 0;
