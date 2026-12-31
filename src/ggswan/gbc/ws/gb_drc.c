@@ -870,7 +870,7 @@ static void cold_flush(uint8_t jump) {
 static void cyc_store(void) { E(0x89); E(0x3E); EW(ADDR(gbf_cyc)); }    // mov [gbf_cyc], di
 static void cyc_load(void) { E(0x8B); E(0x3E); EW(ADDR(gbf_cyc)); }     // mov di, [gbf_cyc]
 #define STUB_DATA(st) ((st) == ST_WRT || (st) == ST_WAIT_STAT || (st) == ST_VREG || (st) == ST_FAR \
-    || (st) == ST_BANKX || (st) == ST_UNR_DE || (st) == ST_UNR_BC || (st) == ST_WAIT_LCG)
+    || (st) == ST_BANKX || (st) == ST_UNR_DE || (st) == ST_UNR_BC || (st) == ST_WAIT_LCG || (st) == ST_RECT)
 #define STUB_KEEP(st) ((st) == ST_RD || (st) == ST_RDT || (st) == ST_WRT || (st) == ST_WRV || (st) == ST_POP \
     || (st) == ST_INC_HL || (st) == ST_DEC_HL || (st) == ST_DAA || (st) == ST_P1 || (st) == ST_BANK0 \
     || (st) == ST_STAT || (st) == ST_LY || (st) == ST_WAIT_STAT || (st) == ST_WAIT_STAT2 || (st) == ST_EXIT_DYN || (st) == ST_EXIT_DYN_F || (st) == ST_CPD || (st) == ST_UNR_DE || (st) == ST_UNR_BC)
@@ -2451,6 +2451,23 @@ __attribute__((noinline)) static void translate_block(void) {
             { ST_COPY6, 8, 0x2A, 0x12, 0x13, 0x05, 0x78, 0xB7, 0x20, 0xF8 },
             { ST_COPYE, 6, 0x2A, 0x12, 0x1C, 0x05, 0x20, 0xFA },
         };
+        // (patch 604: Crystalis's routine for a rectangle of bytes, the whole
+        // of it - gb_drc_asm.s, s_rect. Not in RAM; its 50 bytes all in the
+        // block's area)
+        if (!in_ram && rb1(blk_pc) == 0x79 && (blk_pc & 0x3FFF) <= 0x4000 - 50) {
+            static const uint8_t __far rect[50] = {
+                0x79, 0xFE, 0x00, 0x28, 0x2C, 0x78, 0xFE, 0x00, 0x28, 0x27, 0xC5, 0xE5, 0xD5,
+                0x2A, 0x12, 0x13, 0x05, 0x78, 0xB7, 0x20, 0xF8,
+                0xD1, 0xE1, 0x01, 0x20, 0x00, 0x09, 0xE5, 0xD5, 0xE1, 0x01, 0x20, 0x00, 0x09, 0xE5, 0xD1, 0xE1, 0xC1,
+                0x0D, 0xC5, 0xE5, 0xD5, 0x79, 0xB7, 0x20, 0xDF, 0xD1, 0xE1, 0xC1, 0xC9 };
+            uint8_t j = 0;
+            while (j < 50 && rb1(blk_pc + j) == rect[j]) j++;
+            if (j == 50) {
+                call_stub(ST_RECT);
+                EW(blk_pc + 13);        // (its rows' first instruction)
+                cyc_load();
+            }
+        }
         // (they start with LD A, (HL+), LD A, (DE) or LD A, (BC))
         uint8_t first = rb(blk_pc);
         if (first == 0x2A || first == 0x1A || first == 0x0A)

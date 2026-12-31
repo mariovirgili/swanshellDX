@@ -194,6 +194,8 @@ drc_stubs:
     .word s_map_row - . - 2
     .byte 0xE9
     .word s_map_col - . - 2
+    .byte 0xE9
+    .word s_rect - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -4357,6 +4359,170 @@ s_map_row:
 s_map_col:
     MAP_LOOP 1
 
+// (patch 604) Crystalis's rectangles. Its routine at 1768h copies C rows
+// of B bytes from HL to DE, both pointers 20h on after each row -
+//   LD A, C / CP 0 / JR Z, end / LD A, B / CP 0 / JR Z, end
+//   PUSH BC / PUSH HL / PUSH DE
+//   row: LD A, (HL+) / LD (DE), A / INC DE / DEC B / LD A, B / OR A /
+//        JR NZ, row
+//   POP DE / POP HL / LD BC, 20h / ADD HL, BC / PUSH HL / PUSH DE /
+//   POP HL / LD BC, 20h / ADD HL, BC / PUSH HL / POP DE / POP HL /
+//   POP BC / DEC C / PUSH BC / PUSH HL / PUSH DE / LD A, C / OR A /
+//   JR NZ, row / POP DE / POP HL / POP BC
+//   end: RET
+// (gb_drc.c has the 50 bytes) - and the game makes its screen with it:
+// each row was s_copy6 for all its bytes but one and the block's own turn
+// for that one, then twenty instructions of pushes and pops, some 500
+// cycles a row, and a fifth of the frame went there while it walks.
+// Called at the routine's first instruction, the word after the call the
+// address of "row". The rows there is time for before the next event,
+// after the routine's start, are copied here - a row a call of copy_do;
+// a row that does not copy stops them - and the machine is left as the
+// routine has it then: BC, HL and DE pushed as they are after those rows
+// and, at "row" for the next one, A = C and the flags of OR A; or, with
+// all the rows done and time for the end too, the three words under the
+// stack as the last PUSHes left them, A = 0, the flags of the last OR A,
+// and the routine returned. Either way on by the tables (s_exit_dyn),
+// not back into the block; no row done, back into it and nothing changed.
+// The time: 22 cycles for the start, 12 a byte and 57 more a row, 12 for
+// the end. At double speed, as the blocks count it (gb_drc.c, ds_cyc: an
+// odd half dropped at a block's end): 11, 6 a byte and 28 a row, 6.
+    AT_EVEN
+s_rect:
+    pop si
+    add si, 2
+    push si
+    push ax
+    test cl, cl
+    jz .Lrect_no
+    test ch, ch
+    jz .Lrect_no
+    // (the stack, and six bytes under it, where they are read and
+    // written here: the work RAM's part in the internal RAM, the high RAM)
+    cmp bp, 0xC006
+    jb .Lrect_no
+    mov ax, [gbc_wtop]
+    sub ax, 2
+    cmp bp, ax
+    jbe 1f
+    cmp bp, 0xFF86
+    jb .Lrect_no
+    cmp bp, 0xFFFD
+    ja .Lrect_no
+1:
+    mov al, ch
+    xor ah, ah
+    mov di, ax
+    shl ax, 1
+    add ax, di
+    shl ax, 2
+    add ax, 57
+    cmp byte ptr [gb_dbl], 0
+    je 2f
+    dec ax
+2:
+    mov di, ax                  // DI = a row's cycles
+    mov ax, [gbf_cyc]
+    dec ax                      // (never as far as the event itself)
+    jle .Lrect_no
+    cmp byte ptr [gb_dbl], 0
+    je 3f
+    shl ax, 1
+3:
+    sub ax, 22                  // (the start)
+    jbe .Lrect_no
+    mov si, ax                  // SI = the time left after it
+    push dx
+    xor dx, dx
+    div di                      // AX = the rows it is for
+    pop dx
+    test ax, ax
+    jz .Lrect_no
+    test ah, ah
+    jnz 4f
+    cmp al, cl
+    jb 5f
+4:
+    // all the rows: and the end, 12 cycles?
+    mov al, cl
+    xor ah, ah
+    push dx
+    push ax
+    mul di
+    sub si, ax
+    pop ax
+    pop dx
+    cmp si, 12
+    mov si, 1                   // SI = 1: the whole routine
+    jae 6f
+    dec ax                      // (not its end: all the rows but the last)
+    jz .Lrect_no
+5:
+    xor si, si
+6:
+    push di
+    push ax                     // (the rows asked)
+    push si
+    mov ah, al                  // AH = the rows still to do
+7:
+    mov si, bx
+    mov di, dx
+    push ax
+    mov al, ch
+    xor ah, ah
+    call copy_do                // (AX bytes from SI to DI; CF: not here, nothing copied)
+    pop ax
+    jc 8f
+    add bx, 0x20
+    add dx, 0x20
+    dec cl
+    dec ah
+    jnz 7b
+8:
+    mov al, ah
+    xor ah, ah                  // AX = the rows not done
+    pop si
+    pop di
+    sub di, ax                  // DI = the rows done
+    pop ax                      // (a row's cycles)
+    jz .Lrect_no                // (none: the first row is not copy_do's)
+    push dx
+    mul di
+    pop dx
+    add ax, 22
+    sub bp, 6                   // PUSH BC, PUSH HL, PUSH DE: as they are after these rows
+    mov [bp - GB_OFS], dx
+    mov [bp - GB_OFS + 2], bx
+    mov [bp - GB_OFS + 4], cx
+    test si, si
+    jz 9f
+    test cl, cl
+    jnz 9f                      // (a row stopped them)
+    // the whole routine: POP DE, POP HL, POP BC, RET
+    add ax, 12
+    call cyc_off
+    add bp, 6
+    mov si, [bp - GB_OFS]
+    add bp, 2
+    pop ax
+    mov ax, 0x4000              // (A = C, 0; OR A: Z)
+    add sp, 2
+    jmp 10f
+9:
+    call cyc_off
+    pop ax
+    mov al, cl                  // (LD A, C / OR A: not zero)
+    xor ah, ah
+    pop si
+    mov si, cs:[si - 2]         // on at "row"
+10:
+    mov byte ptr [drc_n], 0
+    mov di, [gbf_cyc]
+    jmp s_exit_dyn
+.Lrect_no:
+    pop ax
+    ret
+
 // (patch 598) A wait that steps a seed while it goes round - Shantae's
 // for the vertical blank, at 0855h: CALL rnd / LDH A, (n) / OR A / JR NZ
 // back to the CALL, where rnd is "seed = 17 * seed + c" on 16 bits of the
@@ -4574,3 +4740,4 @@ drc_stub_offs:
     .word s_fill4c - drc_stubs
     .word s_map_row - drc_stubs
     .word s_map_col - drc_stubs
+    .word s_rect - drc_stubs

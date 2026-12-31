@@ -207,6 +207,7 @@ extern const uint16_t __far drc_rc_sites[];     // (patch 543: gb_drc.c, rc_patc
 #define ST_FILL4C    153    /* LD (HL+), A x 4 / DEC C / JR NZ */
 #define ST_MAP_ROW   156    /* LD A, (HL+) / INC L / LD (DE), A / INC E / DEC B / JR NZ, DE in a map */
 #define ST_MAP_COL   159    /* ... with DE 32 on in place of INC E: a column */
-#define ST_COUNT     54
+#define ST_RECT      162    /* Crystalis's routine that copies C rows of B bytes, HL to DE, 20h on a row: its rows, or all of it */
+#define ST_COUNT     55
 
 #endif

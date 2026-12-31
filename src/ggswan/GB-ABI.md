@@ -224,6 +224,16 @@ tile's number written there is numbered as its row of the map is
 under 128), not as the map - a frame may show one map with the
 patterns from 8000h in some rows and from 8800h in others.
 
+One routine is called at a whole function's first instruction
+(`s_rect`, patch 604: Crystalis's copy of C rows of B bytes, the
+pointers 20h on a row). It does the function's start and as many
+rows as there is time for before the next event, leaves the stack,
+the registers and the flags as the function has them at that
+point - at the next row's first instruction, or returned - and goes
+on by the tables (`s_exit_dyn`), not back into the block; with no
+row done it comes back and the block's own code runs. The time it
+takes off is what the blocks it stands for would have.
+
 A loop of `CP (HL) / JR cc` on itself waits for what is at HL to
 change (`s_skip_hl`): with HL = FF44h and the jump taken while LY is
 not A, the time to the line before the one waited for is taken off at
