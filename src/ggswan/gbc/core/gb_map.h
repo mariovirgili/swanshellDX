@@ -78,6 +78,12 @@
 // map - 9800h's at 3C00h, 9C00h's at 3D00h (an entry's offset >> 4 from
 // GB_MAP2, as gb_drc_asm.s has it). gb_video.c, pri_sprites.
 #define GB_BGPRI    0x3C00
+// (patch 599) The sprites' copies whose place waits for the vertical
+// blank's copy, a bit a place (gb_video.c, sprites: late), where
+// gb_asm.s's gbv_spr_copies sees them: 10 bytes, in the half of
+// GB_BGPRI's first 256 that the bits above do not use (they are at
+// 3C00h-3C7Fh and 3D00h-3D7Fh).
+#define GB_SPR_LBITS 0x3C80
 #define GB_COLD_SCR 0xB000      // 2 KiB: the slow pieces while translating
 #define GB_DRC_RCX  0xB800      // 256 places of 8 (the second ROM area's)
 #define GB_RC_MASK  0x07F8      // (256 places)

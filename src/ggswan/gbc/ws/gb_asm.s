@@ -1706,6 +1706,9 @@ gbv_copy32:
  * Country has 28 of them in every frame of a level.
  */
     AT_EVEN
+.Lsk_hint_j:
+    jmp .Lsk_hint               // (patch 599: as the next one)
+    AT_EVEN
 .Lsk_new_j:
     jmp .Lsk_new                // (too far for the loop's first two jumps: patch 515)
     .global gbv_spr_copies
@@ -1732,7 +1735,7 @@ gbv_spr_copies:
     jae .Lsk_new_j
     shl bx, 1
     cmp [bx + gbv_spr_owner], bp
-    jne .Lsk_new_j
+    jne .Lsk_hint_j
     shr bx, 1
     mov cx, bx
     and cl, 7
@@ -1781,6 +1784,64 @@ gbv_spr_copies:
     pop di
     pop si
     IA16_RET
+// (patch 599) The tile's place is another tile's now, or no tile's - but
+// the copy there may still be this tile's pattern: it is, whenever a
+// search found the place for the tile (gb_video.c, gbv_spr_twin, which
+// writes the place and no owner) and nothing was copied there since.
+// Shantae draws the title's figure into bank 0 and bank 1 by turns, a
+// frame each, the same pieces under other numbers: 29 tiles a frame came
+// here, found no place free, and went through sprites() to the search -
+// the pattern's hash and the places gone through, 1,300 cycles a tile, a
+// sixth of the frame - to be given the place they had. The copy against
+// the pattern first (60 cycles): the same, and not a place waiting for
+// the vertical blank's copy (GB_SPR_LBITS: its copy is about to be
+// another), the place is taken as it is. BX = the place * 2.
+.Lsk_hnew:
+    jmp .Lsk_new
+.Lsk_hint:
+    shr bx, 1
+    mov cx, bx
+    and cl, 7
+    mov al, 1
+    shl al, cl                  // AL = the place's bit,
+    mov cx, bx                  // CX = the place
+    shr bx, 3
+    test [bx + GB_SPR_LBITS], al
+    jnz .Lsk_hnew
+    push si
+    push di
+    mov di, cx
+    shl di, 5
+    mov si, bp
+    shl si, 5
+    test si, 0x2000
+    jz .Lsk_h0
+    add si, 0x2000              // (bank 1's: WS tiles 512 up)
+.Lsk_h0:
+    .irp k, 0, 4, 8, 12, 16, 20, 24, 28
+    mov bp, [si + GB_TILES + \k]
+    cmp bp, [di + GB_TILES + GB_SPR_COPY * 32 + \k]
+    jne .Lsk_hno
+    .endr
+    pop di
+    pop si
+    or [bx + di], al
+    // (the place is this tile's from here. Left the other tile's, that
+    // tile - a sprite further on in this table - would find its place
+    // taken and use it unlooked at, with a pattern that may have changed
+    // since: now it comes here too, and has the copy compared)
+    mov bp, [si]
+    and bp, 0x1FF
+    mov bx, cx
+    shl bx, 1
+    mov [bx + gbv_spr_owner], bp
+    jmp .Lsk_use
+.Lsk_hno:
+    pop di
+    pop si
+    mov bp, [si]
+    and bp, 0x1FF               // (the tile again: BP was the compare's)
+    jmp .Lsk_new
 .Lsk_diff:
     pop di
     pop si

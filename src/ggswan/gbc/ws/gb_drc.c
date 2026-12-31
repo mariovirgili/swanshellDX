@@ -2370,10 +2370,12 @@ static const uint8_t __far lcg_rnd[45] = {
     0x67, 0x7B, 0x85, 0x6F, 0x7C, 0x8A, 0x67, 0x7D, 0xC6, 0, 0xEA, 0, 0,
     0x7C, 0xCE, 0, 0xEA, 0, 0, 0xD1, 0xE1, 0xC9,
 };
-static uint16_t rw(uint16_t a) { return rb(a) | (uint16_t) rb(a + 1) << 8; }
+// (rb through a call: inlined a dozen times it was 700 bytes of the plugin)
+__attribute__((noinline)) static uint8_t rb1(uint16_t a) { return rb(a); }
+__attribute__((noinline)) static uint16_t rw(uint16_t a) { return rb1(a) | (uint16_t) rb1(a + 1) << 8; }
 __attribute__((noinline)) static uint8_t lcg_wait(uint16_t *seed, uint16_t *inc) {
-    if (rb(blk_pc + 3) != 0xF0 || rb(blk_pc + 5) != 0xB7 || rb(blk_pc + 6) != 0x20 || rb(blk_pc + 7) != 0xF8) return 0;
-    uint8_t n = rb(blk_pc + 4);
+    if (rb1(blk_pc + 3) != 0xF0 || rb1(blk_pc + 5) != 0xB7 || rb1(blk_pc + 6) != 0x20 || rb1(blk_pc + 7) != 0xF8) return 0;
+    uint8_t n = rb1(blk_pc + 4);
     if (n < 0x80 || n == 0xFF) return 0;
     // (the wait and rnd both wholly in the block's area of the ROM: the
     // block is that area's bank's, and its bytes are those read here)
@@ -2381,12 +2383,12 @@ __attribute__((noinline)) static uint8_t lcg_wait(uint16_t *seed, uint16_t *inc)
     if (blk_pc > top - 8 || f < top - 0x4000 || f > top - 45) return 0;
     for (uint8_t i = 0; i < 45; i++) {
         uint8_t b = lcg_rnd[i];
-        if (b && rb(f + i) != b) return 0;
+        if (b && rb1(f + i) != b) return 0;
     }
     uint16_t s = rw(f + 3);
     if (s < 0xC000 || s > 0xCFFE || rw(f + 8) != s + 1 || rw(f + 34) != s || rw(f + 40) != s + 1) return 0;
     *seed = s;
-    *inc = rb(f + 32) | (uint16_t) rb(f + 38) << 8;
+    *inc = rb1(f + 32) | (uint16_t) rb1(f + 38) << 8;
     return 1;
 }
 
@@ -2472,7 +2474,7 @@ __attribute__((noinline)) static void translate_block(void) {
         if (lcg_wait(&s, &c)) {
             call_stub(ST_WAIT_LCG);
             EW(s + GB_DW);
-            EW(GB_IO(rb(blk_pc + 4)));
+            EW(GB_IO(rb1(blk_pc + 4)));
             EW(c);
             EW(blk_pc + 3);
             cyc_load();

@@ -1315,9 +1315,11 @@ static void sprites(void) {
         // be showing the picture, and a sprite whose tile changed place
         // showed the old place's tile for a frame (patch 404). No room
         // left: the clear tile (below)
-        uint8_t taken[(GB_SPR_COPIES + 7) / 8], late[(GB_SPR_COPIES + 7) / 8];
+        // (patch 599: late at a fixed place, gb_map.h - gb_asm.s reads it)
+        uint8_t taken[(GB_SPR_COPIES + 7) / 8];
+        uint8_t *late = (uint8_t*) GB_SPR_LBITS;
         memset(taken, 0, sizeof(taken));
-        memset(late, 0, sizeof(late));
+        memset(late, 0, (GB_SPR_COPIES + 7) / 8);
         // (any left made now; the ones queued below not made by the
         // vertical blank before this table is swapped in: due 0 until then)
         ia16_disable_irq();
