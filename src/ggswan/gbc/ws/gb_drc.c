@@ -2021,6 +2021,13 @@ static uint8_t sp_cart, sp_sure;
 // (the stack in a mapped bank of the work RAM, D000h-DFFFh, as the block
 // is translated: Link's Awakening DX keeps it there)
 static uint8_t sp_wmap;
+// (patch 600) ... or in the high RAM while those banks are mapped: the
+// block's own PUSH and POP were for C000h-CFFFh then, and a stack at
+// FFFEh went through the routines at every PUSH, POP, CALL and RET -
+// Donkey Kong Country, 5% of its frame in s_push and s_pop. For such a
+// block: FF82h-FFFFh (PUSH) and FF80h-FFFDh (POP) done in its own code,
+// as the routines do them; anywhere else is the routines' as before.
+static uint8_t sp_high;
 // (the stack in the ROM as the block is translated, 1 the first area, 2 the
 // second: Donkey Kong Land draws with POPs from tables there)
 static uint8_t sp_rom;
@@ -2110,10 +2117,10 @@ static void push16(uint8_t r, uint16_t v) {
         SLOW_ENDS(done);
         return;
     }
-    E(0x81); E(0xFD); EW(0xC002);               // cmp bp, C002h
+    E(0x81); E(0xFD); EW(sp_high ? 0xFF82 : 0xC002);    // cmp bp, C002h (FF82h: sp_high)
     E(0x72); E(0);
     uint16_t j = code_top, j2 = 0;
-    if (gbc_wmap) {
+    if (gbc_wmap && !sp_high) {
         E(0x81); E(0xFD); EW(0xD000);           // cmp bp, D000h (the banks mapped: above, the routine)
         E(0x77); E(0);                          // ja slow
         j2 = code_top;
@@ -2217,10 +2224,17 @@ static void pop16(uint8_t r) {
         SLOW_ENDS(done);
         return;
     }
+    if (sp_high) {
+        // (FF80h-FFFDh: one comparison of SP - FF80h, SI free here)
+        E(0x8D); E(0xB6); EW(0x0080);           // lea si, [bp + 0080h]
+        E(0x81); E(0xFE); EW(0x007D);           // cmp si, 7Dh
+        E(0x77); E(0);                          // ja: the routine
+    } else {
     E(0x81); E(0xFD); EW(0xC000);               // cmp bp, C000h
     E(0x72); E(0);
+    }
     uint16_t j = code_top, j2 = 0;
-    if (gbc_wmap) {
+    if (gbc_wmap && !sp_high) {
         E(0x81); E(0xFD); EW(0xCFFE);           // cmp bp, CFFEh (the banks mapped: above, the routine)
         E(0x77); E(0);                          // ja slow
         j2 = code_top;
@@ -2458,6 +2472,25 @@ __attribute__((noinline)) static void translate_block(void) {
             uint8_t d = rb(blk_pc + 1);
             if ((d == 0x22 || d == 0x23) && rb(blk_pc + 2) == d && rb(blk_pc + 3) == d)
                 call_stub(d == 0x22 ? ST_FILL4 : ST_FILL4S);
+        }
+        // (patch 600: with C for the count - Mario Tennis; s_fill4c)
+        if (rb1(blk_pc) == 0x22 && rb1(blk_pc + 1) == 0x22 && rb1(blk_pc + 2) == 0x22 && rb1(blk_pc + 3) == 0x22
+            && rb1(blk_pc + 4) == 0x0D && rb1(blk_pc + 5) == 0x20 && rb1(blk_pc + 6) == 0xF9)
+            call_stub(ST_FILL4C);
+        // (patch 600: a map's row or column from a table of two bytes an
+        // entry - Donkey Kong Country; gb_drc_asm.s, s_map_row, s_map_col.
+        // Not for code in RAM, whose jump back is not to the routine; the
+        // column's 14 bytes all in the block's area)
+        if (!in_ram && rb1(blk_pc) == 0x2A && rb1(blk_pc + 1) == 0x2C && rb1(blk_pc + 2) == 0x12
+            && (blk_pc & 0x3FFF) <= 0x4000 - 14) {
+            static const uint8_t __far map_col[11] = { 0x7B, 0xC6, 0x20, 0x5F, 0x7A, 0xCE, 0x00, 0x57, 0x05, 0x20, 0xF2 };
+            if (rb1(blk_pc + 3) == 0x1C && rb1(blk_pc + 4) == 0x05 && rb1(blk_pc + 5) == 0x20 && rb1(blk_pc + 6) == 0xF9)
+                call_stub(ST_MAP_ROW);
+            else {
+                uint8_t j = 0;
+                while (j < 11 && rb1(blk_pc + 3 + j) == map_col[j]) j++;
+                if (j == 11) call_stub(ST_MAP_COL);
+            }
         }
     }
     // (a countdown of BC, a program's delay: gb_drc_asm.s, s_delay_bc)
@@ -4721,6 +4754,8 @@ __attribute__((noinline)) static blk_t __far *translate1(uint16_t pc, uint16_t k
         // where the plugin made 52)
         sp_wmap = gbc_wmap && ((gb.sp >= 0xD000 && gb.sp <= 0xE000) || (drc_aot == 2 && (aot_hint & 16)));
         sp_rom = gb.sp < 0x3FFF ? 1 : gb.sp >= 0x4000 && gb.sp < 0x7FFF ? 2 : 0;
+        // (not the builder's blocks: its stack is nowhere yet, and the list has no word for this)
+        sp_high = gbc_wmap && drc_aot != 2 && gb.sp >= 0xFF82;
         cart_sure = drc_ram_ok == 1 && !drc_cart_unsure;
         es_ram = 0;
         tfill(pc);

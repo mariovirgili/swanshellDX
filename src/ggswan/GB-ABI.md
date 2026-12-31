@@ -205,6 +205,15 @@ loop's turns would have. What does not fit (the maps, OAM, I/O,
 cartridge RAM, a bank's edge) runs as translated, and the jump back
 goes to after the routine's call, not to it again.
 
+gbcswan has two more of the kind (patch 600): `LD (HL+), A` x 4 /
+`DEC C / JR NZ` (`s_fill4c`), and a map's row or column written from
+a table of two bytes an entry - `LD A, (HL+) / INC L / LD (DE), A /
+INC E / DEC B / JR NZ`, or with DE 32 on in place of `INC E`
+(`s_map_row`, `s_map_col`: Donkey Kong Country's). These write the
+map's entries themselves, as `vram_map_wr` does, for the turns but
+the last, while DE stays in its map and HL in a page of the work RAM,
+and count a turn as the translated block does.
+
 A loop of `CP (HL) / JR cc` on itself waits for what is at HL to
 change (`s_skip_hl`): with HL = FF44h and the jump taken while LY is
 not A, the time to the line before the one waited for is taken off at

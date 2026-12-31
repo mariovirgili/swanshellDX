@@ -188,6 +188,12 @@ drc_stubs:
     .word s_fill4s - . - 2
     .byte 0xE9
     .word s_wait_lcg - . - 2
+    .byte 0xE9
+    .word s_fill4c - . - 2
+    .byte 0xE9
+    .word s_map_row - . - 2
+    .byte 0xE9
+    .word s_map_col - . - 2
 
 // An exit to an address found as the program runs (RET, JP (HL)), the
 // first time it is taken (gb_drc.c, exit_dyn: "cmp si, where it went
@@ -796,6 +802,14 @@ vram_pat_wr:
 3:
     pop si
     ret
+// (patch 600) an attribute byte (video bank 1), AL, for the entry whose
+// offset is in SI already, as vram_map_wr makes it: s_map_row's and
+// s_map_col's, which have seen to the entries a DMA wrote. All kept.
+vram_map_att_off:
+    push si
+    push ax
+    push cx
+    jmp .Lvmw_att
 // ... a map's byte (SI 9800h-9FFFh) = AL: its WS entry (bank 0: the tile
 // number, the attributes kept; bank 1: the attributes); SI, AX kept
 vram_map_wr:
@@ -831,6 +845,7 @@ vram_map_wr:
     pop si
     ret
 5:
+.Lvmw_att:
     // (patch 499: bit 7, the background over the sprites, into GB_BGPRI -
     // gb_video.c - the entry's offset >> 4 the byte, >> 1 & 7 the bit)
     push bx
@@ -4006,9 +4021,9 @@ s_fill2:
 // (\skip) LD (HL+), A / INC HL three times / DEC B / JR NZ, one byte in
 // four written (Super Mario Bros. Deluxe puts its sprites away with it).
 // As the other loops: the turns B and the time allow, less the last one.
-.macro FILL4_LOOP skip
+.macro FILL4_LOOP skip, cnt=ch
     push ax
-    mov al, ch
+    mov al, \cnt
     xor ah, ah
     dec al
     mov si, ax
@@ -4050,7 +4065,7 @@ s_fill2:
 .endif
     pop cx
     mov ax, si
-    sub ch, al
+    sub \cnt, al
     shl ax, 2
     add bx, ax
     mov si, ax
@@ -4164,6 +4179,169 @@ mp_flush:
     pop si
     ret
 
+// (patch 600) LD (HL+), A x 4 / DEC C / JR NZ: s_fill4 with C for the
+// count. Mario Tennis clears with it, 3% of its frame in a match.
+s_fill4c:
+    FILL4_LOOP 0, cl
+
+// (patch 600) A row or a column of a map written from a table that has
+// two bytes an entry, one of them read:
+//     LD A, (HL+) / INC L / LD (DE), A / INC E / DEC B / JR NZ
+//     LD A, (HL+) / INC L / LD (DE), A / LD A, E / ADD A, 20h / LD E, A /
+//         LD A, D / ADC A, 0 / LD D, A / DEC B / JR NZ
+// Donkey Kong Country sends the new column and the new row of its level
+// so, the tiles' numbers and then their attributes, 128 bytes in every
+// frame: each byte a turn of translated code and a call of s_wrt, 160
+// cycles of the console's, a sixth of the frame. At the block's start:
+// the turns but the last - which is the block's own, so A and the flags
+// are its - done here, each byte put where s_wrt would put it
+// (vram_map_wr). As many as there is time for before the next event, at
+// what the translated turn takes: 10 cycles and 17, or 5 and 9 of the
+// count's units at double speed. Only with DE in a map and staying in it
+// (a row: E not past FFh; a column: not its map's last entry), and HL in
+// the work RAM below its banks' end, L not past FEh: a turn that wraps E
+// or L is the block's.
+// BX = HL, DX = DE, CH = B.
+.macro MAP_LOOP col
+    push ax
+    xor ax, ax
+    mov al, ch
+    dec al                      // (B = 0 counts 256)
+    jz 9f
+    cmp dx, 0x9800
+    jb 9f
+    cmp dx, 0xA000
+    jae 9f
+.if \col
+    mov si, dx
+    or si, 0x03FF               // (the entries before its map's last one)
+    sub si, dx
+    shr si, 5
+.else
+    mov si, dx
+    not si
+    and si, 0x00FF
+.endif
+    cmp ax, si
+    jbe 1f
+    mov ax, si
+1:
+    cmp bh, 0xC0
+    jb 9f
+    cmp bh, [gbc_wtop + 1]
+    jae 9f
+    mov si, bx
+    and si, 0x00FF
+    neg si
+    add si, 0x00FE
+    js 9f
+    shr si, 1
+    cmp ax, si
+    jbe 2f
+    mov ax, si
+2:
+    mov si, [gbf_cyc]
+    dec si                      // (never as far as the event itself)
+    jle 9f
+    push dx
+    push ax
+    mov ax, si
+    xor dx, dx
+.if \col
+    mov si, 17
+    cmp byte ptr [gb_dbl], 0
+    je 3f
+    mov si, 9
+.else
+    mov si, 10
+    cmp byte ptr [gb_dbl], 0
+    je 3f
+    mov si, 5
+.endif
+3:
+    div si                      // AX = the turns there is time for
+    pop dx
+    cmp ax, dx
+    jbe 4f
+    mov ax, dx
+4:
+    pop dx
+    test ax, ax
+    jz 9f
+    push si                     // (the units a turn)
+    push cx
+    push ax
+    mov cx, ax
+    cmp byte ptr [gbv_mp_n], 0
+    je 5f
+    call mp_flush               // (the entries a DMA wrote first, as vram_map_wr)
+5:
+    // the entries' place, as vram_map_wr has it; DI at the map's numbering
+    mov si, dx
+    sub si, 0x9800
+    shl si, 1
+    mov di, offset gbv_map88
+    cmp si, 0x0800
+    jb 6f
+    add si, 0x0800              // (9C00h's map)
+    inc di
+6:
+    cmp byte ptr [gbc_vbk], 0
+    jne 8f
+7:
+    // (video bank 0: the tile's number, the entry's other bits kept)
+    mov al, [bx - GB_OFS]
+    add bx, 2
+    mov ah, [si + GB_MAP2 + 1]
+    and ah, 0xFE
+    test al, al
+    js 70f
+    or ah, [di]                 // (+1: tile 256 + n, the patterns from 8800h)
+70:
+    mov [si + GB_MAP2], ax
+.if \col
+    add si, 0x40
+.else
+    add si, 2
+.endif
+    loop 7b
+    jmp 80f
+8:
+    // (video bank 1: the attributes)
+    mov al, [bx - GB_OFS]
+    add bx, 2
+    call vram_map_att_off
+.if \col
+    add si, 0x40
+.else
+    add si, 2
+.endif
+    loop 8b
+80:
+    pop ax
+    pop cx
+    sub ch, al
+.if \col
+    mov si, ax
+    shl si, 5
+    add dx, si
+.else
+    add dl, al
+.endif
+    pop si
+    push dx
+    mul si                      // (under 65,536: the turns fit the time)
+    pop dx
+    sub [gbf_cyc], ax
+9:
+    pop ax
+    ret
+.endm
+s_map_row:
+    MAP_LOOP 0
+s_map_col:
+    MAP_LOOP 1
+
 // (patch 598) A wait that steps a seed while it goes round - Shantae's
 // for the vertical blank, at 0855h: CALL rnd / LDH A, (n) / OR A / JR NZ
 // back to the CALL, where rnd is "seed = 17 * seed + c" on 16 bits of the
@@ -4244,16 +4422,37 @@ s_wait_lcg:
     mov cx, ax
     push ax
 4:
+    // (patch 600) seed = 17 * seed + c, CX times: not a turn at a time
+    // (11 cycles each, up to 436 of them) but by the turns' bits - the
+    // step x -> M x + B done when the bit is set, then made its own
+    // double, M M x + (M B + B): some 30 cycles a bit, nine bits at most
     mov di, cs:[si - 8]
-    mov dx, cs:[si - 4]
-    mov ax, [di]
+    push si
+    push bp
+    mov bp, cs:[si - 4]         // B = c
+    mov si, 17                  // M
+    mov bx, [di]                // x
 3:
+    shr cx, 1
+    jnc 5f
+    mov ax, bx
+    mul si
+    add ax, bp
     mov bx, ax
-    shl ax, 4
-    add ax, bx
-    add ax, dx                  // seed = 17 * seed + c
-    loop 3b
-    mov [di], ax
+5:
+    jcxz 6f
+    mov ax, si
+    mul bp
+    add ax, bp
+    mov bp, ax
+    mov ax, si
+    mul si
+    mov si, ax
+    jmp 3b
+6:
+    mov [di], bx
+    pop bp
+    pop si
     pop ax
     mov bx, ax
     shl ax, 2
@@ -4357,3 +4556,6 @@ drc_stub_offs:
     .word s_fill4 - drc_stubs
     .word s_fill4s - drc_stubs
     .word s_wait_lcg - drc_stubs
+    .word s_fill4c - drc_stubs
+    .word s_map_row - drc_stubs
+    .word s_map_col - drc_stubs

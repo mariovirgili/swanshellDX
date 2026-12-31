@@ -204,6 +204,9 @@ extern const uint16_t __far drc_rc_sites[];     // (patch 543: gb_drc.c, rc_patc
 #define ST_FILL4     144    /* LD (HL+), A x 4 / DEC B / JR NZ */
 #define ST_FILL4S    147    /* LD (HL+), A / INC HL x 3 / DEC B / JR NZ */
 #define ST_WAIT_LCG  150    /* a wait that steps a seed as it goes round (four words after): its whole turns at once */
-#define ST_COUNT     51
+#define ST_FILL4C    153    /* LD (HL+), A x 4 / DEC C / JR NZ */
+#define ST_MAP_ROW   156    /* LD A, (HL+) / INC L / LD (DE), A / INC E / DEC B / JR NZ, DE in a map */
+#define ST_MAP_COL   159    /* ... with DE 32 on in place of INC E: a column */
+#define ST_COUNT     54
 
 #endif
