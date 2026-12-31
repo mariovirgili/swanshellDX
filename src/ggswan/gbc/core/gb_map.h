@@ -84,6 +84,21 @@
 // GB_BGPRI's first 256 that the bits above do not use (they are at
 // 3C00h-3C7Fh and 3D00h-3D7Fh).
 #define GB_SPR_LBITS 0x3C80
+// (patch 601) A DMA to the maps that was found to change nothing leaves a
+// copy of the bytes it sent, by video bank: gbf_hw.c, gbc_dma. The copies
+// are in the cartridge's SRAM, bank 0, its last 4 KiB (the cartridge's own
+// RAM is 32 KiB at most, the work RAM's banks end at EFFFh): 2 KiB a
+// video bank, the longest DMA there is. GB_DSH_OK, a byte a video bank
+// after GB_SPR_LBITS: 1 while the maps still have what that copy says -
+// for bank 1 the priority bits too (GB_BGPRI). Whatever writes a map's
+// entry clears both (a word): gb_drc_asm.s (s_wrt's maps, mp_flush,
+// s_map_row and s_map_col), gb_video.c (gbv_vram_put, the entries a DMA
+// made wait, gbv_vram_clear), a state brought back. GB_DSH_HDR, after
+// them: the copy's DMA - source, destination, length, a word each - by
+// video bank.
+#define GB_DSH_OK   0x3C8A
+#define GB_DSH_HDR  0x3C8C
+#define GB_DSH_OFF  0xF000
 #define GB_COLD_SCR 0xB000      // 2 KiB: the slow pieces while translating
 #define GB_DRC_RCX  0xB800      // 256 places of 8 (the second ROM area's)
 #define GB_RC_MASK  0x07F8      // (256 places)

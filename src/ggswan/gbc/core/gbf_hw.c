@@ -498,6 +498,11 @@ void gbc_dma_m0(const void __far *src, uint16_t dst, uint16_t n_88);
 void gbc_dma_m1(const void __far *src, uint16_t dst, uint16_t n);
 uint16_t gbc_dma_c0(const void __far *src, uint16_t dst, uint16_t n_88);
 uint16_t gbc_dma_c1(const void __far *src, uint16_t dst, uint16_t n);
+// (patch 601: the source against the copy kept of it at the SRAM's offset
+// sh, n bytes - 1 the same; the copy made. gb_asm.s)
+uint16_t gbc_dma_same(const void __far *src, uint16_t sh, uint16_t n);
+void gbc_dma_keep(const void __far *src, uint16_t sh, uint16_t n);
+#define DSH_OK ((uint8_t*) GB_DSH_OK)
 // (patch 499, gb_video.c: the maps' priority bits)
 uint16_t gbc_dma_pri(const void __far *src, uint16_t dst, uint16_t n);
 extern uint8_t gbv_pri_any;
@@ -545,6 +550,27 @@ static void gbc_dma(uint8_t v) {
     uint16_t dst = ((uint16_t) gb_io[GB_HDMA1 + 2] << 8 | gb_io[GB_HDMA1 + 3]) & 0x1FF0;
     uint16_t n = ((uint16_t) (v & 0x7F) + 1) << 4;
     uint8_t maps = 0;
+    // (patch 601) A program that sends its whole screen to the maps again
+    // and again - Shantae's title in every frame, Crystalis in every other
+    // one - had every entry made from its byte and compared, to find
+    // nothing to write (gbc_dma_c0, gbc_dma_c1 and the loop around them:
+    // 16 to 20 cycles an entry, 1,216 entries a time; an eighth of the
+    // frame in both, in the simulator). A DMA wholly to the maps, from one
+    // area of the ROM or the work RAM, that changed nothing leaves a copy
+    // of its bytes (GB_DSH_OFF, gb_map.h); the next one with the same
+    // source, destination and length, while nothing has written a map's
+    // entry (DSH_OK), compares its source with the copy by words and, the
+    // same, is done. Not with entries waiting for the other bank's
+    // (gbv_mp_n): those are the loop's to see to.
+    uint8_t wrote = 0, dvb = gbc_vbk & 1;
+    uint16_t dsh_at = GB_DSH_OFF + (dvb ? 0x0800 : 0);
+    uint16_t *dsh_h = (uint16_t*) GB_DSH_HDR + (dvb ? 3 : 0);
+    const uint8_t __far *dsh_p = 0;
+    if (dst >= 0x1800 && dst + n <= 0x2000
+        && n <= (src < 0x8000 ? 0x4000 - (src & 0x3FFF) : 0x1000 - (src & 0x0FFF)))
+        dsh_p = dma_src(src);
+    if (dsh_p && DSH_OK[dvb] && !gbv_mp_n && dsh_h[0] == src && dsh_h[1] == dst && dsh_h[2] == n
+        && gbc_dma_same(dsh_p, dsh_at, n)) goto dsh_done;
     for (uint16_t i = 0; i < n; i += 16) {
         uint16_t o = (dst + i) & 0x1FFF, a = src + i;
         const uint8_t __far *p = dma_src(a);
@@ -607,6 +633,7 @@ static void gbc_dma(uint8_t v) {
             uint8_t b = (((e - GB_MAP2) >> 4) & 0x7F) | (m ? 0x80 : 0);    // (the first half's block, even)
             uint8_t w = ((const uint8_t*) GB_MP_BITS)[b >> 3] >> (b & 7);
             if (!(w & 3) && !(gbc_vbk ? gbc_dma_c1(p, e, 16) : gbc_dma_c0(p, e, 16 | f88))) continue;
+            wrote = 1;
             for (uint8_t h = 0; h < 2; h++, p += 8, e += 16, w >>= 1) {
                 uint16_t q = w & 1 ? gbv_mp_in(e) : 0;
                 if (!q) {
@@ -627,6 +654,21 @@ static void gbc_dma(uint8_t v) {
         }
     }
     if (maps) gbv_mp_dma_end();
+    // (the copy: this bank's is no longer the map's when the DMA wrote;
+    // made when it wrote nothing and no entry waits)
+    // (one copy a bank: a shorter DMA does not take a longer one's place -
+    // Crystalis sends its screen's 608 bytes and then its status bar's 64)
+    // (bank 1: the loop writes the priority bits from the bytes whatever
+    // the comparison says, they are not in the entries it looks at. A
+    // DMA that wrote no entry and is not the copy's from now on may have
+    // changed those bits where the copy's DMA writes: no copy then)
+    if (wrote) DSH_OK[dvb] = 0;
+    else if (dsh_p && !gbv_mp_n && (!DSH_OK[dvb] || n >= dsh_h[2])) {
+        dsh_h[0] = src; dsh_h[1] = dst; dsh_h[2] = n;
+        gbc_dma_keep(dsh_p, dsh_at, n);
+        DSH_OK[dvb] = 1;
+    } else if (dvb && dst + n > dsh_h[1] && dst < dsh_h[1] + dsh_h[2]) DSH_OK[1] = 0;
+dsh_done:
     src += n;
     dst += n;
     gb_io[GB_HDMA1] = src >> 8; gb_io[GB_HDMA1 + 1] = src & 0xF0;

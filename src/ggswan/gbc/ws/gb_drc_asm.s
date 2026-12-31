@@ -2708,6 +2708,7 @@ wrt_rest:
     // nor what it keeps for its other callers. A byte took 114 cycles
     // through it, and Donkey Kong Country writes 128 bytes of its maps
     // in every frame of a level
+    mov word ptr [GB_DSH_OK], 0     // (patch 601: no DMA's copy is the map's now, gb_map.h)
     cmp byte ptr [gbv_mp_n], 0
     jne .Lwrt_map_far
     cmp byte ptr [gbc_vbk], 0
@@ -4132,6 +4133,7 @@ copye_cyc:
 // the maps' entries a DMA wrote (gb_video.c, gbv_mp_flush) put in place,
 // block by block; everything kept but the flags
 mp_flush:
+    mov word ptr [GB_DSH_OK], 0     // (patch 601: gb_map.h)
     push si
     push di
     push cx
@@ -4272,6 +4274,7 @@ s_fill4c:
     push cx
     push ax
     mov cx, ax
+    mov word ptr [GB_DSH_OK], 0     // (patch 601: gb_map.h)
     cmp byte ptr [gbv_mp_n], 0
     je 5f
     call mp_flush               // (the entries a DMA wrote first, as vram_map_wr)

@@ -404,6 +404,7 @@ static uint16_t mp_dst(uint8_t b) { return (b & 0x80 ? GB_MAP2B : GB_MAP2) + (b 
 // place i's block put in the map, the last place's moved into i
 static void mp_put(uint8_t i) {
     uint8_t b = MP_BLK[i];
+    *(uint16_t*) GB_DSH_OK = 0;     // (patch 601: a map's entries written, gb_map.h)
     mp_cp16(mp_dst(b), GB_MPEND + i * 16);
     MP_BITS[b >> 3] &= ~(1 << (b & 7));
     uint8_t l = --gbv_mp_n;
@@ -414,6 +415,7 @@ static void mp_put(uint8_t i) {
     }
 }
 void gbv_mp_flush(void) {
+    if (gbv_mp_n) *(uint16_t*) GB_DSH_OK = 0;       // (patch 601)
     for (uint8_t i = 0; i < gbv_mp_n; i++) mp_cp16(mp_dst(MP_BLK[i]), GB_MPEND + i * 16);
     gbv_mp_n = 0;
     memset(MP_BITS, 0, 32);
@@ -477,6 +479,7 @@ void gbv_vram_put(uint16_t off, uint8_t v) {
         return;
     }
     gbv_mp_flush();
+    *(uint16_t*) GB_DSH_OK = 0;     // (patch 601)
     off -= 0x1800;
     uint8_t m = off >= 0x400;
     uint16_t *e = &map2(m)[off & 0x3FF];
@@ -510,7 +513,7 @@ void gbv_vram_clear(void) {
     if (gb_cgb) gbv_solid_all();
     gbv_mp_n = 0;
     memset(MP_BITS, 0, 32);
-    memset(BGPRI, 0, 0x200);
+    memset(BGPRI, 0, 0x200);        // (GB_SPR_LBITS and GB_DSH_OK with them: gb_map.h)
     gbv_pri_any = 0;
     // (the background's palette: the DMG's 4, the Color's from the attributes)
     uint16_t pal = gb_cgb ? 0 : 4 << 9;

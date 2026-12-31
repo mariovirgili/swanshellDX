@@ -891,6 +891,7 @@ static void state_load_x(uint8_t aot) {
     if (same && drc_flushes != kv[3]) same = 0;
     if (same) gbd_keep(kv, 1);
     gbf_plat_map();
+    *(uint16_t*) GB_DSH_OK = 0;     // (patch 601: the maps are the state's, the DMAs' copies in the SRAM are not - gb_map.h)
     if (!aot && !drc_aot && !same) gbd_flush();     // (an image's translation is never thrown away)
     gb_sound_resync();          // (its record of the sound ports is the saved one: write them all again)
     st_req = 0;

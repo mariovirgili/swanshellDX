@@ -214,6 +214,12 @@ map's entries themselves, as `vram_map_wr` does, for the turns but
 the last, while DE stays in its map and HL in a page of the work RAM,
 and count a turn as the translated block does.
 
+Whatever writes an entry of gbcswan's maps clears the word at
+`GB_DSH_OK` (patch 601): while it is set, a DMA to the maps may be
+passed over because its bytes are the ones the last such DMA sent
+(`gbc/core/gbf_hw.c`, `gbc_dma`). `s_wrt`'s maps, `mp_flush` and the
+two routines above do; a new routine that writes them must.
+
 A loop of `CP (HL) / JR cc` on itself waits for what is at HL to
 change (`s_skip_hl`): with HL = FF44h and the jump taken while LY is
 not A, the time to the line before the one waited for is taken off at

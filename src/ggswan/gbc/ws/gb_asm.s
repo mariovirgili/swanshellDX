@@ -1542,6 +1542,63 @@ gbc_dma_c1:
     pop ds
     IA16_RET 0x2
 
+/*
+ * (patch 601) uint16_t gbc_dma_same(const void __far *src, uint16_t sh,
+ * uint16_t n): 1 if the n bytes at src (n even) are the ones at the
+ * SRAM's offset sh, the copy gbc_dma_keep made of a DMA's bytes.
+ * void gbc_dma_keep(const void __far *src, uint16_t sh, uint16_t n).
+ * DX:AX the source, CX the offset, n on the stack. The RAM window is the
+ * cartridge's SRAM while the game runs (gbf_plat_ram).
+ */
+    .global gbc_dma_same
+gbc_dma_same:
+    mov bx, sp
+    push ds
+    push si
+    push es
+    push di
+    ss mov bx, [bx + IA16_CALL_STACK_OFFSET(0)]
+    mov si, ax
+    mov ds, dx
+    mov di, cx
+    mov cx, bx
+    shr cx, 1
+    mov ax, 0x1000
+    mov es, ax
+    cld
+    xor ax, ax
+    repe cmpsw
+    jne .Ldsh_no
+    inc ax
+.Ldsh_no:
+    pop di
+    pop es
+    pop si
+    pop ds
+    IA16_RET 0x2
+    .global gbc_dma_keep
+gbc_dma_keep:
+    mov bx, sp
+    push ds
+    push si
+    push es
+    push di
+    ss mov bx, [bx + IA16_CALL_STACK_OFFSET(0)]
+    mov si, ax
+    mov ds, dx
+    mov di, cx
+    mov cx, bx
+    shr cx, 1
+    mov ax, 0x1000
+    mov es, ax
+    cld
+    rep movsw
+    pop di
+    pop es
+    pop si
+    pop ds
+    IA16_RET 0x2
+
     .global gbc_dma_m1
 gbc_dma_m1:
     mov bx, sp
