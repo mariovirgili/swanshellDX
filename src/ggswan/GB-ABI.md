@@ -218,7 +218,11 @@ Whatever writes an entry of gbcswan's maps clears the word at
 `GB_DSH_OK` (patch 601): while it is set, a DMA to the maps may be
 passed over because its bytes are the ones the last such DMA sent
 (`gbc/core/gbf_hw.c`, `gbc_dma`). `s_wrt`'s maps, `mp_flush` and the
-two routines above do; a new routine that writes them must.
+two routines above do; a new routine that writes them must. And a
+tile's number written there is numbered as its row of the map is
+(`GB_ROW88`, a byte a row, patch 603: the entry's bit 8 for a tile
+under 128), not as the map - a frame may show one map with the
+patterns from 8000h in some rows and from 8800h in others.
 
 A loop of `CP (HL) / JR cc` on itself waits for what is at HL to
 change (`s_skip_hl`): with HL = FF44h and the jump taken while LY is

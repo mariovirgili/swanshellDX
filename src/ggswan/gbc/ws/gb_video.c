@@ -55,8 +55,10 @@
 // in the numbering of the patterns the map was last shown with (LCDC bit
 // 4: set, tile n is WS tile n; clear, 0-127 are WS tiles 256-383),
 // gbv_map88 by map. Shown with the other, the map is numbered again
-// (map_number: 1,024 entries, at a change of scene); the same map shown
-// both ways in one frame shows one of them (gbv_renumbers counts).
+// (map_number: 1,024 entries, at a change of scene). The same map shown
+// both ways in one frame - LCDC bit 4 changed between two lines - is
+// numbered by row (patch 603: GB_ROW88, gb_map.h; make_list, bands_number).
+#define ROW88       ((uint8_t*) GB_ROW88)
 #define SPR_TABLE   ((uint8_t*) GB_SPR_TABLE)
 // two WS sprite tables: the WS shows spr_front while gbv_sprites_asm and
 // sprites() make the next one in gbv_spr_back; they are swapped when it
@@ -373,7 +375,7 @@ void gb_vblank_irq(void) {
 
 // The video memory (gb_map.h; gb_drc_asm.s vram_rd, vram_pat_wr,
 // vram_map_wr do the same): off = the Game Boy's address - 8000h
-uint8_t gbv_map88[2];           // by map: 1 numbered for the patterns from 8800h
+uint8_t gbv_map88[2];           // by map: 1 numbered for the patterns from 8800h, 2 by row (ROW88)
 static uint16_t cgb_p4[4];      // (the Color: the backdrop, the background's palette 4's colors 1-3, for the lists)
 uint16_t gbv_renumbers;
 static uint16_t *map2(uint8_t m) { return (uint16_t*) (m ? GB_MAP2B : GB_MAP2); }
@@ -490,7 +492,7 @@ void gbv_vram_put(uint16_t off, uint8_t v) {
         else *q &= ~(1 << (off & 7));
         return;
     }
-    *e = (*e & 0xFE00) | v | (v < 128 && gbv_map88[m] ? 0x100 : 0);
+    *e = (*e & 0xFE00) | v | (v < 128 && ROW88[off >> 5] ? 0x100 : 0);
 }
 // The solid layer (the Color only): a background's pixel of color 0 is
 // its palette's color 0, not clear (the WS's backdrop is one color for
@@ -515,6 +517,11 @@ void gbv_vram_clear(void) {
     memset(MP_BITS, 0, 32);
     memset(BGPRI, 0, 0x200);        // (GB_SPR_LBITS and GB_DSH_OK with them: gb_map.h)
     gbv_pri_any = 0;
+    // (the rows' numbering, cleared with them: each map's own again)
+    for (uint8_t m = 0; m < 2; m++) {
+        if (gbv_map88[m] > 1) gbv_map88[m] = 0;
+        memset(ROW88 + 32 * m, gbv_map88[m], 32);
+    }
     // (the background's palette: the DMG's 4, the Color's from the attributes)
     uint16_t pal = gb_cgb ? 0 : 4 << 9;
     for (uint16_t i = 0; i < 0x400; i++) {
@@ -527,7 +534,23 @@ void gbv_vram_clear(void) {
 // bar) keeps the first (gbv_renumbers counts the others) - numbering it
 // again at every line was most of a frame's time
 static uint8_t map_asked[2];        // (make_list: 0 none yet this frame, else 1 + the numbering)
+// (patch 603) n rows of map m from row r on (round the map's 32) in the
+// numbering n88: those that are not. The entries a DMA made wait are in
+// place first (the caller's gbv_mp_flush).
+static void rows_number(uint8_t m, uint8_t r, uint8_t n, uint8_t n88) {
+    uint8_t *f = ROW88 + 32 * m;
+    for (; n; n--, r = (r + 1) & 31) {
+        if (f[r] == n88) continue;
+        f[r] = n88;
+        uint16_t *e = map2(m) + 32 * r;
+        for (uint8_t i = 0; i < 32; i++)
+            if (!(e[i] & 0x80)) e[i] ^= 0x100;
+    }
+}
+// (bit m: map m's rows are numbered by this frame's bands, bands_number)
+static uint8_t map_rows;
 static void map_number(uint8_t m, uint8_t n88) {
+    if (map_rows & (1 << m)) return;
     if (map_asked[m] && map_asked[m] != n88 + 1) {
         gbv_renumbers++;
         return;
@@ -535,10 +558,47 @@ static void map_number(uint8_t m, uint8_t n88) {
     map_asked[m] = n88 + 1;
     if (gbv_map88[m] == n88) return;
     gbv_mp_flush();
+    rows_number(m, 0, 32, n88);
     gbv_map88[m] = n88;
-    uint16_t *e = map2(m);
-    for (uint16_t i = 0; i < 0x400; i++)
-        if (!(e[i] & 0x80)) e[i] ^= 0x100;
+}
+// (patch 603) A frame whose lines do not all have the same LCDC bit 4
+// (raw_mix, gbv_reg): a map the background is shown from with both
+// numberings has each of its rows numbered as the band of lines that
+// shows it asks - the first band, for a row two of them show. Donkey
+// Kong Country's game selection: LCDC 97h for the picture's top, 87h from
+// a line on, one map; with one numbering a map, half of the screen's
+// tiles were other patterns (Gio: its graphics are all wrong). The
+// window's map is as map_number leaves it.
+static uint8_t raw_mix;
+static void bands_number(void) {
+    uint8_t ask[2] = { 0, 0 };
+    map_rows = 0;
+    for (uint8_t i = 0; i < raw_n; i++) {
+        uint8_t l = raw[i].lcdc, to = i + 1 < raw_n ? raw[i + 1].line : 144;
+        if ((l & 0x80) && to > raw[i].line) ask[(l & 0x08) != 0] |= l & 0x10 ? 1 : 2;
+    }
+    for (uint8_t m = 0; m < 2; m++) {
+        if (ask[m] != 3) continue;
+        gbv_mp_flush();
+        uint8_t done[4] = { 0, 0, 0, 0 };
+        for (uint8_t i = 0; i < raw_n; i++) {
+            const raw_t *s = &raw[i];
+            uint8_t from = s->line, to = i + 1 < raw_n ? raw[i + 1].line : 144;
+            if (to <= from || !(s->lcdc & 0x80) || ((s->lcdc & 0x08) != 0) != m) continue;
+            uint8_t n88 = !(s->lcdc & 0x10);
+            uint8_t r = (uint8_t) (from + s->scy) >> 3, r1 = (uint8_t) (to - 1 + s->scy) >> 3;
+            for (;; r = (r + 1) & 31) {
+                uint8_t b = 1 << (r & 7);
+                if (!(done[r >> 3] & b)) {
+                    done[r >> 3] |= b;
+                    rows_number(m, r, 1, n88);
+                } else if (ROW88[32 * m + r] != n88) gbv_renumbers++;
+                if (r == r1) break;
+            }
+        }
+        gbv_map88[m] = 2;
+        map_rows |= 1 << m;
+    }
 }
 
 void gbv_oam(void) {
@@ -568,6 +628,7 @@ static void raw_first(void) {
     raw[0].wx = gb_io[GB_WX];
     raw[0].bgp = gb_io[GB_BGP];
     raw_n = 1;
+    raw_mix = 0;
 }
 
 void gbv_reg(uint8_t reg, uint8_t v) {
@@ -582,7 +643,10 @@ void gbv_reg(uint8_t reg, uint8_t v) {
         raw_n++;
     }
     switch (reg) {
-    case GB_LCDC: r->lcdc = v; break;
+    case GB_LCDC:
+        r->lcdc = v;
+        raw_mix |= (v ^ raw[0].lcdc) & 0x10;        // (patch 603: bands_number)
+        break;
     case GB_SCX: r->scx = v; break;
     case GB_SCY: r->scy = v; break;
     case GB_WY: r->wy = v; break;
@@ -910,6 +974,8 @@ static void make_list(void) {
     strip_bad = 0;
     gbd_lin_open(GB_LIST_SEG);
     map_asked[0] = map_asked[1] = 0;
+    map_rows = 0;
+    if (raw_mix) bands_number();
 again:
     out = list_made;
     strip_end = 0;

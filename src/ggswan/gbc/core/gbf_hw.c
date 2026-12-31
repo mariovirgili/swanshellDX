@@ -597,7 +597,9 @@ static void gbc_dma(uint8_t v) {
             // (a block of 8 entries it changes waits for the other bank's,
             // gb_video.c: one that waits already, or that would change;
             // with no room, written in place)
-            uint16_t f88 = gbv_map88[m] ? 0x100 : 0;
+            // (patch 603: the numbering is the row's - gb_map.h, GB_ROW88;
+            // 16 entries are in one row)
+            uint16_t f88 = ((const uint8_t*) GB_ROW88)[(o - 0x1800) >> 5] ? 0x100 : 0;
             // (patch 463: with no block waiting, all that is left for this
             // map from this source area compared at once, and passed
             // over when nothing changes - Toki Tori writes its screen's
@@ -617,6 +619,8 @@ static void gbc_dma(uint8_t v) {
                 if (k < t) t = k;
                 k = (m ? 0x2000 : 0x1C00) - o;
                 if (k < t) t = k;
+                // (a map numbered by row: no further than this row's end)
+                if (gbv_map88[m] > 1 && t > (k = 32 - (o & 31))) t = k;
                 if (!gbc_vbk && t > 240) t = 240;       // (gbc_dma_c0's count is a byte)
                 if (t > 16 && !(gbc_vbk ? gbc_dma_c1(p, e, t) : gbc_dma_c0(p, e, t | f88))) {
                     if (gbc_vbk) {

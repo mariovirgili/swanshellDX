@@ -822,6 +822,8 @@ vram_map_wr:
     push cx
     sub si, 0x9800
     shl si, 1
+    mov cx, si
+    shr cx, 6                   // (patch 603: the row, of the two maps' 64 - gb_map.h, GB_ROW88)
     cmp si, 0x0800
     jb 1f
     add si, 0x0800              // (9C00h's map)
@@ -832,12 +834,9 @@ vram_map_wr:
     and ah, 0xFE
     cmp al, 0x80
     jae 4f
-    cmp si, 0x0800
-    jae 2f
-    or ah, [gbv_map88]          // (+1: tile 256 + n, the patterns from 8800h)
-    jmp 4f
-2:
-    or ah, [gbv_map88 + 1]
+    xchg cx, si
+    or ah, [si + GB_ROW88]      // (+1: tile 256 + n, the patterns from 8800h, as its row is numbered)
+    xchg cx, si
 4:
     mov [si + GB_MAP2], ax
     pop cx
@@ -2723,7 +2722,10 @@ wrt_rest:
     and ah, 0xFE
     test al, al
     js .Lwrt_map_a8
-    or ah, [gbv_map88]          // (+1: tile 256 + n, the patterns from 8800h)
+    push si
+    shr si, 6
+    or ah, [si + GB_ROW88]      // (+1: tile 256 + n, the patterns from 8800h, as its row is numbered: patch 603)
+    pop si
 .Lwrt_map_a8:
     mov [si + GB_MAP2], ax
     pop ax
@@ -2743,7 +2745,10 @@ wrt_rest:
     and ah, 0xFE
     test al, al
     js .Lwrt_map_b8
-    or ah, [gbv_map88 + 1]
+    push si
+    shr si, 6                   // (rows 32-63: 9C00h's)
+    or ah, [si + GB_ROW88]
+    pop si
 .Lwrt_map_b8:
     mov [si + GB_MAP2 + 0x0800], ax
     pop ax
@@ -4279,15 +4284,17 @@ s_fill4c:
     je 5f
     call mp_flush               // (the entries a DMA wrote first, as vram_map_wr)
 5:
-    // the entries' place, as vram_map_wr has it; DI at the map's numbering
+    // the entries' place, as vram_map_wr has it; DI at the numbering of
+    // the entry's row (patch 603: gb_map.h, GB_ROW88)
     mov si, dx
     sub si, 0x9800
     shl si, 1
-    mov di, offset gbv_map88
+    mov di, si
+    shr di, 6
+    add di, GB_ROW88
     cmp si, 0x0800
     jb 6f
     add si, 0x0800              // (9C00h's map)
-    inc di
 6:
     cmp byte ptr [gbc_vbk], 0
     jne 8f
@@ -4304,8 +4311,13 @@ s_fill4c:
     mov [si + GB_MAP2], ax
 .if \col
     add si, 0x40
+    inc di                      // (the next row's numbering)
 .else
     add si, 2
+    test si, 0x3E
+    jnz 71f
+    inc di                      // (into the next row)
+71:
 .endif
     loop 7b
     jmp 80f

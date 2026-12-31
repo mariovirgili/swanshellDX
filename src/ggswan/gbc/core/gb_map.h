@@ -104,6 +104,15 @@
 // which found its pattern there (gb_asm.s, gbv_spr_copies; gb_video.c,
 // sprites) - the owner looks at the copy before it uses it.
 #define GB_SPR_HBITS 0x3C98
+// (patch 603) The numbering of the maps' entries (LCDC bit 4: which
+// patterns the tiles 0-127 are; an entry's bit 8) by map row: 64 bytes,
+// 9800h's 32 rows and then 9C00h's, 1 for the patterns from 8800h. Every
+// row of a map the same (gb_video.c, gbv_map88: 0 or 1) unless a frame
+// showed the map both ways (2) - then each row as the band of lines that
+// shows it asks. Whatever writes a tile's number into a map takes its
+// row's: gb_video.c (gbv_vram_put), gb_drc_asm.s (vram_map_wr, s_wrt's
+// maps, s_map_row and s_map_col), gbf_hw.c (gbc_dma).
+#define GB_ROW88    0x3CC0
 #define GB_COLD_SCR 0xB000      // 2 KiB: the slow pieces while translating
 #define GB_DRC_RCX  0xB800      // 256 places of 8 (the second ROM area's)
 #define GB_RC_MASK  0x07F8      // (256 places)
