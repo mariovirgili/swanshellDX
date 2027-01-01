@@ -340,7 +340,14 @@ with no routine.
   entry from the dispatcher (`gbd_ram_cmp`, `gb_asm.s`: one `repe
   cmpsb`, which goes on past a byte that differs when that byte is one
   read as the code runs); it is joined to nothing but itself (its
-  jumps to its own start go there at once). Before the copy, a header
+  jumps to its own start go there at once). Its exits to any other
+  known address go by `s_exit_dyn` with the address in SI, as a
+  return does (patch 605; they went by `s_exit`, which looks for an
+  event or an interrupt first and finds none while there is time
+  left). A run of `LD A, (HL+) / LD (DE), A / INC E` in it is done by
+  `s_unr_*` as in the ROM, the block's own triplets only (patch 605):
+  what is after the block in RAM is not known to be the same the next
+  time. Before the copy, a header
   (`RAM_HEAD`, 34 bytes): the bytes that could be read as the code
   runs (16 bytes, a bit for each of the block's first 128), those
   that are, "are there any", the count of forms. When the bytes are

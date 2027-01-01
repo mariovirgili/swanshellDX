@@ -1075,6 +1075,18 @@ static void exit_to(uint16_t target, uint8_t extra) {
         jmp_stub(ST_EXIT);
         return;
     }
+    if (!link && in_ram) {
+        // (patch 605) Code in RAM, a known address: by the routine that
+        // looks for the block, as an address in SI is (exit_dyn). It was
+        // by s_exit, which found nothing to do - no event, no interrupt:
+        // those are looked for when the time runs out, as for any block -
+        // and came to that routine all the same, 50 cycles later: Donkey
+        // Kong Country's menu takes four such exits at every line.
+        if (cyc + extra) { E(0x83); E(0xEF); E(cyc + extra); }
+        E(0xBE); EW(target);                    // mov si, target
+        jmp_stub(cyc + extra ? ST_EXIT_DYN_F : ST_EXIT_DYN);
+        return;
+    }
     if (!link && !in_ram) {
         // (not to be joined: the table is looked in by the routine)
         if (cyc + extra) { E(0x83); E(0xEF); E(cyc + extra); }
@@ -2669,17 +2681,36 @@ __attribute__((noinline)) static void translate_block(void) {
             ended = 1;
             break;
         }
-        if (!unr_end && !in_ram && op == 0x2A && i + 12 <= n_ins) {
+        if (!unr_end && op == 0x2A && i + 9 <= n_ins) {
             // a run of LD A, (HL+) / LD (DE), A / INC E (or (BC) / INC C):
             // at once by s_unr_*, else one by one (Toki Tori writes its
             // copies to the video memory out so)
+            // (patch 605: in code in RAM too, the block's own triplets -
+            // they are bytes the block was entered for, and have no
+            // operand. Donkey Kong Country keeps its copying routine in
+            // the work RAM, sixteen of them and a count: 800 bytes a
+            // frame on its menu, 65 cycles each one by one)
             uint8_t o2 = rb(i_pc[i + 1]), o3 = rb(i_pc[i + 2]);
             if ((o2 == 0x12 && o3 == 0x1C) || (o2 == 0x02 && o3 == 0x0C)) {
                 uint8_t r = 0;
                 while (i + 3 * r + 2 < n_ins && r < 200 && rb(i_pc[i + 3 * r]) == 0x2A
                        && rb(i_pc[i + 3 * r + 1]) == o2 && rb(i_pc[i + 3 * r + 2]) == o3) r++;
                 if (i + 3 * r >= n_ins) r--;    // (an instruction after it: where the two ways meet)
-                if (r >= 4) {
+                // (patch 605) Three of them in the block and two or more
+                // after it in the ROM: the routine goes on past the block
+                // when there is time (nf, below), so the call is worth
+                // it. Shantae's copy of 32 is entered in the middle too:
+                // a block starts there, the one from the top ends before
+                // it with eleven instructions - three triplets for the
+                // routine, never called for fewer than four - and they
+                // went one by one, 32 times a frame.
+                uint8_t r_min = 4;
+                if (r == 3 && !in_ram && !after_ei) {
+                    uint16_t p3 = i_pc[i] + 9, lim = i_pc[i] < 0x4000 ? 0x4000 : 0x8000;
+                    if ((uint16_t) (p3 + 6) <= lim && rb(p3) == 0x2A && rb(p3 + 1) == o2 && rb(p3 + 2) == o3
+                        && rb(p3 + 3) == 0x2A && rb(p3 + 4) == o2 && rb(p3 + 5) == o3) r_min = 3;
+                }
+                if (r >= r_min) {
                     mat();
                     nflush();
                     sub_cyc();
@@ -2695,7 +2726,7 @@ __attribute__((noinline)) static void translate_block(void) {
                     // UNR_RUN). Toki Tori's 127 were ten blocks and ten
                     // calls a time; they are one or two.
                     uint8_t nf = r;
-                    {
+                    if (!in_ram) {
                         uint16_t p0 = i_pc[i], lim = p0 < 0x4000 ? 0x4000 : 0x8000;
                         while (nf < 250 && (uint16_t) (p0 + 3u * nf + 3) <= lim && rb(p0 + 3u * nf) == 0x2A
                                && rb(p0 + 3u * nf + 1) == o2 && rb(p0 + 3u * nf + 2) == o3) nf++;
