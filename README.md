@@ -230,6 +230,20 @@ Mario Tennis 16% fewer, and Crystalis in play 27% fewer than with patch
 586, with no frame skip, runs the three scenes at 25, 24 and 11 frames a
 second, and Wario Land 3 at 21 ("Speed on the console", below).
 
+Patches 598 to 605 are about the same games, each from a state and a
+profile taken on the console: Shantae's wait and its sprites, Donkey Kong
+Country's maps, what a DMA sends again unchanged, Crystalis's screen,
+code kept in RAM (below, "New since patch 586"). On the console with
+patch 601 Donkey Kong Country runs a level at 28 frames a second, Shantae
+in play at 14 to 21, Crystalis at 33 standing and 24 to 27 walking.
+
+Not done: a picture that sets the Color's palettes at every line - more
+colors on the screen than the palettes hold, as Crystalis's title and the
+pictures of its opening have (the title writes four of the eight palettes
+at each of some 130 lines). More than 56 changes of a palette in a frame
+are not followed (patch 506), so such a picture shows in vertical bands,
+each with the colors of one line, and runs at 2 to 4 frames a second.
+
 Both Game Boy plugins keep a `.dyn` file next to a game (below, "Translation
 kept between sessions"); OPTIONS > DYN LOAD says when its blocks are
 translated: IN PLAY, a few at the start and the rest while the frames wait,
@@ -442,6 +456,56 @@ counted on the console: those are in "Speed on the console", below.
 - **Menu.** A launch looks its file up by name once, not twice (patch
   568).
 
+### New since patch 586
+
+What patches 587 to 605 changed, as above: each has its entry in the
+plugins' [changelog](src/ggswan/README.md#changelog), and the cycles are
+the model's.
+
+- **All the plugins.** FRAMESKIP AUTO has a new rule: a frame's picture is
+  left out only when the one before it has not been shown yet, where
+  FRAMESKIP OFF waits for the screen (patch 593: Burgertime on the
+  ColecoVision 49.3 frames a second with OFF and 51.5 with AUTO, 37
+  pictures of 238 left out and never two in a row). START + Y1 (Y up)
+  goes back to the menu after a second of the console's time, not sixty
+  of the game's frames (patch 596).
+- **The Z80 plugins.** With the stack out of the work RAM the interpreter
+  goes on from one instruction to the next (patch 589: L'Abbaye des Morts
+  62,300 → 59,500 cycles a frame). The sprites' kinds are found without a
+  search (cvswan, sgswan, msxswan, patch 592: Gyruss 57,200 → 55,900,
+  Burgertime 64,900 → 62,300).
+- **ColecoVision.** The loop of the BIOS's WRITER is done natively (patch
+  597: Donkey Kong 74,969 → 70,093 cycles a frame, 41.0 → 43.8 frames a
+  second at that place).
+- **MSX.** A table in the cartridge read with `POP`s runs as translated
+  code (patch 595: L'Abbaye des Morts 59,100 → 48,600).
+- **ZX Spectrum.** Bruce Lee RX's wait for its frame ends the run and an
+  `LDIR` into the picture is copied by a routine (patch 590: 105,700 →
+  66,200 cycles a frame). A frame's interrupt is no longer lost after a
+  block that went past the frame's end (patch 591: the game stood still
+  for 52 frames of 418). The picture is taken as the beam comes to row
+  20, not at the frame's end (patch 594: Arkanoid's bat flickered on the
+  console).
+- **Game Boy, Game Boy Color.** DIV written while a serial transfer runs
+  no longer drops the transfer (patch 587: Shin Megami Tensei Devil
+  Children stopped at a black screen after its title).
+- **Game Boy Color.** Shantae: its wait for the vertical blank, which
+  steps a random seed as it goes round, is passed at once (patch 598: the
+  title 255,918 → 206,675 cycles a frame); a sprite's copy is found where
+  it was, with no search (patch 599: 206,675 → 158,965); a DMA that sends
+  the maps what they already have is passed over (patch 601: 155,230 →
+  135,622, and Crystalis standing 90,071 → 78,154). Donkey Kong Country:
+  the columns and rows of its maps, its stack and a fill (patch 600: a
+  level 114,773 → 94,295, 26.8 → 32.6 frames a second by the model).
+  Crystalis: the routine that copies its screen's rectangles (patch 604:
+  walking into the town 103,784 → 92,763). Code a game keeps in RAM is
+  left with less and its written-out copies are done at once (patch 605:
+  Donkey Kong Country's game selection 525,285 → 465,757, Shantae's File
+  Select 191,055 → 183,260). Two pictures mended: the sprites of
+  Shantae's File Select, which patch 599 had spoiled (patch 602), and
+  Donkey Kong Country's game selection, a map shown with both numberings
+  of its tiles in one frame (patch 603).
+
 ## How the plugins are made fast
 
 The WonderSwan's V30MZ runs at 3.072 MHz; a Z80 at 3.58 MHz, and the Game
@@ -585,6 +649,14 @@ The moments profiled are not the same in the two columns, and a game's
 speed changes with what is on the screen: Gyruss, lower here, gave 36 to
 46 frames a second in the profiles of patches 518 to 541, and one of MSX
 Arkanoid's two seconds was translating new code (52 and 56).
+
+The Color's games were profiled again while patches 598 to 604 were made,
+a second or two each and not at the table's scenes. With patch 601: Donkey
+Kong Country in a level 28 frames a second, Shantae in play 21, 14 and
+15, Crystalis 33 standing and 24 and 27 walking, Mario Tennis 23 and 26
+(15 while it translated). With patch 603: Shantae on its first dock 12,
+Donkey Kong Country's game selection 5 and 7. With patch 604: Pokémon
+Crystal 19, Pokémon Pinball 30 and 34, Toki Tori 24, Mario Tennis 17.
 
 Games run at their own speed when the WonderSwan keeps up, and slower
 (never faster) when it does not: a game at 30 frames a second plays at half
